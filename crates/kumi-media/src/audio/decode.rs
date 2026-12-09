@@ -662,13 +662,13 @@ impl AudioSource {
         if frames == 0 {
             return Ok(None);
         }
-        let align = self.layout.encoding.bits / 8 * self.channels;
-        let buffer = bytes_at(
-            self.handle.as_mut().ok_or_else(|| AudioError("file closed".into()))?,
-            self.layout.data_offset + (self.frame * align) as u64,
-            frames * align,
-        )
-        .await?;
+        let align = (self.layout.encoding.bits / 8) * self.channels;
+        let offset = (self.frame as u64)
+            .checked_mul(align as u64)
+            .and_then(|bytes| self.layout.data_offset.checked_add(bytes))
+            .ok_or_else(|| AudioError("Audio frame offset overflows file bounds.".into()))?;
+        let byte_count = frames.checked_mul(align).ok_or_else(|| AudioError("Audio block size overflows memory bounds.".into()))?;
+        let buffer = bytes_at(self.handle.as_mut().ok_or_else(|| AudioError("file closed".into()))?, offset, byte_count).await?;
         let got = buffer.len() / align;
         if got == 0 {
             return Ok(None);
@@ -710,17 +710,64 @@ pub fn float_wav(channels: &[Vec<f32>], rate: u32) -> Vec<u8> {
     wav
 }
 
+/// Positive PCM sample-rate bounds matching `hermes-plugin/aiff.py`: refuses corrupt
+/// headers (0, negative, NaN, Infinity, subnormal, or GHz rates) before sizing reads from them.
+const MIN_SAMPLE_RATE: f64 = 1_000.0;
+const MAX_SAMPLE_RATE: f64 = 1_536_000.0;
+
+fn validate_pcm_header(kind: &str, channels: usize, rate: f64) -> Result<(), AudioError> {
+    if channels == 0 {
+        return Err(AudioError(format!("That {kind} says it has no channels.")));
+    }
+    if channels > MAX_CHANNELS {
+        return Err(AudioError(format!("That file says it has {channels} channels.")));
+    }
+    if !rate.is_finite() || !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&rate) {
+        return Err(AudioError(format!(
+            "That {kind} says its sample rate is {} Hz, which isn't a valid audio rate.",
+            kumi_common::js::number::to_string(rate)
+        )));
+    }
+    Ok(())
+}
+
+fn wanted_frames(rate: f64, most: f64) -> Result<usize, AudioError> {
+    if !rate.is_finite() || rate <= 0.0 || !most.is_finite() {
+        return Err(AudioError("That audio read needs a finite sample rate and duration.".into()));
+    }
+    if most <= 0.0 {
+        return Ok(0);
+    }
+    let frames = rate * most;
+    if !frames.is_finite() || frames >= usize::MAX as f64 {
+        return Err(AudioError("That audio read asks for more samples than can fit in memory.".into()));
+    }
+    Ok(frames as usize)
+}
+
 /// `most` seconds of a file from `from` (seconds) as two channels (a mono file's twice, a file of more channels its first two),
 /// with its rate.
 pub async fn read_stereo(path: impl AsRef<Path>, signal: &Signal, from: f64, most: f64) -> Result<([Vec<f32>; 2], f64), AudioError> {
-    let mut source = open_audio_to(path, Some(signal.clone()), Some(from + most)).await?;
+    if !from.is_finite() || !most.is_finite() || !(from.max(0.0) + most.max(0.0)).is_finite() {
+        return Err(AudioError("That audio read needs a finite start and duration.".into()));
+    }
+    let mut source = open_audio_to(path, Some(signal.clone()), Some(from.max(0.0) + most.max(0.0))).await?;
     let rate = source.sample_rate;
+    let wanted = match wanted_frames(rate, most) {
+        Ok(wanted) => wanted,
+        Err(error) => {
+            let _ = source.close().await;
+            return Err(error);
+        }
+    };
     source.seek(from * rate);
-    let wanted = (rate * most) as usize;
     let (mut left, mut right): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
     while left.len() < wanted {
-        let Some(block) = source.read(65_536).await? else { break };
+        let Some(block) = source.read((wanted - left.len()).min(65_536)).await? else { break };
         let Some(first) = block.first() else { break };
+        if first.is_empty() {
+            break;
+        }
         left.extend_from_slice(first);
         right.extend_from_slice(block.get(1).unwrap_or(first));
     }
@@ -795,15 +842,27 @@ pub fn write_test_wav(path: &Path, mono: &[f32], rate: u32) {
 /// `most` seconds of a file from `from` (seconds) as one mono channel (its channels averaged), with its rate and its whole
 /// length in seconds, when that's known (`AudioSource::length`).
 pub async fn read_mono(path: impl AsRef<Path>, signal: &Signal, from: f64, most: f64) -> Result<(Vec<f32>, f64, Option<f64>), AudioError> {
-    let mut source = open_audio_to(path, Some(signal.clone()), Some(from + most)).await?;
+    if !from.is_finite() || !most.is_finite() || !(from.max(0.0) + most.max(0.0)).is_finite() {
+        return Err(AudioError("That audio read needs a finite start and duration.".into()));
+    }
+    let mut source = open_audio_to(path, Some(signal.clone()), Some(from.max(0.0) + most.max(0.0))).await?;
     let rate = source.sample_rate;
+    let wanted = match wanted_frames(rate, most) {
+        Ok(wanted) => wanted,
+        Err(error) => {
+            let _ = source.close().await;
+            return Err(error);
+        }
+    };
     source.seek(from * rate);
-    let wanted = (rate * most) as usize;
     let mut mono: Vec<f32> = Vec::new();
     while mono.len() < wanted {
-        let Some(block) = source.read(65_536).await? else { break };
+        let Some(block) = source.read((wanted - mono.len()).min(65_536)).await? else { break };
         let channels = block.len().max(1);
         let frames = block.first().map_or(0, Vec::len);
+        if frames == 0 {
+            break;
+        }
         for frame in 0..frames {
             mono.push(block.iter().map(|channel| channel[frame]).sum::<f32>() / channels as f32);
         }
@@ -897,31 +956,47 @@ async fn read_wav(handle: &mut File, little: bool) -> Result<Layout, AudioError>
             if !(float || code == 1 && [8, 16, 24, 32].contains(&bits)) {
                 return Err(AudioError(format!("That WAV's sample format (code {code}, {bits} bits) isn't one Kumi reads.")));
             }
-            if channels == 0 || rate == 0.0 {
-                return Err(AudioError("That WAV says it has no channels or no sample rate.".into()));
-            }
+            validate_pcm_header("WAV", channels, rate)?;
+            let frame_bytes = channels * (bits / 8);
+            let available = length.min(size - position - 8) / frame_bytes as u64;
             return Ok(Layout {
                 sample_rate: rate,
                 channels,
-                frames: length.min(size - position - 8) as usize / (channels * bits / 8),
+                frames: usize::try_from(available).unwrap_or(usize::MAX),
                 data_offset: position + 8,
                 little_endian: little,
                 encoding: Encoding { float, bits, signed: bits != 8 },
                 format: "wav".into(),
             });
         }
-        position += 8 + length + length % 2;
+        let Some(next) = position.checked_add(8).and_then(|p| p.checked_add(length)).and_then(|p| p.checked_add(length % 2)) else {
+            break;
+        };
+        position = next;
     }
     Err(AudioError("That WAV has no audio in it.".into()))
 }
 fn extended(bytes: &[u8]) -> Result<f64, AudioError> {
-    let exponent = uint(bytes, 0, 2, false)? & 0x7fff;
+    let raw_exponent = uint(bytes, 0, 2, false)?;
+    let negative = raw_exponent & 0x8000 != 0;
+    let exponent = (raw_exponent & 0x7fff) as i32;
     let high = uint(bytes, 2, 4, false)?;
     let low = uint(bytes, 6, 4, false)?;
-    if exponent == 0 && high == 0 && low == 0 {
-        return Ok(0.0);
+    if exponent == 0x7fff {
+        // IEEE 754 / x87 80-bit extended: 0x7fff is ±Infinity only with the explicit integer bit
+        // set and a zero fraction; every other payload is NaN (never scaled as 2^(32767-16383)).
+        if high == 0x8000_0000 && low == 0 {
+            return Ok(if negative { f64::NEG_INFINITY } else { f64::INFINITY });
+        }
+        return Ok(f64::NAN);
     }
-    Ok((high as f64 * 2f64.powi(32) + low as f64) * 2f64.powi(exponent as i32 - 16383 - 63) * if bytes[0] & 0x80 != 0 { -1.0 } else { 1.0 })
+    if (high == 0 && low == 0) || exponent == 0 {
+        // Zero, zero-mantissa unnormal, or 80-bit subnormal (magnitude <= 2^-16382, underflows f64).
+        return Ok(if negative { -0.0 } else { 0.0 });
+    }
+    let mantissa = ((high << 32) | low) as f64 * 2f64.powi(-63);
+    let value = mantissa * 2f64.powi(exponent - 16383);
+    Ok(if negative { -value } else { value })
 }
 async fn read_aiff(handle: &mut File, compressed: bool) -> Result<Layout, AudioError> {
     let size = handle.metadata().await?.len();
@@ -964,11 +1039,10 @@ async fn read_aiff(handle: &mut File, compressed: bool) -> Result<Layout, AudioE
                     "That AIFF is compressed as “{kind}”, which Kumi doesn't read; export it as WAV or plain AIFF."
                 )));
             }
-            if channels == 0 || rate == 0.0 {
-                return Err(AudioError("That AIFF says it has no channels or no sample rate.".into()));
-            }
-            let data_offset = position + 16 + offset;
-            let available = size.saturating_sub(data_offset) as usize / (channels * bits / 8);
+            validate_pcm_header("AIFF", channels, rate)?;
+            let data_offset = position.saturating_add(16).saturating_add(offset);
+            let frame_bytes = channels * (bits / 8);
+            let available = usize::try_from(size.saturating_sub(data_offset) / frame_bytes as u64).unwrap_or(usize::MAX);
             return Ok(Layout {
                 sample_rate: kumi_common::js::number::round(rate),
                 channels,
@@ -979,7 +1053,10 @@ async fn read_aiff(handle: &mut File, compressed: bool) -> Result<Layout, AudioE
                 format: "aiff".into(),
             });
         }
-        position += 8 + length + length % 2;
+        let Some(next) = position.checked_add(8).and_then(|p| p.checked_add(length)).and_then(|p| p.checked_add(length % 2)) else {
+            break;
+        };
+        position = next;
     }
     Err(AudioError("That AIFF has no audio in it.".into()))
 }
@@ -1392,5 +1469,165 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn aiff_16bit(channels: u16, frames: u32, rate_bytes: [u8; 10], samples: &[i16]) -> Vec<u8> {
+        let mut common = Vec::with_capacity(18);
+        common.extend(channels.to_be_bytes());
+        common.extend(frames.to_be_bytes());
+        common.extend(16u16.to_be_bytes());
+        common.extend(rate_bytes);
+        let mut sound = vec![0u8; 8];
+        for sample in samples {
+            sound.extend(sample.to_be_bytes());
+        }
+        let mut body = b"AIFF".to_vec();
+        for (id, chunk) in [(b"COMM", common), (b"SSND", sound)] {
+            body.extend(id);
+            body.extend((chunk.len() as u32).to_be_bytes());
+            body.extend(chunk);
+        }
+        let mut out = b"FORM".to_vec();
+        out.extend((body.len() as u32).to_be_bytes());
+        out.extend(body);
+        out
+    }
+
+    fn wav_16bit(channels: u16, rate: u32, samples: &[i16]) -> Vec<u8> {
+        let data = (samples.len() * 2) as u32;
+        let block_align = channels.saturating_mul(2);
+        let byte_rate = rate.saturating_mul(block_align as u32);
+        let mut out = Vec::with_capacity(44 + data as usize);
+        out.extend(b"RIFF");
+        out.extend((36u32.saturating_add(data)).to_le_bytes());
+        out.extend(b"WAVEfmt ");
+        out.extend(16u32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(channels.to_le_bytes());
+        out.extend(rate.to_le_bytes());
+        out.extend(byte_rate.to_le_bytes());
+        out.extend(block_align.to_le_bytes());
+        out.extend(16u16.to_le_bytes());
+        out.extend(b"data");
+        out.extend(data.to_le_bytes());
+        for sample in samples {
+            out.extend(sample.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn extended_decodes_ieee_80_bit_audio_rates_and_special_encodings() {
+        for (bytes, expected) in [
+            ([0x40, 0x08, 0xfa, 0x00, 0, 0, 0, 0, 0, 0], 1_000.0),
+            ([0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0], 44_100.0),
+            ([0x40, 0x0e, 0xbb, 0x80, 0, 0, 0, 0, 0, 0], 48_000.0),
+            ([0x40, 0x0f, 0xbb, 0x80, 0, 0, 0, 0, 0, 0], 96_000.0),
+            ([0x40, 0x13, 0xbb, 0x80, 0, 0, 0, 0, 0, 0], 1_536_000.0),
+            ([0xc0, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0], -44_100.0),
+            ([0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0], 0.0),
+            ([0x80, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0], 0.0),
+            ([0x00, 0x00, 0x40, 0x00, 0, 0, 0, 0, 0, 0], 0.0), // 80-bit subnormal
+            ([0x7f, 0xfe, 0x00, 0x00, 0, 0, 0, 0, 0, 0], 0.0), // 0x7ffe with zero mantissa must not yield NaN
+        ] {
+            let value = extended(&bytes).unwrap();
+            assert_eq!(value, expected, "{bytes:02x?}");
+        }
+        let pos_inf = extended(&[0x7f, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert!(pos_inf.is_infinite() && pos_inf.is_sign_positive());
+        let neg_inf = extended(&[0xff, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert!(neg_inf.is_infinite() && neg_inf.is_sign_negative());
+        let overflow_inf = extended(&[0x7f, 0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert!(overflow_inf.is_infinite() && overflow_inf.is_sign_positive());
+        for nan_bytes in [
+            [0x7f, 0xff, 0xc0, 0, 0, 0, 0, 0, 0, 0], // +qNaN
+            [0xff, 0xff, 0xc0, 0, 0, 0, 0, 0, 0, 0], // -qNaN
+            [0x7f, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 1], // sNaN
+            [0x7f, 0xff, 0x00, 0, 0, 0, 0, 0, 0, 0], // pseudo-infinity (missing integer bit)
+        ] {
+            let value = extended(&nan_bytes).unwrap();
+            assert!(value.is_nan(), "expected NaN for {nan_bytes:02x?}, got {value}");
+        }
+        assert!(extended(&[0u8; 9]).is_err());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn aiff_rejects_invalid_sample_rates_and_channels_and_reads_valid_rates() {
+        let dir = tempfile::tempdir().unwrap();
+        let signal = Signal::new();
+        let samples = [8192i16, -8192, 16384, -16384];
+        for (name, channels, rate_bytes) in [
+            ("negative", 1, [0xc0, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0]),
+            ("qnan", 1, [0x7f, 0xff, 0xc0, 0, 0, 0, 0, 0, 0, 0]),
+            ("snan", 1, [0x7f, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 1]),
+            ("pos_inf", 1, [0x7f, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0]),
+            ("neg_inf", 1, [0xff, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0]),
+            ("overflow_7ffe", 1, [0x7f, 0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0]),
+            ("zero", 1, [0; 10]),
+            ("subnormal", 1, [0x00, 0x00, 0x40, 0, 0, 0, 0, 0, 0, 0]),
+            ("sub_hz_rounds_to_zero", 1, [0x3f, 0xfd, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcd]),
+            ("below_min_999", 1, [0x40, 0x08, 0xf9, 0xc0, 0, 0, 0, 0, 0, 0]),
+            ("above_max_1536001", 1, [0x40, 0x13, 0xbb, 0x80, 0x08, 0, 0, 0, 0, 0]),
+            ("zero_channels", 0, [0x40, 0x0e, 0xbb, 0x80, 0, 0, 0, 0, 0, 0]),
+            ("too_many_channels", (MAX_CHANNELS + 1) as u16, [0x40, 0x0e, 0xbb, 0x80, 0, 0, 0, 0, 0, 0]),
+        ] {
+            let path = dir.path().join(format!("{name}.aiff"));
+            std::fs::write(&path, aiff_16bit(channels, samples.len() as u32, rate_bytes, &samples)).unwrap();
+            assert!(open_audio(&path, None).await.is_err(), "{name} should fail open_audio");
+            assert!(read_mono(&path, &signal, 0.0, 1.0).await.is_err(), "{name} should fail read_mono");
+            assert!(read_stereo(&path, &signal, 0.0, 1.0).await.is_err(), "{name} should fail read_stereo");
+        }
+        for (name, rate_bytes, expected_rate) in [
+            ("1000", [0x40, 0x08, 0xfa, 0x00, 0, 0, 0, 0, 0, 0], 1_000.0),
+            ("44100", [0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0], 44_100.0),
+            ("48000", [0x40, 0x0e, 0xbb, 0x80, 0, 0, 0, 0, 0, 0], 48_000.0),
+            ("96000", [0x40, 0x0f, 0xbb, 0x80, 0, 0, 0, 0, 0, 0], 96_000.0),
+            ("1536000", [0x40, 0x13, 0xbb, 0x80, 0, 0, 0, 0, 0, 0], 1_536_000.0),
+        ] {
+            let path = dir.path().join(format!("valid-{name}.aiff"));
+            std::fs::write(&path, aiff_16bit(1, samples.len() as u32, rate_bytes, &samples)).unwrap();
+            let (mono, rate, length) = read_mono(&path, &signal, 0.0, 1.0).await.unwrap();
+            assert_eq!(rate, expected_rate, "{name}");
+            assert_eq!(mono, [0.25, -0.25, 0.5, -0.5], "{name}");
+            assert_eq!(length, Some(samples.len() as f64 / expected_rate), "{name}");
+            let ([left, right], stereo_rate) = read_stereo(&path, &signal, 0.0, 1.0).await.unwrap();
+            assert_eq!(stereo_rate, expected_rate, "{name}");
+            assert_eq!((left.as_slice(), right.as_slice()), (mono.as_slice(), mono.as_slice()), "{name}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn wav_rejects_invalid_headers_and_read_duration_guards_non_finite_or_overflowing_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let signal = Signal::new();
+        let samples = vec![8192i16; 200];
+        for (name, channels, rate) in [
+            ("zero_rate", 1, 0),
+            ("below_min", 1, 999),
+            ("above_max", 1, 1_536_001),
+            ("u32_max", 1, u32::MAX),
+            ("zero_channels", 0, 48_000),
+            ("too_many_channels", (MAX_CHANNELS + 1) as u16, 48_000),
+        ] {
+            let path = dir.path().join(format!("{name}.wav"));
+            std::fs::write(&path, wav_16bit(channels, rate, &samples)).unwrap();
+            assert!(open_audio(&path, None).await.is_err(), "{name} should fail open_audio");
+            assert!(read_mono(&path, &signal, 0.0, 1.0).await.is_err(), "{name} should fail read_mono");
+            assert!(read_stereo(&path, &signal, 0.0, 1.0).await.is_err(), "{name} should fail read_stereo");
+        }
+        let valid = dir.path().join("valid.wav");
+        std::fs::write(&valid, wav_16bit(1, 48_000, &samples)).unwrap();
+        for (from, most) in
+            [(0.0, f64::INFINITY), (0.0, f64::NAN), (0.0, f64::NEG_INFINITY), (0.0, 1e308), (f64::NAN, 1.0), (f64::INFINITY, 1.0)]
+        {
+            assert!(read_mono(&valid, &signal, from, most).await.is_err(), "read_mono({from}, {most})");
+            assert!(read_stereo(&valid, &signal, from, most).await.is_err(), "read_stereo({from}, {most})");
+        }
+        let (empty, rate, _) = read_mono(&valid, &signal, 0.0, 0.0).await.unwrap();
+        assert_eq!((empty.len(), rate), (0, 48_000.0));
+        let (capped, rate, _) = read_mono(&valid, &signal, 0.0, 0.001).await.unwrap();
+        assert_eq!((capped.len(), rate), (48, 48_000.0));
+        let ([left, right], stereo_rate) = read_stereo(&valid, &signal, 0.0, 0.001).await.unwrap();
+        assert_eq!((left.len(), right.len(), stereo_rate), (48, 48, 48_000.0));
     }
 }
