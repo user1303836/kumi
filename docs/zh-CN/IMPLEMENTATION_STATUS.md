@@ -20,7 +20,7 @@
 
 以下真实 Live 记录来自较早的 TypeScript 发布版本。原生版的 CI 和迁移测试不能替代新的真实 Live 验收。
 
-- **CI：** 每个拉取请求都在 Linux 上检查和构建；每次合并后在 Linux 上运行原生 Rust 测试以及 Remote Script 和 Live 扩展的测试；每晚和每个发布标签构建全部六个目标平台的发行包并在 macOS、Linux 和 Windows 上安装，标签还会运行迁移测试；见 [CI](TESTING.md#ci)。
+- **CI：** 每个拉取请求都在 Linux 上检查和构建；每次合并后在 Linux 上运行原生 Rust 测试，以及 Remote Script、Live 扩展、Renoise 工具和 Hermes 插件的测试；每晚和每个发布标签构建全部六个目标平台的发行包并在 macOS、Linux 和 Windows 上安装，标签还会运行迁移测试；见 [CI](TESTING.md#ci)。
 - **macOS 上的真实 Live**（Apple 芯片，Live 12.4.15 beta）：Kumi 做出的每一类修改，且每一项都通过 Kumi 撤销（在桥接 1.0.62 和 1.0.63 上 65 项全部通过，分别在 19 条和 200 条轨道的工程中），播放、并轨（bounce）、聆听和观看，通过 Kumi 扩展进行的离线渲染和右键菜单，以及 Willington 编辑。
 - **Windows 上的真实 Live**（Windows 10，Live 12.4.15 beta，Kumi 1.6.0 配合桥接 1.0.71）：把桥接安装到移动过的 User Library、Remote Script 加载，以及 Kumi 连接。这部分目前还没有记录文件。
 - **macOS 上的 REAPER 和 Renoise**（REAPER 7.82 评估版、便携版；Renoise 3.5.4；2026 年 10 月 20 日）：每项修改通过 Kumi 应用、通过 Kumi 撤销，再用 DAW 自己的撤销和重做，大型工程（REAPER 200 条轨道和 2,000 个对象，Renoise 64 条轨道和 100 个模式），以及聆听。
@@ -50,7 +50,7 @@
 - 有些修改无法通过 Kumi 撤销，只能用 Live 自己的撤销；见 [Live 安全](LIVE_SAFETY.md)。
 - 在 Windows 上，Kumi 的扩展尚未测试，并且从 1.6.0 或更早版本运行 `kumi update` 可能因 tar 错误而失败；见 [Windows](SUPPORT_MATRIX.md#windows)。
 - 到目前为止的真实 Live 测试都在 Live 12.4.15 beta 上进行，主要是在 Apple 芯片的 Mac 上。Live 12.0 至 12.3、Intel Mac 和屏幕阅读器都未经测试。
-- Willington 编辑在 `/willington` 开启之前一直关闭，并且需要 Willington 有绑定的 Live 构建版本：macOS ARM64 上的 Live 12.4.15b4 和 b5（机架链区域仅限 b5），以及 Windows x64 上的 Live 12.4.15b5。在 Windows 上，这些绑定已通过 Live 中的 Python 测试，但还没有通过 Kumi 自己的编辑测试；见 [Willington](WILLINGTON_INTEGRATION.md)。
+- Willington 编辑在 `/willington` 开启之前一直关闭，并且需要 Willington 有绑定的 Live 构建版本：macOS ARM64 上的 Live 12.4.15b4、b5、b6、b7 和 12.4.25b1（机架链区域和 `WillingtonEditing` 原生编辑适用于 12.4.15b5/b6/b7 和 12.4.25b1），以及 Windows x64 上的 Live 12.4.15b5（仅限 Follow Actions、DeviceTools 和机架链区域，不含 `WillingtonEditing`）。在 Windows 上，这些绑定已通过 Live 中的 Python 测试，但还没有通过 Kumi 自己的编辑测试；见 [Willington](WILLINGTON_INTEGRATION.md)。
 - Kumi 和桥接都没有签名；见[发布与分发](DISTRIBUTION_POLICY.md)。
 
 ## 待完成的工作

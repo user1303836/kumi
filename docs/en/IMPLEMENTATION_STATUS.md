@@ -32,10 +32,11 @@ The real-Live records below are from earlier TypeScript releases. Native CI
 and migration checks do not replace a new real-Live acceptance run.
 
 - **CI:** every pull request is checked and built on Linux; after each merge,
-  the native Rust tests and the Remote Script's and the Live extension's tests
-  run on Linux; each night and each release tag build all six target bundles
-  and install them on macOS, Linux and Windows, and a tag also runs the
-  migration tests; see [CI](TESTING.md#ci).
+  the native Rust tests and the Remote Script's, the Live extension's,
+  Renoise's tool's and the Hermes plugin's tests run on Linux; each night and
+  each release tag build all six target bundles and install them on macOS,
+  Linux and Windows, and a tag also runs the migration tests; see
+  [CI](TESTING.md#ci).
 - **Real Live on macOS** (Apple silicon, Live 12.4.15 beta): every kind of change
   Kumi makes, each undone through Kumi (65 of 65 on bridges 1.0.62 and 1.0.63,
   in 19- and 200-track Sets), playing, bouncing, listening and watching, offline
@@ -84,10 +85,12 @@ bridge, the version given is the one in the commit that added it.
 - Real-Live testing so far is on Live 12.4.15 beta, mostly on Apple silicon
   Macs. Live 12.0 to 12.3, Intel Macs and screen readers are untested.
 - The Willington edits are off until `/willington` turns them on, and need a
-  Live build Willington has bindings for: macOS ARM64 Live 12.4.15b4 and b5
-  (rack chain zones on b5 only) and Windows x64 Live 12.4.15b5. On Windows, the
-  bindings were tested through Python in Live, not yet through Kumi's own edits;
-  see [Willington](WILLINGTON_INTEGRATION.md).
+  Live build Willington has bindings for: macOS ARM64 Live 12.4.15b4, b5, b6,
+  b7 and 12.4.25b1 (rack chain zones and `WillingtonEditing` native editing on
+  12.4.15b5/b6/b7 and 12.4.25b1) and Windows x64 Live 12.4.15b5 (Follow
+  Actions, DeviceTools and rack chain zones only; no `WillingtonEditing`). On
+  Windows, the bindings were tested through Python in Live, not yet through
+  Kumi's own edits; see [Willington](WILLINGTON_INTEGRATION.md).
 - Kumi and the bridge are unsigned; see [releases and distribution](DISTRIBUTION_POLICY.md).
 
 ## Open work

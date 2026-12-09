@@ -26,9 +26,9 @@ Kumi 及其桥接能在哪些系统上运行、适用于哪些版本的 Live、R
 | 12.0 至 12.3 | 桥接提供该版本 Live 的 API 所具备的功能；没有扩展，因此上述功能都不可用。`kumi doctor` 会说明这一点。未测试。 |
 | 11 或更早 | 不支持。 |
 
-版本类型：桥接会探查它所连接的 Live 提供了什么，因此某个版本类型缺少的设备和内容（Standard 和 Intro 较少）会保持不可用，而不会靠猜测。制作 Max for Live 设备需要 Max for Live（Suite，或加装了该附加组件的 Standard）。Willington（从带有它的文件的版本起在 Kumi 的桥接中，在此之前可以自己安装；在 `/willington` 开启之前一直关闭）有适用于 macOS ARM64 上 Live 12.4.15b4 和 b5（机架链区域仅限 b5）以及 Windows x64 上 Live 12.4.15b5 的绑定；见 [Willington](WILLINGTON_INTEGRATION.md)。
+版本类型：桥接会探查它所连接的 Live 提供了什么，因此某个版本类型缺少的设备和内容（Standard 和 Intro 较少）会保持不可用，而不会靠猜测。制作 Max for Live 设备需要 Max for Live（Suite，或加装了该附加组件的 Standard）。Willington（从带有它的文件的版本起在 Kumi 的桥接中，在此之前可以自己安装；在 `/willington` 开启之前一直关闭）有适用于 macOS ARM64 上 Live 12.4.15b4、b5、b6、b7 和 12.4.25b1（机架链区域适用于 12.4.15b5/b6/b7 和 12.4.25b1）以及 Windows x64 上 Live 12.4.15b5 的绑定；见 [Willington](WILLINGTON_INTEGRATION.md)。
 
-原生编辑（分组、编曲自动化、场景/全局 Follow Actions、逐音符 MPE）要求安装已验证的 `WillingtonEditing`、通过与实际库匹配的自测，并明确启用。仅支持 Live 12.4.15b5 macOS ARM64，不支持 b4、Intel macOS 或 Windows。参见[自测流程](WILLINGTON_INTEGRATION.md#原生编辑及其自测)。
+原生编辑（分组、编曲自动化、场景/全局 Follow Actions、逐音符 MPE）要求安装已验证的 `WillingtonEditing`、通过与实际库匹配的自测，并明确启用。支持 Live 12.4.15b5、b6、b7 和 12.4.25b1 的 macOS ARM64，不支持 b4、Intel macOS 或 Windows。参见[自测流程](WILLINGTON_INTEGRATION.md#原生编辑及其自测)。
 
 ## REAPER 与 Renoise
 
@@ -71,4 +71,4 @@ Kumi 及其桥接能在哪些系统上运行、适用于哪些版本的 Live、R
 
 ## CI 覆盖的范围
 
-CI 在 GitHub 托管的运行器上运行。每次合并后在 Ubuntu 上运行 Rust 测试，以及 Remote Script、Live 扩展和 Renoise 工具的测试。每晚和每次发布时在 macOS、Ubuntu 和 Windows 上构建六个目标平台的发行包，安装它们并在每个系统上加载 REAPER 的扩展；每次发布时还运行迁移测试。这些运行器都没有 Live、REAPER 或 Renoise。[测试](TESTING.md#ci)列出了每个作业。
+CI 在 GitHub 托管的运行器上运行。每次合并后在 Ubuntu 上运行 Rust 测试，以及 Remote Script、Live 扩展、Renoise 工具和 Hermes 插件的测试。每晚和每次发布时在 macOS、Ubuntu 和 Windows 上构建六个目标平台的发行包，安装它们并在每个系统上加载 REAPER 的扩展；每次发布时还运行迁移测试。这些运行器都没有 Live、REAPER 或 Renoise。[测试](TESTING.md#ci)列出了每个作业。

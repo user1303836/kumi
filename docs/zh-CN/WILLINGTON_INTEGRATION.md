@@ -23,7 +23,7 @@ Willington 是一组原生提供程序（provider），能触及 Live 的 Python
 
 Kumi 也会告诉它的模型。绑定关闭时，遇到需要这些编辑的请求，会附上一句：`/willington` 可以开启它们；绑定开启时，Kumi 会自己映射宏，并在加载调制器的同一个计划中用 `map_modulator` 映射 Live 的调制器，而不是请你在 Live 中映射。
 
-覆盖哪些 Live 构建版本，取决于你所用的 Willington 版本；对 Kumi 自带的副本，桥接文件夹里的 `willington/release.json` 写明了这个版本。Willington 经过验证的绑定：macOS ARM64 上 Live 12.4.15b4、b5、b6 和 b7 的跟随动作和 DeviceTools，macOS ARM64 上 b5/b6/b7 的 RackZones，以及 Windows x64 上 Live 12.4.15b5 的全部三者。不支持 Intel macOS。每个提供程序会根据正在运行的 Live 进程的操作系统、架构、版本和可执行文件哈希选择绑定，原生库还会检查正在运行的可执行文件本身（macOS 上是 Mach-O UUID，Windows 上是 CodeView GUID）。
+覆盖哪些 Live 构建版本，取决于你所用的 Willington 版本；对 Kumi 自带的副本，桥接文件夹里的 `willington/release.json` 写明了这个版本。Willington 经过验证的绑定：macOS ARM64 上 Live 12.4.15b4、b5、b6、b7 和 12.4.25b1 的跟随动作和 DeviceTools，macOS ARM64 上 12.4.15b5/b6/b7 和 12.4.25b1 的 RackZones（以及下文所述的 `WillingtonEditing`），以及 Windows x64 上 Live 12.4.15b5 的前三者。不支持 Intel macOS。每个提供程序会根据正在运行的 Live 进程的操作系统、架构、版本和可执行文件哈希选择绑定，原生库还会检查正在运行的可执行文件本身（macOS 上是 Mach-O UUID，Windows 上是 CodeView GUID）。
 
 跟随动作编辑还需要所选的库通过一次自检：WillingtonBindings 文件夹中要有 `self-test.json`，其中 `"status": "passed"`，并且 `library_sha256` 等于该库的 SHA-256。没有它，只有跟随动作编辑保持关闭；宏、名称和区域编辑仍然可用。
 
@@ -54,7 +54,7 @@ Remote Script 停止时，会关闭跟随动作写入，并卸载 DeviceTools �
 
 ## 自己安装 Willington
 
-在版本带上 Willington 之前，或要使用尚未带上的 Willington 构建版本（例如为新的 Live 版本）时，请把 Willington 的多版本包安装到 Live 的 Remote Scripts 文件夹中，与 AbletonMcpBridge 并列：必需的 `WillingtonRuntime`，以及你需要的提供程序 `WillingtonBindings`（跟随动作）、`WillingtonDeviceTools`（宏和变体；它必须提供 `get_macro_mapping` 和 `get_selected_variation_name`）和 `WillingtonRackZones`（区域）。手动复制时，必须保留运行时、`build/<profile-id>/` 目录和清单文件。安装在那里的提供程序优先于 Kumi 自己的副本。在 Live 中关闭任何独立的 Willington 控制界面，然后重启 Live：桥接不会与其他所有者共享这些提供程序。然后用 `/willington` 开启它们。
+在版本带上 Willington 之前，或要使用尚未带上的 Willington 构建版本（例如为新的 Live 版本）时，请把 Willington 的多版本包安装到 Live 的 Remote Scripts 文件夹中，与 AbletonMcpBridge 并列：必需的 `WillingtonRuntime`，以及你需要的提供程序 `WillingtonBindings`（跟随动作）、`WillingtonDeviceTools`（宏和变体；它必须提供 `get_macro_mapping` 和 `get_selected_variation_name`）、`WillingtonRackZones`（区域）和 `WillingtonEditing`（原生编辑）。手动复制时，必须保留运行时、`build/<profile-id>/` 目录和清单文件。安装在那里的提供程序优先于 Kumi 自己的副本。在 Live 中关闭任何独立的 Willington 控制界面，然后重启 Live：桥接不会与其他所有者共享这些提供程序。然后用 `/willington` 开启它们。
 
 ## 跟随动作自检
 
@@ -150,11 +150,13 @@ Willington 有用于以下操作的原生方法，但在能够安全撤销之前
 
 ## 原生编辑及其自测
 
-安装并验证适用于 **Live 12.4.15b5、b6 或 b7 macOS ARM64** 的 `WillingtonEditing` 后，Kumi 提供分组创建、编曲自动化、场景/全局 Follow Actions 和逐音符 MPE。其他构建、Intel macOS 和 Windows 不支持此组件。仅当仅所有者可访问的 `self-test.json` 与已安装库匹配时，`/willington` 才请求编辑；提供器还会核对 Live 实际选择的库。凭据缺失或过期时编辑保持关闭。更新会保留凭据，但库发生变化后需要重新测试。
+安装并验证适用于 **Live 12.4.15b5、b6、b7 或 12.4.25b1 macOS ARM64** 的 `WillingtonEditing` 后，Kumi 提供分组创建、编曲自动化、场景/全局 Follow Actions 和逐音符 MPE。其他构建、Intel macOS 和 Windows 不支持此组件。仅当仅所有者可访问的 `self-test.json` 与已安装库匹配时，`/willington` 才请求编辑；提供器还会核对 Live 实际选择的库。凭据缺失或过期时编辑保持关闭。更新会保留凭据，但库发生变化后需要重新测试。
 
 Live 12.4.15b6 ARM64 需要 Willington 提交 `03b6efccd1c72ef816ae5be6f28ad33115ef3e9a`，或保留该配置的后续捆绑包。仍携带旧包的 Kumi 版本需要更新捆绑包才能支持 b6；请检查 `willington/WillingtonRuntime/matrix.json` 中是否有 `live-12.4.15b6-arm64` 条目，且包含 `status: "validated"` 和所需组件。`willington/release.json` 标明捆绑包的提交。[CI 捆绑包验证记录](../evidence/willington-b6-import.json)涵盖自动加载、禁用写入时的拒绝以及 Kumi 原生编辑测试。本地自测凭据仍须匹配所选库的哈希。
 
 Apple Silicon 上的 Live 12.4.15b7 需要 Willington `5361914b1b79230e51c8f051b8b2122176e94adb`，或在 `willington/WillingtonRuntime/matrix.json` 中保留已验证的 `live-12.4.15b7-arm64` 条目及所需组件的后续包。旧版 Kumi 捆绑包需要更新；`willington/release.json` 标明导入的提交。Windows 仍仅支持其 b5 配置。请参阅 [b7 CI 捆绑包验证](../evidence/willington-b7-import.json)。移除宏映射后的一次撤销已在 Live 定时器和 Max LiveAPI 中验证；`_Framework.ControlSurface.update_display` 回调可能增加一个独立的 Custom Action 撤销条目。本地自测凭据必须匹配所选库的哈希。
+
+Apple Silicon 上的 Live 12.4.25b1 需要 Willington `174da16cbe58e5eb8025a9217d0829866a8a1ac5`，或在 `willington/WillingtonRuntime/matrix.json` 中保留已验证的 `live-12.4.25b1-arm64` 条目及全部四个组件的后续包。旧版 Kumi 捆绑包需要更新；`willington/release.json` 标明导入的提交。Windows 仍仅支持其 b5 配置，本地自测凭据必须匹配所选库的哈希。
 
 `group_tracks`, `set_scene_follow_actions`, `set_global_follow_actions`, `set_note_expression`, `edit_arrangement_automation` → `live_native_editing_preview/apply`.
 
