@@ -187,9 +187,14 @@ async fn a_file_that_cant_be_played_says_why() {
     assert!(matches!(missing, Err(PlayerError::File(_))), "{missing:?}");
     let past = player.play(&file, 5., 1.).await;
     assert_eq!(past, Err(PlayerError::File("There's nothing to play there: it's at or past the end of the file.".into())));
-    // A header's rate no file has: refused, before anything is sized from it.
+    // A header's rate no file has: refused at decode time, before anything is sized from it.
     let broken = player.play(broken_rate(folder.path()), 0., 0.1).await;
-    assert_eq!(broken, Err(PlayerError::File("Kumi can't play it: it says its sample rate is Infinity Hz.".into())));
+    assert_eq!(broken, Err(PlayerError::File("That AIFF says its sample rate is Infinity Hz, which isn't a valid audio rate.".into())));
+    // A decodable rate outside the player's playable range (8-384 kHz): refused before anything is sized from it.
+    let low_rate = folder.path().join("low-rate.wav");
+    std::fs::write(&low_rate, float_wav(&[vec![0.25; 100]], 1_000)).unwrap();
+    let unplayable = player.play(&low_rate, 0., 0.1).await;
+    assert_eq!(unplayable, Err(PlayerError::File("Kumi can't play it: it says its sample rate is 1000 Hz.".into())));
     assert!(fake.started.borrow().is_empty());
 }
 
