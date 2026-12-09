@@ -20,7 +20,7 @@
 
 以下の本物の Live の記録は、過去の TypeScript リリースのものです。ネイティブ版の CI と移行テストは、新たな実機での受け入れテストの代わりにはなりません。
 
-- **CI：** すべてのプルリクエストは Linux でチェックとビルドを行います。マージのたびに、ネイティブ Rust のテストと、Remote Script と Live 拡張機能のテストを Linux で実行します。毎晩とリリースタグごとに 6 ターゲットすべてのバンドルをビルドして macOS、Linux、Windows にインストールし、タグではさらに移行のテストを実行します。[CI](TESTING.md#ci) を参照してください。
+- **CI：** すべてのプルリクエストは Linux でチェックとビルドを行います。マージのたびに、ネイティブ Rust のテストと、Remote Script、Live 拡張機能、Renoise のツール、Hermes プラグインのテストを Linux で実行します。毎晩とリリースタグごとに 6 ターゲットすべてのバンドルをビルドして macOS、Linux、Windows にインストールし、タグではさらに移行のテストを実行します。[CI](TESTING.md#ci) を参照してください。
 - **macOS 上の本物の Live**（Apple silicon、Live 12.4.15 beta）：Kumi が行うあらゆる種類の変更と、そのそれぞれを Kumi で取り消すこと（ブリッジ 1.0.62 と 1.0.63 で 65 件中 65 件、19 トラックと 200 トラックの Set で）、再生、バウンス、聴き取り、監視、Kumi の拡張機能によるオフラインレンダリングと右クリックメニュー、そして Willington による編集。
 - **Windows 上の本物の Live**（Windows 10、Live 12.4.15 beta、Kumi 1.6.0 とブリッジ 1.0.71）：移動した User Library へのブリッジのインストール、Remote Script の読み込み、Kumi の接続。これについての記録ファイルはまだありません。
 - **macOS 上の REAPER と Renoise**（REAPER 7.82 評価版・ポータブル、Renoise 3.5.4、2026 年 10 月 20 日）：各変更を Kumi で適用し、Kumi で取り消し、DAW 自身の取り消しとやり直しにかけること、大きなプロジェクト（REAPER は 200 トラックと 2,000 アイテム、Renoise は 64 トラックと 100 パターン）、聴くこと。
@@ -50,7 +50,7 @@
 - 一部の変更は Kumi では取り消せず、Live 自身の取り消しでしか戻せません。[Live の安全性](LIVE_SAFETY.md)を参照してください。
 - Windows では、Kumi の拡張機能は未テストで、1.6.0 以前からの `kumi update` は tar のエラーで失敗することがあります。[Windows](SUPPORT_MATRIX.md#windows) を参照してください。
 - これまでの本物の Live でのテストは Live 12.4.15 beta で、ほとんどが Apple silicon の Mac です。Live 12.0〜12.3、Intel Mac、スクリーンリーダーは未テストです。
-- Willington による編集は `/willington` でオンにするまではオフで、Willington のバインディングがある Live ビルドが必要です：macOS ARM64 の Live 12.4.15b4 と b5（ラックのチェーンのゾーンは b5 のみ）と、Windows x64 の Live 12.4.15b5。Windows では、バインディングは Live の中の Python を通じてテストされていますが、Kumi 自身の編集を通じたテストはまだです。[Willington](WILLINGTON_INTEGRATION.md)を参照してください。
+- Willington による編集は `/willington` でオンにするまではオフで、Willington のバインディングがある Live ビルドが必要です：macOS ARM64 の Live 12.4.15b4、b5、b6、b7 と 12.4.25b1（ラックのチェーンのゾーンと `WillingtonEditing` によるネイティブ編集は 12.4.15b5/b6/b7 と 12.4.25b1）と、Windows x64 の Live 12.4.15b5（Follow Action、DeviceTools、ラックのチェーンのゾーンのみで、`WillingtonEditing` は対象外）。Windows では、バインディングは Live の中の Python を通じてテストされていますが、Kumi 自身の編集を通じたテストはまだです。[Willington](WILLINGTON_INTEGRATION.md)を参照してください。
 - Kumi とブリッジには署名がありません。[リリースと配布](DISTRIBUTION_POLICY.md)を参照してください。
 
 ## 残っている作業

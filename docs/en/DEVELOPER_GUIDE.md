@@ -14,25 +14,34 @@ How the repository fits together, how to work on each part, and how to release.
 | `crates/kumi-types` | The types and settings every layer names: DAW profiles and words, the agent's contracts with its tools, errors, places, the system, the version |
 | `crates/kumi-net` | How Kumi reaches the network: its HTTP clients with the system's proxies and trust, why a request got no answer, the public-only web client and a model call's error |
 | `crates/kumi-media` | Audio (decoding, analysis, matching a sound, DSP), voice input, and the programs that decode media (ffmpeg, yt-dlp, whisper.cpp) with a video's frames, captions and speech |
+| `crates/kumi-store` | SQLite database for what Kumi keeps between sessions, written by one thread and read beside it |
+| `crates/kumi-genexpr` | GenExpr interpreter for the tests of Kumi's Max for Live building blocks and the Hermes device build's limits and output-stage proof; built optimized even in tests |
+| `crates/kumi-layout` | The map's layout (t-SNE), deterministic for the same points; built optimized even in tests |
 | `crates/kumi-ai` | The model clients: each provider's wire binding, the providers and their models, signing in, the models Kumi runs itself (ONNX Runtime), a turn's timing and how a failed call is told |
 | `crates/kumi-web` | The web and video tools: searching and reading the web (pages, PDFs, GitHub, Max patches), and watching a tutorial for its words, frames and sound |
 | `crates/kumi-library` | The producer's library (learning, search, presets, Sets, taste), the plug-ins' formats and roles, and finding samples on disk; each DAW says where its own library is and how it's laid out |
 | `crates/kumi-listening` | Listening: what a listen measures, the judge and its checklist, the engine's rounds, the listening models and their slots, style references and notation; each DAW plays and renders for it |
+| `crates/kumi-design` | Sound design on a group of samples (cross, fuse, stack and grow), seeded; built optimized even in tests |
 | `crates/kumi-daw` | What a DAW's crate gives the app and gets from it: the DAW's provider (what it is, and its bridge found, installed, checked and taken out), the doctor's checks, setup's DAW side, and the small ports its steps use (what they say, ask and run) |
 | `crates/kumi-common` | Shared runtime utilities and source-compatible value handling |
+| `crates/kumi-testkit` | Shared test support (checkout paths, fixtures, in-process host); dev-dependency only, depends on nothing |
 | `daws/ableton/kumi-daw-ableton` | Live, host side: its integration (the Set's observation, changes and history, rendering and Kumi Ears, Hands, its library and manual), the Max for Live device builder, and its provider (`src/app/`: finding, opening and checking Live, its bridge put in, updated, rolled back and taken out, its part of the doctor, the report and first-run setup) |
 | `daws/ableton/ableton-mcp-server` | Native MCP bridge, analysis worker, lifecycle, setup, migration and diagnostics |
 | `daws/ableton/remote-script` | The bridge's Remote Script, which runs inside Live (`ableton_mcp_remote_script.py`, the `AbletonMcpBridge/` entry point, Python tests) |
 | `daws/ableton/live-extension` | Kumi's Live extension for Live 12.4 and later, on Live's Extensions SDK (TypeScript, with its own `package.json`) |
 | `daws/ableton/protocol` | `ableton-live-v1.operations.json`, the operation registry the bridge and the Remote Script share |
 | `scripts` | Release builders, migration packaging, the Mac helper's build, the isolated test runners, and `native-kumi.mjs` behind `npm run kumi` and `npm run setup` |
-| `daws/own/daw-mcp-server` | Kumi's host for REAPER and Renoise (`daw-mcp-server --daw reaper\|renoise`): MCP over stdio, the changes' journal and undo, listening jobs, catch-up; also usable by other MCP clients |
-| `daws/own/kumi-daw-own` | What REAPER's and Renoise's integrations share, host side: the integration through Kumi's own bridges, the change engine and its undo, catching up, listening, audio to MIDI and stems, instant phrases, the pictures and FOCUS views, kept scripts and delivery to a spec, and the provider both DAWs' bridges are found, installed, checked and taken out through (`provider`) |
+| `daws/own/daw-mcp-server` | Kumi's host for REAPER, Renoise and SoundCraft (`daw-mcp-server --daw reaper\|renoise\|soundcraft`): MCP over stdio, the changes' journal and undo, listening jobs, catch-up; also usable by other MCP clients |
+| `daws/own/kumi-daw-own` | What the own-bridge integrations share (REAPER, Renoise, SoundCraft), host side: the integration through Kumi's own bridges, the change engine and its undo, catching up, listening, audio to MIDI and stems, instant phrases, the pictures and FOCUS views, kept scripts and delivery to a spec, and the provider their bridges are found, installed, checked and taken out through (`provider`) |
 | `daws/reaper/kumi-daw-reaper` | REAPER, host side: its integration through Kumi's own bridge, the tools only REAPER has (variations of its items, delivery, routing), where its library is, and its provider's value (`PROVIDER`) |
 | `daws/reaper/reaper-kumi` | Kumi's REAPER extension (`reaper_kumi`), built against REAPER's SDK headers vendored in `sdk/` |
-| `daws/own/daw-bridge` | What the REAPER and Renoise bridges share: the loopback wire (`kumi-daw/1`), its handshake and auth, discovery, finding the DAWs, the doctor's checks and the bridge files' lifecycle |
+| `daws/own/daw-bridge` | What Kumi's own bridges share (REAPER, Renoise, SoundCraft): the loopback wire (`kumi-daw/1`), its handshake and auth, discovery, finding the DAWs, the doctor's checks and the bridge files' lifecycle |
 | `daws/renoise` | Kumi's Renoise tool (`com.kumi.Bridge.xrnx`, Lua) and its tests against a mock of Renoise's API |
 | `daws/renoise/kumi-daw-renoise` | Renoise, host side: its integration through Kumi's own bridge, the tools only Renoise has (variations of its lines and phrases, the sample map, chopping, cleaning up jams, layered breaks), where its library is, and its provider's value (`PROVIDER`) |
+| `daws/soundcraft/soundcraft-kumi` | Kumi's bridge beside SoundCraft, a program Kumi's host starts: SoundCraft's control channel client and recorded vectors, starting SoundCraft, and `kumi-daw/1` |
+| `daws/soundcraft/kumi-daw-soundcraft` | SoundCraft, host side (experimental and read-only, reached only with `--daw soundcraft`): its integration through Kumi's own bridge and its `Beside` provider |
+| `hermes-plugin` | Kumi as a Hermes Agent plugin: self-contained Python (standard library only) over `kumi serve --stdio`, tests against a fixture runtime, and Desktop/dashboard UI bundles in `ui/` (installed alone by the Hermes catalog) |
+| `plugin-formats` | Plug-in preset format catalogs and layouts Kumi builds in |
 | `install.sh`, `install.ps1` | The installers |
 
 The crates share the root Cargo workspace; there's no npm workspace. The
@@ -58,12 +67,13 @@ bridge (daws/ableton/ableton-mcp-server)
   └──► Kumi's Live extension (daws/ableton/live-extension), Live 12.4+
 
 kumi (crates/kumi, crates/kumi-agent)
-  │  MCP over stdio: Kumi starts its host for REAPER or Renoise
+  │  MCP over stdio: Kumi starts its host for REAPER, Renoise or SoundCraft
   ▼
-host (daws/own/daw-mcp-server --daw reaper|renoise)
+host (daws/own/daw-mcp-server --daw reaper|renoise|soundcraft)
   │  kumi-daw/1: authenticated TCP on 127.0.0.1 (daws/own/daw-bridge)
   ├──► Kumi's REAPER extension (daws/reaper/reaper-kumi), in REAPER's UserPlugins
-  └──► Kumi's Renoise tool (daws/renoise), in Renoise's Scripts/Tools
+  ├──► Kumi's Renoise tool (daws/renoise), in Renoise's Scripts/Tools
+  └──► Kumi's SoundCraft bridge (daws/soundcraft/soundcraft-kumi), beside SoundCraft (experimental, read-only)
 ```
 
 - Kumi starts the bridge with the `full` deployment policy and an allow list of
@@ -238,8 +248,8 @@ names or trailing dots, and no two names that differ only in case.
 `scripts/build-native-release.py` refuses a release when the folder holds a file
 `release.json` doesn't list, one whose SHA-256 differs, or one that isn't a
 Willington runtime file: only `.py`, `.json`, `.md`, `.pyd` and `.dylib` files
-inside `WillingtonRuntime`, `WillingtonBindings`, `WillingtonDeviceTools` and
-`WillingtonRackZones` qualify, so sources, headers, debug files and bytecode
+inside `WillingtonRuntime`, `WillingtonBindings`, `WillingtonDeviceTools`,
+`WillingtonRackZones` and `WillingtonEditing` qualify, so sources, headers, debug files and bytecode
 caches never ship. `test_native_release.py` runs the same check on the
 repository's folder in CI, and `.gitattributes` keeps the folder byte for byte
 and out of whitespace checks.
@@ -249,10 +259,11 @@ A release stages the files inside the bridge's Remote Script, at
 (`.pyd` on Windows, `.dylib` on macOS), at most 16 MiB; a Linux bundle carries
 none. The bridge's install copies that folder with it, with a `__pycache__`
 blocker beside the Python files so the installed tree stays as the install
-receipt records it. Two files in the installed bridge are the producer's, not
-the release's: `willington.json` and the Follow Action self-test receipt,
-`willington/WillingtonBindings/self-test.json`. They don't count as drift, and
-an install carries them over. The bridge puts the folder on Python's path only
+receipt records it. Three files in the installed bridge are the producer's, not
+the release's: `willington.json`, the Follow Action self-test receipt
+(`willington/WillingtonBindings/self-test.json`) and the native-editing
+self-test receipt (`willington/WillingtonEditing/self-test.json`). They don't
+count as drift, and an install carries them over. The bridge puts the folder on Python's path only
 once `willington.json` turns Willington on, after any copy installed beside the
 bridge.
 
@@ -284,13 +295,16 @@ for its library.
 
 ## Releasing
 
-**Commits** have plain-English subjects that say what changed for the producer
-("Kumi: talk to it while it works"). A bridge or Remote Script change bumps
-the version in `daws/ableton/ableton-mcp-server/Cargo.toml` and `Cargo.lock`, starts
-its subject with the new version ("Bridge 1.0.71: …"), and adds a
-`### Bridge x.y.z` block under `## Unreleased` in `CHANGELOG.md`. If the
-extension changed, rebuild and commit its bundle. Work goes on a branch and
-reaches `main` by pull request.
+**Commits and pull requests** have plain-English subjects that say what changed
+("Kumi: talk to it while it works"), with no conventional-commit prefixes. Work
+goes on a branch and reaches `main` by pull request, squash-merged with the PR
+number at the end of the subject (`(#N)`), which `scripts/release.py` reads. In
+a pull request, never bump a version or edit `CHANGELOG.md` (`release.py`
+refuses an `## Unreleased` section): write `Changelog:` lines in the PR body
+instead (`Changelog: none` for internal work; `Changelog (bridge):`,
+`Changelog (reaper):` or `Changelog (renoise):` for a bridge's heading;
+SoundCraft's program uses plain `Changelog:` lines). If the Live extension
+changed, rebuild and commit its bundle and `.sha256`.
 
 **A Kumi release** is one command, from any checkout, with `gh` signed in as a
 repository admin. Run it once `main`'s CI on the commit to release is green:
@@ -321,7 +335,7 @@ python3 scripts/release.py --go     # the release
   change, the dry run says so; `--bridge` gives the bridge a new version then.
 - **REAPER's extension and Renoise's tool** get new versions the same way, each
   when a pull request changes what its DAW loads: `daws/reaper/reaper-kumi` and
-  `daws/own/daw-bridge`, or `daws/renoise/com.kumi.Bridge.xrnx`. `--reaper` and
+  the parts of `daws/own/daw-bridge` it links, or `daws/renoise/com.kumi.Bridge.xrnx`. `--reaper` and
   `--renoise` give one a new version anyway, `--no-reaper` and `--no-renoise`
   keep it; `--no-bridge` is only Live's. A line written `Changelog (reaper):`
   or `Changelog (renoise):` goes under its heading. With `--go` they move in

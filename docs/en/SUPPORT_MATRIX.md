@@ -33,11 +33,11 @@ and content an edition lacks (Standard and Intro have fewer) stay unavailable
 rather than guessed. Making Max for Live devices needs Max for Live (Suite, or
 Standard with the add-on). Willington (in Kumi's bridge from the release that
 carries its files, or installed yourself; off until `/willington`) has bindings
-for macOS ARM64 Live 12.4.15b4 and b5 (rack chain
-zones on b5 only) and Windows x64 Live 12.4.15b5; see
+for macOS ARM64 Live 12.4.15b4, b5, b6, b7 and 12.4.25b1 (rack chain zones on
+12.4.15b5/b6/b7 and 12.4.25b1) and Windows x64 Live 12.4.15b5; see
 [Willington](WILLINGTON_INTEGRATION.md).
 
-Native editing (groups, Arrangement automation, scene/global Follow Actions and per-note MPE) requires the installed validated `WillingtonEditing` component, a passing exact-library self-test and explicit opt-in. It supports only Live 12.4.15b5 macOS ARM64; not b4, Intel macOS or Windows. See [the self-test procedure](WILLINGTON_INTEGRATION.md#native-editing-and-its-self-test).
+Native editing (groups, Arrangement automation, scene/global Follow Actions and per-note MPE) requires the installed validated `WillingtonEditing` component, a passing exact-library self-test and explicit opt-in. It supports Live 12.4.15b5, b6, b7 and 12.4.25b1 macOS ARM64; not b4, Intel macOS or Windows. See [the self-test procedure](WILLINGTON_INTEGRATION.md#native-editing-and-its-self-test).
 
 ## REAPER and Renoise
 
@@ -111,8 +111,8 @@ makers decide.
 ## What CI covers
 
 CI runs on GitHub's hosted runners. After each merge, on Ubuntu: Rust tests,
-and the Remote Script's, the Live extension's and Renoise's tool's tests. Each
-night and for each release, on macOS, Ubuntu and Windows: six target bundles,
-installed with REAPER's extension loaded on each system, and for each release
-the migration tests. None has Live, REAPER or Renoise. [Testing](TESTING.md#ci)
-lists every job.
+and the Remote Script's, the Live extension's, Renoise's tool's and the Hermes
+plugin's tests. Each night and for each release, on macOS, Ubuntu and Windows:
+six target bundles, installed with REAPER's extension loaded on each system, and
+for each release the migration tests. None has Live, REAPER or Renoise.
+[Testing](TESTING.md#ci) lists every job.

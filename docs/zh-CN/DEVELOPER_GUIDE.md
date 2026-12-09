@@ -13,25 +13,34 @@
 | `crates/kumi-types` | 每一层都会用到的类型和设置：DAW 配置与用词、代理与工具之间的契约、错误、位置、系统、版本 |
 | `crates/kumi-net` | Kumi 访问网络的方式：遵循系统代理和信任的 HTTP 客户端、请求没有得到回应的原因、只访问公开地址的 Web 客户端，以及模型调用的错误 |
 | `crates/kumi-media` | 音频（解码、分析、声音匹配、DSP）、语音输入，以及解码媒体的程序（ffmpeg、yt-dlp、whisper.cpp）和视频的画面、字幕与语音 |
+| `crates/kumi-store` | SQLite 数据库，存放 Kumi 在会话间保留的数据，由单线程写入、并行读取 |
+| `crates/kumi-genexpr` | GenExpr 解释器，用于测试 Kumi 的 Max for Live 构件以及 Hermes 设备构建的限制与输出级验证；即使在测试中也以优化模式构建 |
+| `crates/kumi-layout` | 地图布局（t-SNE），对相同点集保持确定性；即使在测试中也以优化模式构建 |
 | `crates/kumi-ai` | 模型客户端：各模型提供方的通信、提供方及其模型、登录、Kumi 自己运行的模型（ONNX Runtime）、每轮的用时，以及如何说明一次失败的调用 |
 | `crates/kumi-web` | 网页与视频工具：搜索并阅读网页（页面、PDF、GitHub、Max 补丁），以及观看教程视频，获取其中的讲解、画面和声音 |
 | `crates/kumi-library` | 制作人的素材库（学习、搜索、预设、Set、偏好）、插件的格式与角色，以及在磁盘上查找采样；每个 DAW 说明自己的素材库在哪里、如何组织 |
 | `crates/kumi-listening` | 聆听：一次聆听测量什么、评判及其检查清单、引擎的各轮、聆听模型及其槽位、风格参考和记谱；播放和渲染由各 DAW 负责 |
+| `crates/kumi-design` | 基于一组采样的声音设计（cross、fuse、stack、grow），使用固定种子；即使在测试中也以优化模式构建 |
 | `crates/kumi-daw` | DAW 的 crate 交给应用和从应用得到的东西：DAW 的 provider（DAW 是什么，以及其桥接的查找、安装、检查和移除）、doctor 的检查项、首次设置中 DAW 的一侧，以及各步骤所用的小型端口（输出、提问和运行程序） |
 | `crates/kumi-common` | 共享的运行时工具，以及与原实现兼容的值处理 |
+| `crates/kumi-testkit` | 共享测试支持（检出路径、测试夹具、进程内宿主）；仅作为 dev-dependency，不依赖其他 crate |
 | `daws/ableton/kumi-daw-ableton` | Live 的主机端：Live 集成（Set 的观察、修改与 HISTORY、渲染与 Kumi Ears、Hands、素材库与手册）、Max for Live 设备构建器，以及 Live 的 provider（`src/app/`：查找、打开和检查 Live，桥接的安装、更新、回滚和移除，doctor、报告和首次设置中 Live 的部分） |
 | `daws/ableton/ableton-mcp-server` | 原生 MCP 桥接、分析工作进程、生命周期、设置、迁移和诊断 |
 | `daws/ableton/remote-script` | 桥接的 Remote Script，运行在 Live 内部（`ableton_mcp_remote_script.py`、`AbletonMcpBridge/` 入口、Python 测试） |
 | `daws/ableton/live-extension` | Kumi 的 Live 扩展，适用于 Live 12.4 及更高版本，基于 Live 的 Extensions SDK（TypeScript，有自己的 `package.json`） |
 | `daws/ableton/protocol` | `ableton-live-v1.operations.json`，桥接与 Remote Script 共用的操作注册表 |
 | `scripts` | 发布构建器、迁移打包、Mac 辅助程序的构建、隔离测试运行器，以及 `npm run kumi` 和 `npm run setup` 背后的 `native-kumi.mjs` |
-| `daws/own/daw-mcp-server` | Kumi 为 REAPER 和 Renoise 准备的宿主程序（`daw-mcp-server --daw reaper\|renoise`）：基于 stdio 的 MCP、修改的日志与撤销、聆听任务、离开期间的变化；其他 MCP 客户端也能使用 |
-| `daws/own/kumi-daw-own` | REAPER 和 Renoise 的集成在主机端共享的部分：通过 Kumi 自有桥接的集成、修改引擎及其撤销、离开期间的变化、聆听、音频转 MIDI 与分离音轨、即时短语、图示与 FOCUS 视图、保留的脚本、按规格交付，以及两个 DAW 的桥接借以查找、安装、检查和移除的 provider（`provider`） |
+| `daws/own/daw-mcp-server` | Kumi 为 REAPER、Renoise 和 SoundCraft 准备的宿主程序（`daw-mcp-server --daw reaper\|renoise\|soundcraft`）：基于 stdio 的 MCP、修改的日志与撤销、聆听任务、离开期间的变化；其他 MCP 客户端也能使用 |
+| `daws/own/kumi-daw-own` | 自有桥接集成（REAPER、Renoise、SoundCraft）在主机端共享的部分：通过 Kumi 自有桥接的集成、修改引擎及其撤销、离开期间的变化、聆听、音频转 MIDI 与分离音轨、即时短语、图示与 FOCUS 视图、保留的脚本、按规格交付，以及各桥接借以查找、安装、检查和移除的 provider（`provider`） |
 | `daws/reaper/kumi-daw-reaper` | REAPER 的主机端：通过 Kumi 自有桥接的集成、只有 REAPER 才有的工具（条目的变奏、交付、路由）、它的素材库位置，以及它给 provider 的值（`PROVIDER`） |
 | `daws/reaper/reaper-kumi` | Kumi 的 REAPER 扩展（`reaper_kumi`），用 `sdk/` 中附带的 REAPER SDK 头文件构建 |
-| `daws/own/daw-bridge` | REAPER 与 Renoise 桥接共用的部分：回环通信（`kumi-daw/1`）、它的握手与认证、发现、查找 DAW、doctor 的检查，以及桥接文件的生命周期 |
+| `daws/own/daw-bridge` | Kumi 自有桥接（REAPER、Renoise、SoundCraft）共用的部分：回环通信（`kumi-daw/1`）、它的握手与认证、发现、查找 DAW、doctor 的检查，以及桥接文件的生命周期 |
 | `daws/renoise` | Kumi 的 Renoise 工具（`com.kumi.Bridge.xrnx`，Lua）及其针对 Renoise API 模拟的测试 |
 | `daws/renoise/kumi-daw-renoise` | Renoise 的主机端：通过 Kumi 自有桥接的集成、只有 Renoise 才有的工具（行与乐句的变奏、采样映射、切片、整理即兴录音、叠层碎拍）、它的素材库位置，以及它给 provider 的值（`PROVIDER`） |
+| `daws/soundcraft/soundcraft-kumi` | 在 SoundCraft 旁运行的 Kumi 桥接（由 Kumi 的宿主程序启动）：SoundCraft 控制通道客户端及录制向量、启动 SoundCraft，以及 `kumi-daw/1` |
+| `daws/soundcraft/kumi-daw-soundcraft` | SoundCraft 的主机端（实验性且只读，仅通过 `--daw soundcraft` 访问）：通过 Kumi 自有桥接的集成及其 `Beside` provider |
+| `hermes-plugin` | 作为 Hermes Agent 插件的 Kumi：基于 `kumi serve --stdio` 的独立 Python（仅标准库）、针对夹具运行时的测试，以及 `ui/` 中的 Desktop/仪表板 UI 打包（Hermes 目录只单独安装此文件夹） |
+| `plugin-formats` | Kumi 内置的插件预设格式目录与布局 |
 | `install.sh`、`install.ps1` | 安装程序 |
 
 这些 crate 共用根目录的 Cargo 工作区；没有 npm 工作区。桥接没有 Kumi 也能工作。这些 crate 移植自的 TypeScript 实现保留在 git 标签 `v1.7.6` 上。
@@ -51,12 +60,13 @@ bridge (daws/ableton/ableton-mcp-server)
   └──► Kumi's Live extension (daws/ableton/live-extension), Live 12.4+
 
 kumi (crates/kumi, crates/kumi-agent)
-  │  MCP over stdio: Kumi starts its host for REAPER or Renoise
+  │  MCP over stdio: Kumi starts its host for REAPER, Renoise or SoundCraft
   ▼
-host (daws/own/daw-mcp-server --daw reaper|renoise)
+host (daws/own/daw-mcp-server --daw reaper|renoise|soundcraft)
   │  kumi-daw/1: authenticated TCP on 127.0.0.1 (daws/own/daw-bridge)
   ├──► Kumi's REAPER extension (daws/reaper/reaper-kumi), in REAPER's UserPlugins
-  └──► Kumi's Renoise tool (daws/renoise), in Renoise's Scripts/Tools
+  ├──► Kumi's Renoise tool (daws/renoise), in Renoise's Scripts/Tools
+  └──► Kumi's SoundCraft bridge (daws/soundcraft/soundcraft-kumi), beside SoundCraft (experimental, read-only)
 ```
 
 - Kumi 以 `full` 部署策略启动桥接，并附带一个只包含它所用工具的允许列表（`ABLETON_MCP_TOOL_ALLOW`）。模型直接调用少数几个桥接读取工具（`crates/kumi-agent/src/mcp/allowed_tools.rs` 中的 `MODEL_TOOLS`）；其余的由 Kumi 自己的工具调用。
@@ -152,9 +162,9 @@ cargo run --locked --release -p ableton-mcp-server --bin ableton-mcp-benchmark
  "files": {"WillingtonRuntime/__init__.py": "<SHA-256>", "LICENSE": "<SHA-256>"}}
 ```
 
-`files` 列出文件夹中除它自身以外的每个文件，文件名须是每个平台的检出都能容纳的：只用 ASCII 字母、数字、`.`、`_` 和 `-`，不能是 Windows 设备名或以点结尾，也不能有两个只差大小写的名字。当文件夹里有 `release.json` 没有列出的文件、SHA-256 不符的文件，或者不是 Willington 运行时文件的文件时，`scripts/build-native-release.py` 会拒绝发布：只有 `WillingtonRuntime`、`WillingtonBindings`、`WillingtonDeviceTools` 和 `WillingtonRackZones` 中的 `.py`、`.json`、`.md`、`.pyd` 和 `.dylib` 文件才符合，所以源代码、头文件、调试文件和字节码缓存永远不会被发布。`test_native_release.py` 在 CI 中对仓库里的这个文件夹做同样的检查，`.gitattributes` 让这个文件夹逐字节保持原样，并且不做空白检查。
+`files` 列出文件夹中除它自身以外的每个文件，文件名须是每个平台的检出都能容纳的：只用 ASCII 字母、数字、`.`、`_` 和 `-`，不能是 Windows 设备名或以点结尾，也不能有两个只差大小写的名字。当文件夹里有 `release.json` 没有列出的文件、SHA-256 不符的文件，或者不是 Willington 运行时文件的文件时，`scripts/build-native-release.py` 会拒绝发布：只有 `WillingtonRuntime`、`WillingtonBindings`、`WillingtonDeviceTools`、`WillingtonRackZones` 和 `WillingtonEditing` 中的 `.py`、`.json`、`.md`、`.pyd` 和 `.dylib` 文件才符合，所以源代码、头文件、调试文件和字节码缓存永远不会被发布。`test_native_release.py` 在 CI 中对仓库里的这个文件夹做同样的检查，`.gitattributes` 让这个文件夹逐字节保持原样，并且不做空白检查。
 
-发布会把这些文件放在桥接的 Remote Script 中，即 `AbletonMcpBridge/willington/`，原生库只带本平台的（Windows 上是 `.pyd`，macOS 上是 `.dylib`），总共最多 16 MiB；Linux 的安装包不带。桥接安装时会一并复制这个文件夹，并在 Python 文件旁边放一个 `__pycache__` 阻挡文件，使安装后的文件树保持安装回执所记录的样子。已安装的桥接中有两个文件属于制作人而不属于发布：`willington.json` 和跟随动作自检回执 `willington/WillingtonBindings/self-test.json`。它们不影响桥接的安装检查，安装时也会保留下来。只有当 `willington.json` 开启 Willington 后，桥接才会把这个文件夹加入 Python 的路径，并且排在安装在桥接旁边的副本之后。
+发布会把这些文件放在桥接的 Remote Script 中，即 `AbletonMcpBridge/willington/`，原生库只带本平台的（Windows 上是 `.pyd`，macOS 上是 `.dylib`），总共最多 16 MiB；Linux 的安装包不带。桥接安装时会一并复制这个文件夹，并在 Python 文件旁边放一个 `__pycache__` 阻挡文件，使安装后的文件树保持安装回执所记录的样子。已安装的桥接中有三个文件属于制作人而不属于发布：`willington.json`、跟随动作自检回执（`willington/WillingtonBindings/self-test.json`）以及原生编辑自检回执（`willington/WillingtonEditing/self-test.json`）。它们不影响桥接的安装检查，安装时也会保留下来。只有当 `willington.json` 开启 Willington 后，桥接才会把这个文件夹加入 Python 的路径，并且排在安装在桥接旁边的副本之后。
 
 **更新 Willington。** Willington 的 Bundle 工作流在每个目标平台上构建它的原生库，并把矩阵发行包保留为每次运行的产物。更新使用推送到 Willington `main` 时的一次运行：
 
@@ -168,7 +178,7 @@ cargo run --locked --release -p ableton-mcp-server --bin ableton-mcp-benchmark
 
 ## 发布
 
-**提交**的标题用通俗的英文，说明对制作人来说改变了什么（“Kumi: talk to it while it works”）。桥接或 Remote Script 的修改要提升 `daws/ableton/ableton-mcp-server/Cargo.toml` 和 `Cargo.lock` 中的版本，标题以新版本开头（“Bridge 1.0.71: …”），并在 `CHANGELOG.md` 的 `## Unreleased` 下添加一个 `### Bridge x.y.z` 块。如果扩展变了，重新构建并提交它的包。工作在分支上进行，通过拉取请求合并到 `main`。
+**提交和拉取请求**的标题用通俗的英文说明改了什么（“Kumi: talk to it while it works”），不加 Conventional Commits 前缀。工作在分支上进行，通过拉取请求压缩合并到 `main`（标题末尾须带 `(#N)`，`scripts/release.py` 据此查找每个 PR）。在拉取请求中，绝不要提升版本号或编辑 `CHANGELOG.md`（存在 `## Unreleased` 节时 `release.py` 会拒绝发布）：改为在 PR 正文中写 `Changelog:` 行（内部改动写 `Changelog: none`；归入各桥接标题下的行写 `Changelog (bridge):`、`Changelog (reaper):` 或 `Changelog (renoise):`；SoundCraft 的程序使用普通的 `Changelog:` 行）。如果 Live 扩展变了，重新构建并提交它的包和 `.sha256`。
 
 **一次 Kumi 发布**只需一条命令，可在任意源码副本中运行，`gh` 需以仓库管理员身份登录。等 `main` 上对要发布的提交运行的 CI 通过后再运行：拉取请求不运行测试，所以 `main` 的运行是对改动的第一次测试，在它通过之前 `--go` 会拒绝发布：
 
@@ -180,7 +190,7 @@ python3 scripts/release.py --go     # 正式发布
 - **发布内容**读取自上一个标签以来的 `main`：每个已合并拉取请求的 `Changelog:` 行，按原文使用（“none” 不添加任何内容）。如果拉取请求修改了桥接，而没有修改 Kumi 的 crate 或安装程序，它的行会放在桥接的标题下；同时修改两者的拉取请求，请把关于桥接的行写成 `Changelog (bridge):`。试运行会显示每一行放在哪里。
 - **What's new**：Kumi 内置 `CHANGELOG.md`，更新后第一次启动时，把一个版本的列表项显示为 **What's new**（最多五条，从最新版本开始；其余见 `/changelog`）。段落（例如附带桥接和测试环境的说明）不会显示，所以每一行 `Changelog:` 就是用户在那里读到的一条：写他们会注意到的变化，重要的放在前面。
 - **桥接**在拉取请求修改了 Live 加载的内容时获得新版本：`daws/ableton/ableton-mcp-server`、主机链接的 `crates/kumi-common`、`daws/ableton/remote-script`、`daws/ableton/protocol`、`daws/ableton/live-extension` 或 `vendor/willington`（测试和 Markdown 除外）。`Cargo.lock` 中主机的依赖变化时，试运行会提示，这时用 `--bridge` 给桥接一个新版本。
-- **REAPER 的扩展和 Renoise 的工具**也按同样的方式获得新版本：拉取请求修改了该 DAW 加载的内容时（`daws/reaper/reaper-kumi` 和 `daws/own/daw-bridge`，或 `daws/renoise/com.kumi.Bridge.xrnx`）。`--reaper` 和 `--renoise` 无论如何都给它新版本，`--no-reaper` 和 `--no-renoise` 保持原版本；`--no-bridge` 只针对 Live。写成 `Changelog (reaper):` 或 `Changelog (renoise):` 的行会放到它的标题下。使用 `--go` 时，`daws/reaper/reaper-kumi/Cargo.toml` 和 `Cargo.lock`、工具的 `payload/version.lua` 和 `manifest.xml` 中的版本会前进，三个 `KUMI_GUIDE.md` 中各自的 ships-with 行也会前进。上一个版本没有的桥接按它自己的版本发布，它那一行已经写着本次版本。`scripts/daws.toml` 为发布和打包脚本列出这些桥接：在那里添加的 DAW 会有自己的标志、标题和 ships-with 行。那里的 `program`（SoundCraft 的 `soundcraft-kumi`）则都没有：它随 `kumi` 一起放在旁边发布，并与 Kumi 的 crate 一起在其 `Cargo.toml` 和 `Cargo.lock` 中采用 Kumi 的版本。
+- **REAPER 的扩展和 Renoise 的工具**也按同样的方式获得新版本：拉取请求修改了该 DAW 加载的内容时（`daws/reaper/reaper-kumi` 及其链接的 `daws/own/daw-bridge` 部分，或 `daws/renoise/com.kumi.Bridge.xrnx`）。`--reaper` 和 `--renoise` 无论如何都给它新版本，`--no-reaper` 和 `--no-renoise` 保持原版本；`--no-bridge` 只针对 Live。写成 `Changelog (reaper):` 或 `Changelog (renoise):` 的行会放到它的标题下。使用 `--go` 时，`daws/reaper/reaper-kumi/Cargo.toml` 和 `Cargo.lock`、工具的 `payload/version.lua` 和 `manifest.xml` 中的版本会前进，三个 `KUMI_GUIDE.md` 中各自的 ships-with 行也会前进。上一个版本没有的桥接按它自己的版本发布，它那一行已经写着本次版本。`scripts/daws.toml` 为发布和打包脚本列出这些桥接：在那里添加的 DAW 会有自己的标志、标题和 ships-with 行。那里的 `program`（SoundCraft 的 `soundcraft-kumi`）则都没有：它随 `kumi` 一起放在旁边发布，并与 Kumi 的 crate 一起在其 `Cargo.toml` 和 `Cargo.lock` 中采用 Kumi 的版本。
 - **版本**是下一个补丁版本；`--minor` 或 `--version X.Y.Z` 可以选择其他版本。
 - **加上 `--go`**，它会在 `release/vX.Y.Z` 上提交 “Kumi X.Y.Z: the changelog, READMEs and versions”：根目录的 `package.json`、显示版本的程序（`kumi`、`daw-mcp-server` 和 `soundcraft-kumi`）的 Cargo 清单以及 `Cargo.lock` 中的版本（打包测试会确保这些相等；它们下面的 crate 保留各自的版本号，由 `kumi` 在启动时把版本交给它们），桥接变化时还有桥接的版本；三个 README 中当前状态（Status）的那一行；三个 `KUMI_CHANGES.md` 中“桥接版本”（Bridge versions）下说明随附哪个桥接的那一行；以及 `CHANGELOG.md` 中的 `## X.Y.Z — date` 条目。然后它打开拉取请求 “Kumi X.Y.Z”，不等其 CI（它只修改版本和说明，`main` 的 CI 也会在它上面运行），用管理员绕过将其合并为 “Kumi X.Y.Z (#PR)”，给合并提交打上标签 `vX.Y.Z` 并推送，再创建带发布说明的草稿发布（`--summary` 可以在说明开头加一句话）。
 - **标签触发的 Installer 运行**会为 macOS、Linux 和 Windows 的 Intel 与 ARM 构建原生发行包，测试安装和迁移，附加各平台的发行包（`.tar.gz` 和 `.tar.xz`）和清单以及兼容用的 `kumi.tar.gz`、`kumi-release.json`、`SHA256SUMS` 和安装程序，并在说明由 `release.py` 撰写（说明以 `<!-- kumi:release-notes -->` 结尾）且两个安装程序都已附加时发布该版本。只有在此之后，安装程序、`kumi update` 和更新检查才能看到它。其他草稿，例如手动推送、说明“待补充”的标签，在有人发布之前一直是草稿。

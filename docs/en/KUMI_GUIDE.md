@@ -303,10 +303,13 @@ carries one on (`-c` or `-r`).
 **Willington.** Willington's native bindings come in Kumi's bridge from the
 release that carries their files; until then, you can install Willington
 yourself. Either way they're off until you turn them on with `/willington`.
-Then Kumi can also map rack macros, set
-chain zones and, with a passing self-test, edit Follow Actions, on the Live versions Willington has
-bindings for: Live 12.4.15b4 and b5 on macOS ARM64 (chain zones on b5 only) and
-Live 12.4.15b5 on Windows x64. See [Willington](WILLINGTON_INTEGRATION.md).
+Then Kumi can also map rack macros, set chain zones and, with a passing
+self-test, edit Follow Actions and use `WillingtonEditing` native editing
+(groups, Arrangement automation, scene/global Follow Actions and per-note MPE),
+on the Live versions Willington has bindings for: Live 12.4.15b4, b5, b6, b7
+and 12.4.25b1 on macOS ARM64 (chain zones and `WillingtonEditing` on
+12.4.15b5/b6/b7 and 12.4.25b1) and Live 12.4.15b5 on Windows x64 (without
+`WillingtonEditing`). See [Willington](WILLINGTON_INTEGRATION.md).
 
 ## Connect to REAPER or Renoise
 

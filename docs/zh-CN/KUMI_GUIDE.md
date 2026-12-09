@@ -129,7 +129,7 @@ Kumi 会在你的 User Library 中找到 Live 的 Remote Scripts 文件夹，包
 
 桥接安装好并在 Live 中选中后，`kumi` 会找到并连接它；无需任何配置。没有桥接时，Kumi 照样启动，在不连接 Live 的情况下聊天（**No Live access**），并提出连接。`kumi --bridge-config <absolute path>` 使用你自己的桥接配置；`kumi --inference-only` 在不连接 Live 的情况下聊天（只有用 `-c` 或 `-r` 继续对话时才会保存对话）。
 
-**Willington。** 从带有 Willington 文件的版本起，Kumi 的桥接会带上它的原生绑定；在此之前，你可以自己安装 Willington。无论哪种方式，在你用 `/willington` 开启之前它们一直是关闭的。开启后，Kumi 还可以映射机架的宏旋钮、设置链区域（chain zone），并在自检通过时编辑 Follow Actions。Willington 有绑定的 Live 版本：macOS ARM64 上的 Live 12.4.15b4 和 b5（链区域仅限 b5），以及 Windows x64 上的 Live 12.4.15b5；请见 [Willington](WILLINGTON_INTEGRATION.md)。
+**Willington。** 从带有 Willington 文件的版本起，Kumi 的桥接会带上它的原生绑定；在此之前，你可以自己安装 Willington。无论哪种方式，在你用 `/willington` 开启之前它们一直是关闭的。开启后，Kumi 还可以映射机架的宏旋钮、设置链区域（chain zone），并在自检通过时编辑 Follow Actions 以及使用 `WillingtonEditing` 原生编辑（分组、编曲自动化、场景/全局 Follow Actions 和逐音符 MPE）。Willington 有绑定的 Live 版本：macOS ARM64 上的 Live 12.4.15b4、b5、b6、b7 和 12.4.25b1（链区域和 `WillingtonEditing` 适用于 12.4.15b5/b6/b7 和 12.4.25b1），以及 Windows x64 上的 Live 12.4.15b5（不含 `WillingtonEditing`）；请见 [Willington](WILLINGTON_INTEGRATION.md)。
 
 ## 连接 REAPER 或 Renoise
 
@@ -159,7 +159,7 @@ Kumi 可以在 REAPER 7 及更高版本和 Renoise 3.5 及更高版本中工作�
 
 **在那里能做什么。** Kumi 读取工程或歌曲，并带撤销地修改它（能修改什么、撤销在那里如何工作，见 [REAPER 与 Renoise](KUMI_CHANGES.md#reaper-与-renoise)）；FOCUS、NOW 和 HISTORY 跟随 DAW 自己的视图（[命令、按键与界面](KUMI_TUI.md#reaper-与-renoise)）。它会聆听、判定自己的修改、配合 `/loop` 和 `/goal` 工作、匹配参考曲、执行即时短语、告诉你它关闭期间的变化、把你手动做的操作变成配方，并使用你的素材库、笔记和对话，全部用这个 DAW 的说法（各 DAW 的对照见 [Kumi 在 Live、REAPER 和 Renoise 中能做什么](DAWS.md)）。在 REAPER 中它还能运行 REAPER 的动作（action）、API 和 Lua（ReaScript）；在 Renoise 中能运行 Lua。以下仍只属于 Live：Max for Live 设备、Kumi Ears、Willington、Kumi 的 Live 扩展（含 **Ask Kumi about this**）、Live 自己的命令和 Live 的手册。
 
-**版本。** 每个 Kumi 版本都附带一个扩展和一个工具，`kumi update` 会把它们更新到最新（见下文“更新、报告与卸载”）。
+**版本。** 每个 Kumi 版本都附带一个扩展和一个工具，`kumi update` 会把它们更新到最新（见[更新、报告与卸载](#更新报告与卸载)）。
 Kumi 1.24.72 至 1.24.81 附带 REAPER 扩展 0.1.14，1.24.70 至 1.24.71 附带 0.1.13，1.24.65 至 1.24.69 附带 0.1.12，1.24.64 附带 0.1.11，1.24.50 至 1.24.63 附带 0.1.10，1.24.45 至 1.24.49 附带 0.1.9，1.24.35 至 1.24.44 附带 0.1.8，1.24.10 至 1.24.34 附带 0.1.7，1.24.0 至 1.24.9 附带 0.1.6，1.23.3 附带 0.1.5，1.23.2 附带 0.1.4，1.23.1 附带 0.1.3，1.21.2 至 1.23.0 附带 0.1.2，1.21.0 至 1.21.1 附带 0.1.1，1.20.0 附带 0.1.0。
 Kumi 1.24.70 至 1.24.81 附带 Renoise 工具 1.0.20，1.24.65 至 1.24.69 附带 1.0.19，1.24.61 至 1.24.64 附带 1.0.18，1.24.60 附带 1.0.17，1.24.54 至 1.24.59 附带 1.0.16，1.24.53 附带 1.0.15，1.24.51 至 1.24.52 附带 1.0.14，1.24.50 附带 1.0.13，1.24.49 附带 1.0.12，1.24.47 至 1.24.48 附带 1.0.11，1.24.46 附带 1.0.10，1.24.44 至 1.24.45 附带 1.0.9，1.24.43 附带 1.0.8，1.24.35 至 1.24.42 附带 1.0.7，1.24.10 至 1.24.34 附带 1.0.6，1.24.0 至 1.24.9 附带 1.0.5，1.23.3 附带 1.0.4，1.23.2 附带 1.0.3，1.23.1 附带 1.0.2，1.21.0 至 1.23.0 附带 1.0.1，1.20.0 附带 1.0.0。
 
