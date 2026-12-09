@@ -3,6 +3,7 @@ JSON. A handler never raises into Hermes: what goes wrong comes back as `{"error
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -1972,14 +1973,24 @@ def keep_library_folder(host: Host, folder: str) -> bool:
     return True
 
 
+HOST_ID_MAX = 256  # crates/kumi/src/serve/ctx.rs: _host fields are strings of at most 256 UTF-8 bytes
+
+
 def step_identity(host: Host, kwargs: dict, step: str) -> dict:
     """Hermes's identity for a call a tool makes besides its own (a scan's hand-over, the scan after an add). The
     runtime runs one call that isn't a read per host call id, and refuses another with other arguments (`duplicate`,
-    kumi serve's outer dedup), so each such call goes under the tool call's id with its step after it. With no id
-    (never made up) it has none, and the runtime dedups nothing."""
+    kumi serve's outer dedup), so each such call goes under the tool call's id with its step after it, or a SHA-256
+    digest of both when that wouldn't fit the runtime's 256-byte limit. With no id (never made up) it has none, and
+    the runtime dedups nothing."""
     identity = host.identity(kwargs)
     ident = identity["tool_call_id"]
-    return {**identity, "tool_call_id": f"{ident}:{step}" if ident else None}
+    if not ident or not ident.strip():
+        return {**identity, "tool_call_id": None}
+    joined = f"{ident}:{step}"
+    if len(joined.encode("utf-8")) <= HOST_ID_MAX:
+        return {**identity, "tool_call_id": joined}
+    digest = hashlib.sha256(json.dumps([ident, step], separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {**identity, "tool_call_id": f"kumi:step:{digest}"}
 
 
 NOT_THERE = "it isn't a folder on this computer now."
@@ -2010,14 +2021,16 @@ def folders_to_hand_over(host: Host, running: list[str]) -> tuple[list[str], lis
 
 def hand_over_folders(host: Host, live: runtime.Runtime, kwargs: dict) -> list[dict]:
     """Before a scan: give the running runtime the settings' folders it lacks (`folders_to_hand_over`), each as a call
-    of its own. One the runtime refuses is left out of this scan too, in the runtime's words, and the rest are still
-    read. Returns the folders left out, for the scan's answer."""
+    of its own, keyed on the folder (never its place in the list, so a changed list doesn't collide on retry). One the
+    runtime refuses is left out of this scan too, in the runtime's words, and the rest are still read. Returns the
+    folders left out, for the scan's answer."""
     status = live.call("library", {"action": "status"}, host.identity(kwargs), timeout=READ_TIMEOUT)
     running = [folder for folder in status.get("folders") or [] if isinstance(folder, str)]
     hand, left = folders_to_hand_over(host, running)
-    for at, folder in enumerate(hand, 1):
+    for folder in hand:
+        step = f"add:{hashlib.sha256(folder.encode('utf-8')).hexdigest()[:16]}"
         try:
-            live.call("library", {"action": "add_folder", "folder": folder}, step_identity(host, kwargs, f"add:{at}"),
+            live.call("library", {"action": "add_folder", "folder": folder}, step_identity(host, kwargs, step),
                       timeout=READ_TIMEOUT)
         except runtime.Refused as refused:
             log.warning("Kumi's runtime didn't take a sample folder from the settings: %s", refused.reason)

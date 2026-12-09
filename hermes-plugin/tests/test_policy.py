@@ -3,6 +3,7 @@ blocked before anyone is asked; and that the hook never holds up Hermes's other 
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import os
 from pathlib import Path
 import tempfile
@@ -530,10 +531,14 @@ class Approvals(unittest.TestCase):
         self.assertNotEqual(self.hook("kumi_library", {"action": "scan"})["rule_key"], decision["rule_key"])
 
     def test_a_folder_and_its_first_scan_are_one_approval_that_names_everything_the_scan_reads(self):
+        snapshots = support.module("snapshots")
         breaks = str(support.SAMPLES / "Breaks")
         both = {"action": "add_folder", "folder": breaks, "scan": True}
         alone = self.hook("kumi_library", both)
-        self.assertEqual(alone["rule_key"], f"kumi:folder_read:scan:{breaks}:s1", "never the rule for a folder alone")
+        self.assertRegex(alone["rule_key"], r"^kumi:folder_read:scan:[0-9a-f]{16}:s1$")
+        self.assertNotEqual(alone["rule_key"],
+                            self.hook("kumi_library", {"action": "add_folder", "folder": breaks})["rule_key"],
+                            "never the rule for a folder alone")
         lines = alone["message"].splitlines()
         self.assertIn("scan it now", lines[0])
         self.assertEqual(lines[1:3], [f"• {breaks}", policy.AUDIO_ONLY])
@@ -542,7 +547,40 @@ class Approvals(unittest.TestCase):
         lines = beside["message"].splitlines()
         self.assertEqual(lines[1:5], [f"• {breaks}", "The scan reads your other sample folders again too:",
                                       f"• {support.DRUMS}", policy.AUDIO_ONLY])
-        self.assertTrue(beside["rule_key"].startswith(f"kumi:folder_read:scan:{breaks}+"), "and the others it reads")
+        self.assertRegex(beside["rule_key"], r"^kumi:folder_read:scan:[0-9a-f]{16}:s1$")
+        self.assertNotEqual(beside["rule_key"], alone["rule_key"], "and the others it reads")
+        self.assertNotEqual(beside["rule_key"], self.hook("kumi_library", {"action": "scan"})["rule_key"],
+                            "never the rule for a plain scan")
+        # Swapping which folder is added vs already present yields a distinct rule key.
+        host_other, _, _ = support.host(self)
+        support.call(host_other, "kumi_library", {"action": "add_folder", "folder": breaks}, session_id="s1")
+        swapped = policy.pre_tool_call(host_other, tool_name="kumi_library",
+                                       args={"action": "add_folder", "folder": support.DRUMS, "scan": True},
+                                       session_id="s1", tool_call_id="c1")
+        self.assertNotEqual(swapped["rule_key"], beside["rule_key"])
+        # A folder whose name literally carries '+' plus a digest (with no other folders) never collides with
+        # adding a shorter folder beside other folders (#1289).
+        host_empty, _, _ = support.host(self)
+        old_others_digest = hashlib.sha256(snapshots.same_place(support.DRUMS).encode("utf-8")).hexdigest()[:16]
+        beside_digest = beside["rule_key"].removeprefix("kumi:folder_read:scan:").removesuffix(":s1")
+        for suffix in (old_others_digest, beside_digest):
+            with self.subTest(suffix=suffix):
+                tricky = policy.pre_tool_call(host_empty, tool_name="kumi_library",
+                                              args={"action": "add_folder", "folder": f"{breaks}+{suffix}", "scan": True},
+                                              session_id="s1", tool_call_id="c1")
+                self.assertNotEqual(tricky["rule_key"], beside["rule_key"])
+        # The order of other folders doesn't change the rule key.
+        loops = str(support.SAMPLES / "Loops")
+        host_ab, _, _ = support.host(self)
+        host_ba, _, _ = support.host(self)
+        for folder in (support.DRUMS, loops):
+            support.call(host_ab, "kumi_library", {"action": "add_folder", "folder": folder}, session_id="s1")
+        for folder in (loops, support.DRUMS):
+            support.call(host_ba, "kumi_library", {"action": "add_folder", "folder": folder}, session_id="s1")
+        self.assertEqual(
+            policy.pre_tool_call(host_ab, tool_name="kumi_library", args=both, session_id="s1", tool_call_id="c1")["rule_key"],
+            policy.pre_tool_call(host_ba, tool_name="kumi_library", args=both, session_id="s1", tool_call_id="c1")["rule_key"],
+        )
         self.assertEqual(self.hook("kumi_library", {**both, "folder": "Breaks"})["action"], "block", "the guard first")
         for wrong in ({"action": "scan", "scan": True}, {**both, "scan": 1}):
             with self.subTest(args=wrong):

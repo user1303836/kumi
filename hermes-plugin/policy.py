@@ -857,12 +857,14 @@ def _library(host: Any, args: dict, kwargs: dict) -> dict | None:
         handed, _ = tools.folders_to_hand_over(host, running)
         return [*(spelled.get(snapshots.same_place(folder), folder) for folder in running), *handed]
 
-    def keyed(key: str, folders: list[str]) -> str:
-        """A scan's rule key: `key`, then a digest of the folders it reads (their real places, so a spelling changes
-        nothing). An approval given for the session or for always covers scans of those folders, and never one that
-        reads a folder it didn't name: after a folder is added, by any door, the next scan asks again."""
-        places = sorted({snapshots.same_place(folder) for folder in folders})
-        return f"{key}+{hashlib.sha256(chr(10).join(places).encode('utf-8')).hexdigest()[:16]}" if places else key
+    def digest(payload: object) -> str:
+        """A short SHA-256 over the canonical JSON of the folders a scan reads (by `same_place`, so a spelling changes
+        nothing). For add-and-scan, the added folder and the other folders are digested together so a folder name
+        carrying `+` can never share a rule key with another folder plus others."""
+        return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+
+    def places(items: list[str]) -> list[str]:
+        return sorted({snapshots.same_place(each) for each in items})
 
     if action == "add_folder":
         folder, refusal = snapshots.library_folder(args.get("folder"), hermes_home=host.hermes_home())
@@ -880,7 +882,7 @@ def _library(host: Any, args: dict, kwargs: dict) -> dict | None:
                         "map:", *_path_lines(folder),
                         *(["The scan reads your other sample folders again too:",
                            *(line for other in others for line in _path_lines(other))] if others else []),
-                        AUDIO_ONLY], keyed(f"kumi:folder_read:scan:{folder}", others))
+                        AUDIO_ONLY], f"kumi:folder_read:scan:{digest([place, places(others)])}")
     folders = scanned()
     if isinstance(folders, dict):
         return folders
@@ -888,7 +890,7 @@ def _library(host: Any, args: dict, kwargs: dict) -> dict | None:
         return block("Kumi didn't scan anything: it has no approved sample folders yet. Add one first.")
     return approve(["Kumi: scan these sample folders and update your sound map, in the background:",
                     *(line for folder in folders for line in _path_lines(folder)), AUDIO_ONLY],
-                   keyed("kumi:folder_read:scan", folders))
+                   f"kumi:folder_read:scan+{digest(places(folders))}")
 
 
 def _path_lines(path: str) -> list[str]:

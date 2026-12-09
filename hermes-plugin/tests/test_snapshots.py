@@ -412,6 +412,59 @@ class Media(StateTest):
             with self.subTest(typed=typed):
                 self.assertIsNone(snapshots.typed_library_folder(typed)[0])
 
+    def test_same_place_identifies_existing_folders_by_inode_and_falls_back_safely(self) -> None:
+        root = Path(os.path.realpath(self.tmp.name))
+        drums, breaks = root / "Drums", root / "Breaks"
+        drums.mkdir()
+        breaks.mkdir()
+        self.assertTrue(snapshots.same_place(str(drums)).startswith("inode:"))
+        self.assertNotEqual(snapshots.same_place(str(drums)), snapshots.same_place(str(breaks)))
+        try:
+            alias = root / "Alias"
+            alias.symlink_to(drums, target_is_directory=True)
+        except OSError:
+            alias = None
+        if alias is not None:
+            self.assertEqual(snapshots.same_place(str(alias)), snapshots.same_place(str(drums)))
+            self.assertTrue(snapshots.has_folder([str(drums)], str(alias)))
+        # Case-insensitive disk (macOS, Windows): another letter case of the same folder shares its (st_dev, st_ino).
+        upper = root / "DRUMS"
+        if upper.is_dir():
+            self.assertEqual(snapshots.same_place(str(upper)), snapshots.same_place(str(drums)))
+            self.assertTrue(snapshots.has_folder([str(upper)], str(drums)))
+            self.assertEqual(snapshots.library_folders([str(upper), str(drums)]), [str(upper)])
+        # On a case-sensitive disk too (Linux CI): resolved keeping typed case while os.stat sees the same inode.
+        real_resolved, real_stat = snapshots.resolved, snapshots.os.stat
+        upper_text, drums_text = str(upper), str(drums)
+        with mock.patch.object(snapshots, "resolved",
+                               side_effect=lambda path, *a, **kw: upper_text if path == upper_text else real_resolved(path, *a, **kw)), \
+                mock.patch.object(snapshots.os, "stat",
+                                  side_effect=lambda path, *a, **kw: real_stat(drums_text) if path == upper_text else real_stat(path, *a, **kw)):
+            self.assertEqual(snapshots.same_place(upper_text), snapshots.same_place(drums_text))
+            self.assertTrue(snapshots.has_folder([upper_text], drums_text))
+        # Missing folders fall back to path form, distinct from each other and from inode ids.
+        gone_a, gone_b = str(root / "GoneA"), str(root / "GoneB")
+        self.assertTrue(snapshots.same_place(gone_a).startswith("path:"))
+        self.assertNotEqual(snapshots.same_place(gone_a), snapshots.same_place(gone_b))
+        # A filesystem reporting st_ino == 0 (or st_dev == 0) falls back to path form rather than colliding.
+        zero = os.stat_result((0o040755, 0, 1, 1, 0, 0, 0, 0, 0, 0))
+        with mock.patch.object(snapshots.os, "stat", return_value=zero):
+            self.assertTrue(snapshots.same_place(str(drums)).startswith("path:"))
+            self.assertNotEqual(snapshots.same_place(str(drums)), snapshots.same_place(str(breaks)))
+        # Network paths (and links to them) are refused before os.stat is ever called.
+        share = r"\\server\share\Samples" if os.name == "nt" else "/net/server/Samples"
+        try:
+            net_link = root / "NetLink"
+            net_link.symlink_to(share, target_is_directory=True)
+        except OSError:
+            net_link = None
+        stat_calls: list[str] = []
+        with mock.patch.object(snapshots.os, "stat", side_effect=lambda p, *a, **kw: stat_calls.append(str(p))):
+            self.assertTrue(snapshots.same_place(share).startswith("path:"))
+            if net_link is not None:
+                self.assertTrue(snapshots.same_place(str(net_link)).startswith("path:"))
+        self.assertEqual(stat_calls, [])
+
 
 class PublicViews(StateTest):
     def test_the_map_and_a_sound_as_clients_see_them_carry_no_file_path(self) -> None:
