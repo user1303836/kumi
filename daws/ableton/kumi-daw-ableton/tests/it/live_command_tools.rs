@@ -331,6 +331,23 @@ async fn command_and_plugin_traces_match_typescript() {
                     }
                 }
                 normalize_paths(&mut actual, library.path().to_str().unwrap());
+                // #1237 added `folder` and named the User Library's Kumi/Wavetables folder in `next`; the frozen
+                // oracle predates that wording change, so project its old User Library reply onto the current shape.
+                if label == "wavetable-write" {
+                    for item in expected.as_array_mut().unwrap() {
+                        if let Some(text) = item["result"]["text"].as_object_mut() {
+                            if text.get("next").and_then(Value::as_str)
+                                == Some("Load it in the synth's oscillator from that file (most read 2048-sample frames).")
+                            {
+                                text.insert("folder".into(), json!("User Library/Kumi/Wavetables"));
+                                text.insert(
+                                    "next".into(),
+                                    json!("It's in the User Library's Kumi/Wavetables folder: load it in the synth's oscillator from that file (most read 2048-sample frames)."),
+                                );
+                            }
+                        }
+                    }
+                }
                 if !cfg!(target_os="macos") && (config["disabled"]==true || config["noHands"]==true) { for item in expected.as_array_mut().unwrap() { item["result"]["text"]=json!("Kumi can\'t use Live\'s menus on this computer."); } }
                 eq(actual, &expected, &format!("{label} results"));
                 eq(json!(*endpoint.calls.borrow()), &case["calls"], &format!("{label} dispatches"));
