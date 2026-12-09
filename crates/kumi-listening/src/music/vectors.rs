@@ -99,6 +99,18 @@ fn read_header(file: &mut File) -> Option<(f32, String)> {
     Some((scale, String::from_utf8_lossy(&header[24..24 + length]).into_owned()))
 }
 
+/// Byte range of `id`'s row inside a memory-mapped vector file.
+fn row_range(id: i64) -> Option<std::ops::Range<usize>> {
+    let at = usize::try_from(id).ok()?.checked_mul(DIMS)?.checked_add(HEADER)?;
+    let end = at.checked_add(DIMS)?;
+    Some(at..end)
+}
+
+/// Byte offset of `id`'s row inside a vector file.
+fn file_offset(id: i64) -> Option<u64> {
+    u64::try_from(id).ok()?.checked_mul(DIMS as u64)?.checked_add(HEADER as u64)
+}
+
 /// Where the scan puts the vectors it makes for one style model.
 pub struct VectorWriter {
     path: PathBuf,
@@ -134,17 +146,20 @@ impl VectorWriter {
     /// One song's vector: into the file once its scale is set, else waiting in music.db until `SCALE_FROM` wait.
     pub fn put(&mut self, store: &MusicStore, id: i64, vector: &[f32]) -> Result<(), MusicError> {
         if let Some((file, scale)) = &mut self.file {
-            file.seek(SeekFrom::Start((HEADER + id as usize * DIMS) as u64))?;
+            let at = file_offset(id).ok_or_else(|| MusicError(format!("song id out of range: {id}")))?;
+            file.seek(SeekFrom::Start(at))?;
             file.write_all(&quantize(vector, *scale).iter().map(|value| *value as u8).collect::<Vec<_>>())?;
             return Ok(());
         }
         let bytes: Vec<u8> = fitted(vector).iter().flat_map(|value| value.to_le_bytes()).collect();
-        store.connection().execute(
-            "INSERT INTO vectors_pending (model, id, vector) VALUES (?1, ?2, ?3)
-             ON CONFLICT(model, id) DO UPDATE SET vector = excluded.vector",
-            params![self.model, id, bytes],
-        )?;
-        if pending(store, &self.model)?.len() >= SCALE_FROM {
+        store
+            .connection()
+            .prepare_cached(
+                "INSERT INTO vectors_pending (model, id, vector) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(model, id) DO UPDATE SET vector = excluded.vector",
+            )?
+            .execute(params![self.model, id, bytes])?;
+        if pending_count(store, &self.model)? >= SCALE_FROM {
             self.settle(store)?;
         }
         Ok(())
@@ -167,7 +182,8 @@ impl VectorWriter {
         let mut ids: Vec<&i64> = waiting.keys().collect();
         ids.sort();
         for id in ids {
-            file.seek(SeekFrom::Start((HEADER + *id as usize * DIMS) as u64))?;
+            let at = file_offset(*id).ok_or_else(|| MusicError(format!("song id out of range: {id}")))?;
+            file.seek(SeekFrom::Start(at))?;
             file.write_all(&quantize(&waiting[id], scale).iter().map(|value| *value as u8).collect::<Vec<_>>())?;
         }
         file.sync_all()?;
@@ -188,7 +204,8 @@ impl VectorWriter {
         let mut ids: Vec<&i64> = waiting.keys().collect();
         ids.sort();
         for id in ids {
-            file.seek(SeekFrom::Start((HEADER + *id as usize * DIMS) as u64))?;
+            let at = file_offset(*id).ok_or_else(|| MusicError(format!("song id out of range: {id}")))?;
+            file.seek(SeekFrom::Start(at))?;
             file.write_all(&quantize(&waiting[id], *scale).iter().map(|value| *value as u8).collect::<Vec<_>>())?;
         }
         file.sync_all()?;
@@ -200,6 +217,13 @@ impl VectorWriter {
     pub fn settled(&self) -> bool {
         self.file.is_some()
     }
+}
+
+/// How many vectors wait for a model's file.
+fn pending_count(store: &MusicStore, model: &str) -> Result<usize, MusicError> {
+    let mut statement = store.connection().prepare_cached("SELECT count(*) FROM vectors_pending WHERE model = ?1")?;
+    let count: i64 = statement.query_row([model], |row| row.get(0))?;
+    Ok(usize::try_from(count).unwrap_or(0))
 }
 
 /// The vectors waiting for a model's file, by song (each at `DIMS` numbers).
@@ -240,10 +264,11 @@ pub fn forget(music_dir: &Path, store: &MusicStore, ids: &[i64]) -> Result<(), M
         let mut file = std::fs::OpenOptions::new().read(true).write(true).open(&path)?;
         let length = file.metadata()?.len();
         for id in ids {
-            let at = (HEADER + usize::try_from(*id).unwrap_or(0) * DIMS) as u64;
-            if *id >= 0 && at + DIMS as u64 <= length {
-                file.seek(SeekFrom::Start(at))?;
-                file.write_all(&empty)?;
+            if let Some(at) = file_offset(*id) {
+                if at.checked_add(DIMS as u64).is_some_and(|end| end <= length) {
+                    file.seek(SeekFrom::Start(at))?;
+                    file.write_all(&empty)?;
+                }
             }
         }
     }
@@ -291,8 +316,7 @@ impl VectorReader {
     /// A song's row in the file (None: not embedded yet, or waiting).
     pub fn row(&self, id: i64) -> Option<&[i8]> {
         let map = self.map.as_ref()?;
-        let at = HEADER + usize::try_from(id).ok()? * DIMS;
-        let bytes = map.get(at..at + DIMS)?;
+        let bytes = map.get(row_range(id)?)?;
         // Safety: i8 and u8 have one layout.
         let row: &[i8] = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), DIMS) };
         row.iter().any(|value| *value != 0).then_some(row)
@@ -388,5 +412,75 @@ mod tests {
         assert_eq!(header_id("sha256:abc"), "sha256:abc");
         assert!(header_id(&"file:/x".repeat(100)).starts_with("sha256-of:"));
         assert!(header_id(&"file:/x".repeat(100)).len() <= ID_BYTES);
+    }
+
+    #[test]
+    fn writer_settles_at_scale_from_for_its_own_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MusicStore::open(&dir.path().join("music.db")).unwrap();
+        let mut writer = VectorWriter::open(dir.path(), "model-a").unwrap();
+        let mut other = VectorWriter::open(dir.path(), "model-b").unwrap();
+        let basis = |axis: usize| -> Vec<f32> { (0..DIMS).map(|at| if at == axis { 1. } else { 0. }).collect() };
+        // Another model's waiting rows never count toward this model's SCALE_FROM threshold.
+        other.put(&store, 1, &basis(0)).unwrap();
+        other.put(&store, 2, &basis(1)).unwrap();
+        for id in 1..SCALE_FROM as i64 {
+            writer.put(&store, id, &basis((id as usize) % DIMS)).unwrap();
+        }
+        assert!(!writer.settled());
+        assert!(!file_for(dir.path(), "model-a").exists());
+        assert_eq!(pending_count(&store, "model-a").unwrap(), SCALE_FROM - 1);
+        // Updating an already-waiting id doesn't inflate the pending count or trigger early settle.
+        let updated = basis(7);
+        writer.put(&store, 1, &updated).unwrap();
+        assert!(!writer.settled());
+        assert_eq!(pending_count(&store, "model-a").unwrap(), SCALE_FROM - 1);
+        // Reaching SCALE_FROM settles model-a into its file and clears only model-a's pending rows.
+        let last = basis(13);
+        writer.put(&store, SCALE_FROM as i64, &last).unwrap();
+        assert!(writer.settled());
+        assert!(file_for(dir.path(), "model-a").is_file());
+        assert_eq!(pending_count(&store, "model-a").unwrap(), 0);
+        assert_eq!(pending_count(&store, "model-b").unwrap(), 2);
+        let reader = VectorReader::open(dir.path(), &store, "model-a").unwrap();
+        assert!(reader.distance(1, &updated).unwrap() < 1e-3);
+        assert!(reader.distance(SCALE_FROM as i64, &last).unwrap() < 1e-3);
+        // Once settled, subsequent puts write directly to the file without re-populating vectors_pending.
+        let after = basis(19);
+        writer.put(&store, SCALE_FROM as i64 + 1, &after).unwrap();
+        assert_eq!(pending_count(&store, "model-a").unwrap(), 0);
+        let reader = VectorReader::open(dir.path(), &store, "model-a").unwrap();
+        assert!(reader.distance(SCALE_FROM as i64 + 1, &after).unwrap() < 1e-3);
+    }
+
+    #[test]
+    fn reader_row_rejects_out_of_range_and_overflowing_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MusicStore::open(&dir.path().join("music.db")).unwrap();
+        let mut writer = VectorWriter::open(dir.path(), "model").unwrap();
+        let one: Vec<f32> = (0..DIMS).map(|at| if at == 0 { 1. } else { 0. }).collect();
+        writer.put(&store, 1, &one).unwrap();
+        writer.put(&store, 2, &one).unwrap();
+        writer.settle(&store).unwrap();
+        let reader = VectorReader::open(dir.path(), &store, "model").unwrap();
+        assert!(reader.row(0).is_none(), "unset row inside file bounds");
+        assert!(reader.row(1).is_some());
+        assert!(reader.row(2).is_some());
+        // Right past the file's last row (file holds rows 0..=2).
+        let rows_in_file = ((std::fs::metadata(file_for(dir.path(), "model")).unwrap().len() as usize) - HEADER) / DIMS;
+        assert_eq!(rows_in_file, 3);
+        assert!(reader.row(rows_in_file as i64).is_none());
+        assert!(reader.row(rows_in_file as i64 + 1).is_none());
+        // Negative and overflow-boundary ids must return None without panicking or wrapping.
+        let max_mul = (usize::MAX / DIMS) as i64;
+        let max_header = ((usize::MAX - HEADER) / DIMS) as i64;
+        for id in [i64::MIN, -1, max_mul - 1, max_mul, max_mul + 1, max_header, max_header + 1, i64::MAX] {
+            assert!(reader.row(id).is_none(), "id {id}");
+        }
+        // `forget` also ignores out-of-range and overflowing ids without panicking or touching valid rows.
+        forget(dir.path(), &store, &[i64::MIN, -1, max_mul, max_mul + 1, i64::MAX]).unwrap();
+        let reader = VectorReader::open(dir.path(), &store, "model").unwrap();
+        assert!(reader.row(1).is_some());
+        assert!(reader.row(2).is_some());
     }
 }

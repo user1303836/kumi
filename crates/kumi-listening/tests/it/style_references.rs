@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -445,25 +446,44 @@ fn links_and_keys_read_as_they_should() {
 async fn musicbrainz_is_asked_at_its_pace_and_again_when_busy_and_a_failed_genre_list_isnt_kept() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            // Paced: no two requests closer than the pace.
+            let lb = serve(listenbrainz).await;
+            let sp = serve(spotify).await;
+            // Paced: no two MusicBrainz requests closer than the pace, subtracting time already spent on a request and
+            // adding no extra sleep when a request took longer than the pace.
+            let pace = Duration::from_millis(150);
+            let clock = Arc::new(Mutex::new(Duration::ZERO));
             let times = Rc::new(RefCell::new(vec![]));
             let heard = times.clone();
+            let at = clock.clone();
             let paced = serve_with(move |path| {
-                heard.borrow_mut().push(Instant::now());
+                let now = *at.lock().unwrap();
+                heard.borrow_mut().push(now);
+                // Simulate an 80 ms first request (e.g. cold connection setup) and a 200 ms second request (> pace).
+                match heard.borrow().len() {
+                    1 => *at.lock().unwrap() = now + Duration::from_millis(80),
+                    2 => *at.lock().unwrap() = now + Duration::from_millis(200),
+                    _ => {}
+                }
                 musicbrainz(path).map_or((404, String::new()), |body| (200, body))
             })
             .await;
-            let sources = Sources::new(&paced, &serve(listenbrainz).await, &serve(spotify).await).pace(Duration::from_millis(150));
+            let sources = Sources::new(&paced, &lb, &sp).pace(pace).with_clock(clock.clone());
             assert!(matches!(sources.resolve("dub techno", 2, Signal::new()).await, Ok(Resolved::Tracks { kind: Kind::Genre, .. })));
             let times = times.borrow().clone();
             assert!(times.len() >= 4, "{}", times.len());
-            assert!(times.windows(2).all(|pair| pair[1] - pair[0] >= Duration::from_millis(100)), "{times:?}");
-            // The genre list fails, then MusicBrainz is busy once, then it answers: the failure isn't kept, and the busy
-            // answer is asked again.
+            assert!(times.windows(2).all(|pair| pair[1] - pair[0] >= pace), "{times:?}");
+            assert_eq!(&times[..4], [Duration::ZERO, Duration::from_millis(150), Duration::from_millis(350), Duration::from_millis(500)]);
+            // The genre list fails, then MusicBrainz is busy once (backing off 1.5× the pace), then it answers: the
+            // failure isn't kept, and the busy answer is asked again.
+            let flaky_clock = Arc::new(Mutex::new(Duration::ZERO));
             let asked = Rc::new(Cell::new(0));
+            let genre_times = Rc::new(RefCell::new(vec![]));
             let count = asked.clone();
+            let recorded_genres = genre_times.clone();
+            let flaky_at = flaky_clock.clone();
             let flaky = serve_with(move |path| {
                 if path.starts_with("/ws/2/genre/all") {
+                    recorded_genres.borrow_mut().push(*flaky_at.lock().unwrap());
                     count.set(count.get() + 1);
                     match count.get() {
                         1 => return (500, String::new()),
@@ -474,13 +494,35 @@ async fn musicbrainz_is_asked_at_its_pace_and_again_when_busy_and_a_failed_genre
                 musicbrainz(path).map_or((404, String::new()), |body| (200, body))
             })
             .await;
-            let sources = Sources::new(&flaky, &serve(listenbrainz).await, &serve(spotify).await).unpaced();
+            let sources = Sources::new(&flaky, &lb, &sp).pace(pace).with_clock(flaky_clock);
             assert!(!matches!(sources.resolve("dub techno", 2, Signal::new()).await, Ok(Resolved::Tracks { kind: Kind::Genre, .. })));
             assert!(matches!(sources.resolve("dub techno", 2, Signal::new()).await, Ok(Resolved::Tracks { kind: Kind::Genre, .. })));
             assert_eq!(asked.get(), 3);
+            let genre_times = genre_times.borrow().clone();
+            assert_eq!(genre_times[2] - genre_times[1], pace * 3 / 2, "{genre_times:?}");
             // Once read, it's kept.
             sources.resolve("dub techno", 2, Signal::new()).await.unwrap();
             assert_eq!(asked.get(), 3);
+            // Real-clock pacing wait stops immediately when cancelled (no duration assertion, state only).
+            let cancel_hits = Rc::new(Cell::new(0));
+            let hits = cancel_hits.clone();
+            let cancellable = serve_with(move |path| {
+                hits.set(hits.get() + 1);
+                musicbrainz(path).map_or((404, String::new()), |body| (200, body))
+            })
+            .await;
+            let real_paced = Sources::new(&cancellable, &lb, &sp).pace(Duration::from_secs(60));
+            let missing_artist = "artist:00000000-0000-4000-8000-000000000000";
+            assert!(real_paced.resolve(missing_artist, 2, Signal::new()).await.is_err());
+            assert_eq!(cancel_hits.get(), 1);
+            let stop = Signal::new();
+            let trigger = stop.clone();
+            tokio::task::spawn_local(async move {
+                tokio::task::yield_now().await;
+                trigger.cancel();
+            });
+            assert_eq!(real_paced.resolve(missing_artist, 2, stop).await.unwrap_err(), "stopped");
+            assert_eq!(cancel_hits.get(), 1);
             // Nobody answering: an error that says so, not a hang.
             let closed = {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
