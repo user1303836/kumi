@@ -103,14 +103,26 @@ impl McpHost {
                         return Err(LiveError::error("drum pad sample loads did not return exact identities"));
                     }
                     let verified = self.views.view_for(Some(&context), &references, None, &[]).await?;
+                    let mut fingerprints = Vec::with_capacity(loaded.len());
                     for (i, item) in loaded.iter().enumerate() {
                         let pad = self.drum_pad_row(&verified, batch[i]["ref"].as_str().unwrap_or(""))?;
                         let chains = rows(&pad["chains"]);
-                        if chains.len() != 1 || chains[0]["objectIdentity"] != item["chainIdentity"] {
+                        let devices = chains.first().map(|c| rows(&c["devices"])).unwrap_or(&[]);
+                        if chains.len() != 1
+                            || chains[0]["objectIdentity"] != item["chainIdentity"]
+                            || chains[0].get("listedOnRack") == Some(&json!(true))
+                            || devices.len() != 1
+                            || devices[0]["objectIdentity"] != item["deviceIdentity"]
+                        {
                             return Err(LiveError::error("drum pad sample load postcondition was not confirmed"));
                         }
+                        fingerprints.push(pad_content_fingerprint(&pad, &chains[0])?);
                     }
-                    record.borrow_mut()["created"] = json!({"pads":loaded});
+                    {
+                        let mut row = record.borrow_mut();
+                        row["created"] = json!({"pads": loaded});
+                        row["chainFingerprints"] = json!(fingerprints);
+                    }
                     self.release_drum_sampler_presets(&record.borrow());
                 }
                 "load-sample" => {
@@ -123,10 +135,21 @@ impl McpHost {
                     let snapshot = self.views.view_for(Some(&context), &[payload["ref"].clone()], None, &[]).await?;
                     let pad = self.drum_pad_row(&snapshot, payload["ref"].as_str().unwrap_or(""))?;
                     let chains = rows(&pad["chains"]);
-                    if chains.len() != 1 || chains[0]["objectIdentity"] != result["chainIdentity"] {
+                    let devices = chains.first().map(|c| rows(&c["devices"])).unwrap_or(&[]);
+                    if chains.len() != 1
+                        || chains[0]["objectIdentity"] != result["chainIdentity"]
+                        || chains[0].get("listedOnRack") == Some(&json!(true))
+                        || devices.len() != 1
+                        || devices[0]["objectIdentity"] != result["deviceIdentity"]
+                    {
                         return Err(LiveError::error("drum pad sample load postcondition was not confirmed"));
                     }
-                    record.borrow_mut()["created"] = result;
+                    let fingerprint = pad_content_fingerprint(&pad, &chains[0])?;
+                    {
+                        let mut row = record.borrow_mut();
+                        row["created"] = result;
+                        row["chainFingerprint"] = json!(fingerprint);
+                    }
                     self.release_drum_sampler_presets(&record.borrow());
                 }
                 "sample-chain" => {
@@ -144,14 +167,19 @@ impl McpHost {
                     let chains = rows(&pad["chains"]);
                     let devices = chains.first().map(|c| rows(&c["devices"])).unwrap_or(&[]);
                     if chains.len() != 1
+                        || chains[0].get("listedOnRack") == Some(&json!(true))
                         || devices.len() != 1
                         || !is_non_empty_string(&chains[0]["objectIdentity"], 256)
                         || !is_non_empty_string(&devices[0]["objectIdentity"], 256)
                     {
                         return Err(LiveError::error("drum pad sample load postcondition was not confirmed"));
                     }
-                    record.borrow_mut()["created"] =
-                        json!({"chainIdentity":chains[0]["objectIdentity"],"deviceIdentity":devices[0]["objectIdentity"]});
+                    let fingerprint = pad_content_fingerprint(&pad, &chains[0])?;
+                    {
+                        let mut row = record.borrow_mut();
+                        row["created"] = json!({"chainIdentity":chains[0]["objectIdentity"],"deviceIdentity":devices[0]["objectIdentity"]});
+                        row["chainFingerprint"] = json!(fingerprint);
+                    }
                 }
                 "set" => {
                     let result = adapter.invoke_async(&LiveInvocation::new("drum-pad.set", args), Some(&context)).await?;
@@ -212,19 +240,151 @@ impl McpHost {
         if (t["state"] != "applied" && !reconcile) || !truthy(&t["prior"]) {
             return transaction_error(id, "Only an applied or exact-key uncertain drum-pad transaction can be undone");
         }
-        let result=async{
-   self.begin_undo_recovery(&record,p["idempotencyKey"].as_str().unwrap_or(""))?;let status=self.require_connected(Some("session.read"))?;if json!(status.epoch)!=t["epoch"]{return Ok(transaction_error(id,"Live connection epoch changed; undo refused"))}let adapter=self.async_adapter();let context=self.transaction_context(p,signal,AUDITION_DEADLINE_MS);record.borrow_mut()["undoKey"]=p["idempotencyKey"].clone();if reconcile{self.replay_undo_recovery(&record,adapter.as_ref(),&context).await?;}let mut references=vec![payload["ref"].clone(),payload["deviceRef"].clone()];references.extend(rows(&payload["pads"]).iter().filter(|v|v.is_object()).map(|v|v["ref"].clone()));let snapshot=self.views.view_for(Some(&context),&references,None,&[]).await?;
-   if action=="load-samples"{
-    let batch=rows(&payload["pads"]);let made=rows(&t["created"]["pads"]);let pads=batch.iter().map(|p|self.drum_pad_row(&snapshot,p["ref"].as_str().unwrap_or(""))).collect::<Result<Vec<_>,_>>()?;
-    // A retry skips a pad the first try already cleared, but a pad with something on it must still hold what this
-    // load made: never the producer's sample dropped there since.
-    for(index,pad)in pads.iter().enumerate(){let chains=rows(&pad["chains"]);if reconcile&&chains.is_empty(){continue}let devices=chains.first().map(|c|rows(&c["devices"])).unwrap_or(&[]);if chains.len()!=1||chains[0].get("objectIdentity")!=made.get(index).and_then(|v|v.get("chainIdentity"))||devices.len()!=1||devices[0].get("objectIdentity")!=made.get(index).and_then(|v|v.get("deviceIdentity")){return Ok(transaction_error(id,"a drum pad changed after its sample loaded; undo refused"))}}
-    record.borrow_mut()["state"]=json!("undoing");for(index,pad)in pads.iter().enumerate().rev(){if reconcile&&rows(&pad["chains"]).is_empty(){continue}let cleared=self.invoke_undo_recovery(&record,adapter.as_ref(),"drum-pad.delete-all-chains",&json!({"ref":batch[index]["ref"],"expectedObjectIdentity":pad["objectIdentity"],"expectedStateRevision":chain_revision(pad)?}),&context).await?;if !field(&cleared,"deleted")?.is_number(){return Err(LiveError::error("drum pad clearing was not confirmed"))}}self.release_staged_import_for(&t);
-   }else{
-    let pad=self.drum_pad_row(&snapshot,payload["ref"].as_str().unwrap_or(""))?;if ["load-sample","sample-chain"].contains(&action){let chains=rows(&pad["chains"]);let devices=chains.first().map(|c|rows(&c["devices"])).unwrap_or(&[]);let cleared_before=reconcile&&chains.is_empty();if !cleared_before&&(chains.len()!=1||chains[0].get("objectIdentity")!=t["created"].get("chainIdentity")||devices.len()!=1||devices[0].get("objectIdentity")!=t["created"].get("deviceIdentity")){return Ok(transaction_error(id,"drum pad changed after the sample loaded; undo refused"))}record.borrow_mut()["state"]=json!("undoing");if !cleared_before{let cleared=self.invoke_undo_recovery(&record,adapter.as_ref(),"drum-pad.delete-all-chains",&json!({"ref":payload["ref"],"expectedObjectIdentity":pad["objectIdentity"],"expectedStateRevision":chain_revision(&pad)?}),&context).await?;if !field(&cleared,"deleted")?.is_number(){return Err(LiveError::error("drum pad clearing was not confirmed"))}}self.release_staged_import_for(&t);
-    }else{if let Some(moved)=self.undo_target_moved(id,&record.borrow(),"drum pad",&payload["ref"],pad.get("objectIdentity"),payload.get("expectedObjectIdentity"))?{return Ok(moved)}if !reconcile&&payload.get("solo").is_some_and(|value|pad.get("solo")!=Some(value)){return Ok(transaction_error(id,"drum pad changed after apply; undo refused"))}record.borrow_mut()["state"]=json!("undoing");let mut restore=json!({"ref":payload["ref"],"expectedObjectIdentity":pad["objectIdentity"],"expectedStateRevision":digest(&json!({"note":pad["note"],"solo":pad["solo"]}))?});if let Some(value)=t["prior"].get("solo").filter(|v|!v.is_null()){restore["solo"]=value.clone()}let result=self.invoke_undo_recovery(&record,adapter.as_ref(),"drum-pad.set",&restore,&context).await?;if field(&result,"changed")?!=true{return Err(LiveError::error("drum pad restoration was not confirmed"))}}
-   }record.borrow_mut()["state"]=json!("undone");Ok(success_text(id,&json!({"transactionId":t["id"],"state":"undone","idempotent":false})))
-  }.await;
+        let result = async {
+            self.begin_undo_recovery(&record, p["idempotencyKey"].as_str().unwrap_or(""))?;
+            let status = self.require_connected(Some("session.read"))?;
+            if json!(status.epoch) != t["epoch"] {
+                return Ok(transaction_error(id, "Live connection epoch changed; undo refused"));
+            }
+            let adapter = self.async_adapter();
+            let context = self.transaction_context(p, signal, AUDITION_DEADLINE_MS);
+            record.borrow_mut()["undoKey"] = p["idempotencyKey"].clone();
+            if reconcile {
+                self.replay_undo_recovery(&record, adapter.as_ref(), &context).await?;
+            }
+            let mut references = vec![payload["ref"].clone(), payload["deviceRef"].clone()];
+            references.extend(rows(&payload["pads"]).iter().filter(|v| v.is_object()).map(|v| v["ref"].clone()));
+            let snapshot = self.views.view_for(Some(&context), &references, None, &[]).await?;
+            if action == "load-samples" {
+                let batch = rows(&payload["pads"]);
+                let made = rows(&t["created"]["pads"]);
+                let expected_fingerprints = t.get("chainFingerprints").and_then(Value::as_array);
+                let pads =
+                    batch.iter().map(|p| self.drum_pad_row(&snapshot, p["ref"].as_str().unwrap_or(""))).collect::<Result<Vec<_>, _>>()?;
+                // A retry skips a pad the first try already cleared, but a pad with something on it must still hold
+                // what this load made, with unchanged sample, device parameters, chain mixer and pad settings: never
+                // the producer's sample or edits made since.
+                for (index, pad) in pads.iter().enumerate() {
+                    let chains = rows(&pad["chains"]);
+                    if reconcile && chains.is_empty() {
+                        continue;
+                    }
+                    let devices = chains.first().map(|c| rows(&c["devices"])).unwrap_or(&[]);
+                    if chains.len() != 1
+                        || chains[0].get("objectIdentity") != made.get(index).and_then(|v| v.get("chainIdentity"))
+                        || chains[0].get("listedOnRack") == Some(&json!(true))
+                        || devices.len() != 1
+                        || devices[0].get("objectIdentity") != made.get(index).and_then(|v| v.get("deviceIdentity"))
+                    {
+                        return Ok(transaction_error(id, "a drum pad changed after its sample loaded; undo refused"));
+                    }
+                    let Some(expected) =
+                        expected_fingerprints.and_then(|fps| fps.get(index)).and_then(Value::as_str).filter(|s| !s.is_empty())
+                    else {
+                        return Ok(transaction_error(id, "a drum pad content fingerprint is unavailable; undo refused"));
+                    };
+                    if pad_content_fingerprint(pad, &chains[0])? != expected {
+                        return Ok(transaction_error(id, "a drum pad changed after its sample loaded; undo refused"));
+                    }
+                }
+                record.borrow_mut()["state"] = json!("undoing");
+                for (index, pad) in pads.iter().enumerate().rev() {
+                    if reconcile && rows(&pad["chains"]).is_empty() {
+                        continue;
+                    }
+                    let cleared = self
+                        .invoke_undo_recovery(
+                            &record,
+                            adapter.as_ref(),
+                            "drum-pad.delete-all-chains",
+                            &json!({
+                                "ref": batch[index]["ref"],
+                                "expectedObjectIdentity": pad["objectIdentity"],
+                                "expectedStateRevision": chain_revision(pad)?
+                            }),
+                            &context,
+                        )
+                        .await?;
+                    if !field(&cleared, "deleted")?.is_number() {
+                        return Err(LiveError::error("drum pad clearing was not confirmed"));
+                    }
+                }
+                self.release_staged_import_for(&t);
+            } else {
+                let pad = self.drum_pad_row(&snapshot, payload["ref"].as_str().unwrap_or(""))?;
+                if ["load-sample", "sample-chain"].contains(&action) {
+                    let chains = rows(&pad["chains"]);
+                    let devices = chains.first().map(|c| rows(&c["devices"])).unwrap_or(&[]);
+                    let cleared_before = reconcile && chains.is_empty();
+                    if !cleared_before {
+                        if chains.len() != 1
+                            || chains[0].get("objectIdentity") != t["created"].get("chainIdentity")
+                            || chains[0].get("listedOnRack") == Some(&json!(true))
+                            || devices.len() != 1
+                            || devices[0].get("objectIdentity") != t["created"].get("deviceIdentity")
+                        {
+                            return Ok(transaction_error(id, "drum pad changed after the sample loaded; undo refused"));
+                        }
+                        let Some(expected) = t.get("chainFingerprint").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                            return Ok(transaction_error(id, "drum pad content fingerprint is unavailable; undo refused"));
+                        };
+                        if pad_content_fingerprint(&pad, &chains[0])? != expected {
+                            return Ok(transaction_error(id, "drum pad changed after the sample loaded; undo refused"));
+                        }
+                    }
+                    record.borrow_mut()["state"] = json!("undoing");
+                    if !cleared_before {
+                        let cleared = self
+                            .invoke_undo_recovery(
+                                &record,
+                                adapter.as_ref(),
+                                "drum-pad.delete-all-chains",
+                                &json!({
+                                    "ref": payload["ref"],
+                                    "expectedObjectIdentity": pad["objectIdentity"],
+                                    "expectedStateRevision": chain_revision(&pad)?
+                                }),
+                                &context,
+                            )
+                            .await?;
+                        if !field(&cleared, "deleted")?.is_number() {
+                            return Err(LiveError::error("drum pad clearing was not confirmed"));
+                        }
+                    }
+                    self.release_staged_import_for(&t);
+                } else {
+                    if let Some(moved) = self.undo_target_moved(
+                        id,
+                        &record.borrow(),
+                        "drum pad",
+                        &payload["ref"],
+                        pad.get("objectIdentity"),
+                        payload.get("expectedObjectIdentity"),
+                    )? {
+                        return Ok(moved);
+                    }
+                    if !reconcile && payload.get("solo").is_some_and(|value| pad.get("solo") != Some(value)) {
+                        return Ok(transaction_error(id, "drum pad changed after apply; undo refused"));
+                    }
+                    record.borrow_mut()["state"] = json!("undoing");
+                    let mut restore = json!({
+                        "ref": payload["ref"],
+                        "expectedObjectIdentity": pad["objectIdentity"],
+                        "expectedStateRevision": digest(&json!({"note": pad["note"], "solo": pad["solo"]}))?
+                    });
+                    if let Some(value) = t["prior"].get("solo").filter(|v| !v.is_null()) {
+                        restore["solo"] = value.clone();
+                    }
+                    let result = self.invoke_undo_recovery(&record, adapter.as_ref(), "drum-pad.set", &restore, &context).await?;
+                    if field(&result, "changed")? != true {
+                        return Err(LiveError::error("drum pad restoration was not confirmed"));
+                    }
+                }
+            }
+            record.borrow_mut()["state"] = json!("undone");
+            Ok(success_text(id, &json!({"transactionId": t["id"], "state": "undone", "idempotent": false})))
+        }
+        .await;
         result.unwrap_or_else(|e| {
             record.borrow_mut()["state"] = json!("uncertain");
             adapter_tool_error(id, &e, "Drum-pad undo is uncertain; perform fresh discovery.")

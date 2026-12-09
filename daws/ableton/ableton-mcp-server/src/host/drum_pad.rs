@@ -20,6 +20,62 @@ fn chain_revision(pad: &Value) -> Result<String, LiveError> {
         .map(|c| c.get("objectIdentity").cloned().ok_or_else(|| LiveError::error("mutation authority contains an unsupported value")))
         .collect::<Result<Vec<_>, _>>()?))
 }
+/// Fields inside a pad's chain that shift from unrelated Set changes or UI state rather than edits to the pad:
+/// positional refs (another pad or track added or removed), parameter revision counters, view/fold state, indirect
+/// mute-via-solo, available routing lists, and clip playback state.
+const VOLATILE_PAD_CHAIN_FIELDS: &[&str] = &[
+    "ref",
+    "parentRef",
+    "volumeRef",
+    "panningRef",
+    "sendRefs",
+    "chainActivatorRef",
+    "returnChains",
+    "revision",
+    "view",
+    "rackView",
+    "mutedViaSolo",
+    "availableRoutingTypes",
+    "availableRoutingChannels",
+    "playingPosition",
+    "isPlaying",
+    "isTriggered",
+    "fireButtonState",
+    "willRecordOnStart",
+];
+/// A pad chain's content as the undo guard fingerprints it: every device's sample, specialized settings and
+/// parameters, and the chain's own properties and mixer, without positional refs/indices or volatile UI/solo state.
+fn chain_content_row(chain: &Value) -> Value {
+    fn normalize(value: &Value, positional_index: bool, depth: usize) -> Value {
+        if depth > 64 {
+            return value.clone();
+        }
+        match value {
+            Value::Array(items) => Value::Array(items.iter().map(|item| normalize(item, positional_index, depth + 1)).collect()),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .iter()
+                    .filter(|(key, _)| {
+                        let key = key.as_str();
+                        !VOLATILE_PAD_CHAIN_FIELDS.contains(&key) && !(positional_index && key == "index")
+                    })
+                    .map(|(key, item)| (key.clone(), normalize(item, matches!(key.as_str(), "chains" | "drumPads"), depth + 1)))
+                    .collect(),
+            ),
+            _ => value.clone(),
+        }
+    }
+    normalize(chain, true, 0)
+}
+/// Content fingerprint of a pad and its single loaded chain: changes when the sample is swapped, any device or
+/// parameter is edited, the chain's mixer or properties change, or the pad's mute/solo changes.
+fn pad_content_fingerprint(pad: &Value, chain: &Value) -> Result<String, LiveError> {
+    digest(&json!({
+        "mute": pad.get("mute").cloned().unwrap_or(Value::Null),
+        "solo": pad.get("solo").cloned().unwrap_or(Value::Null),
+        "chain": chain_content_row(chain),
+    }))
+}
 fn sample_name(path: &str) -> String {
     string::head(&Path::new(path).file_stem().unwrap_or_default().to_string_lossy(), 256)
 }
