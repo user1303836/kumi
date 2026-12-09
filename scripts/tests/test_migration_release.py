@@ -186,22 +186,34 @@ class MigrationRelease(unittest.TestCase):
             env.update(KUMI_HOME=str(home), KUMI_RELEASES=f"http://127.0.0.1:{server.server_port}", KUMI_NO_MODIFY_PATH="1",
                        PATH="/usr/bin:/bin:/usr/sbin:/sbin")
             # A terminal of its own, so the script takes the path that starts Kumi with `exec`, as from a shell.
-            pid, fd = pty.fork()
-            if pid == 0:
-                os.execve("/bin/sh", ["sh", str(release.native.ROOT / "install.sh")], env)
+            # Open the slave inside the new session leader so the kernel makes it /dev/tty without pty.fork().
+            master, slave = pty.openpty()
+            try:
+                tty_name = os.ttyname(slave)
+                process = subprocess.Popen(
+                    ["/bin/sh", "-c", 'exec <"$1"; exec /bin/sh "$2"', "sh", tty_name, str(release.native.ROOT / "install.sh")],
+                    stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
+                )
+            except BaseException:
+                os.close(master)
+                raise
+            finally:
+                os.close(slave)
             output = b""
-            while True:
-                try:
-                    chunk = os.read(fd, 4096)
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                output += chunk
-            _, status = os.waitpid(pid, 0)
-            os.close(fd)
+            try:
+                while True:
+                    try:
+                        chunk = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output += chunk
+            finally:
+                os.close(master)
+            returncode = process.wait(timeout=120)
             text = output.decode("utf-8", "replace")
-            self.assertEqual(os.waitstatus_to_exitcode(status), 0, text)
+            self.assertEqual(returncode, 0, text)
             self.assertIn("native fixture:", text, "Kumi started from the installer")
             self.assertEqual(sorted(path.name for path in home.iterdir() if path.name.startswith(".install.")), [], text)
         finally:

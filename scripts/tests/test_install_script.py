@@ -19,7 +19,6 @@ import tempfile
 import threading
 import time
 import unittest
-import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -647,24 +646,33 @@ echo "  HTTP/1.1 $status Whatever" >&2
         """install.sh in a terminal of its own: its exit status, and what it wrote with the colours taken out."""
         import pty
         env = self.environment(home, TERM="xterm-256color", COLUMNS="80", **extra)
-        with warnings.catch_warnings():
-            # The server's thread: the child only runs exec.
-            warnings.simplefilter("ignore", DeprecationWarning)
-            pid, fd = pty.fork()
-        if pid == 0:
-            os.execve("/bin/sh", ["sh", str(INSTALL_SH)], env)
+        master, slave = pty.openpty()
+        try:
+            # Open the slave inside the new session leader so the kernel makes it /dev/tty without pty.fork().
+            tty_name = os.ttyname(slave)
+            process = subprocess.Popen(
+                ["/bin/sh", "-c", 'exec <"$1"; exec /bin/sh "$2"', "sh", tty_name, str(INSTALL_SH)],
+                stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
+            )
+        except BaseException:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
         output = b""
-        while True:
-            try:
-                chunk = os.read(fd, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            output += chunk
-        _, status = os.waitpid(pid, 0)
-        os.close(fd)
-        return os.waitstatus_to_exitcode(status), re.sub(r"\x1b\[[0-9;]*m", "", output.decode("utf-8", "replace"))
+        try:
+            while True:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                output += chunk
+        finally:
+            os.close(master)
+        returncode = process.wait(timeout=120)
+        return returncode, re.sub(r"\x1b\[[0-9;]*m", "", output.decode("utf-8", "replace"))
 
     def test_in_a_terminal_a_checksum_that_doesnt_match_follows_the_download_line(self):
         self.serve(self.release("1.0.0", sha="0" * 64))

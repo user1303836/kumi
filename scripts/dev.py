@@ -24,7 +24,7 @@ Required CI on a pull request (.github/workflows/ci.yml: its merge commit agains
 
 `check` runs Required CI's checks, in its order, for what the branch changes since `--base` (origin/main): the change's
 whitespace, the areas' check and the layers; dev.py's, the release scripts' and the models catalog's tests; the
-installers' syntax (skipped without shellcheck and pwsh); then, when it affects Rust packages, `cargo fmt --all --check`
+installers' syntax (skipping shellcheck or pwsh when absent locally); then, when it affects Rust packages, `cargo fmt --all --check`
 and the gating Clippy lint. With `--tests`, it then runs what main's CI tests after the merge, for what the branch
 changes: the `ci` tests (cargo-nextest, through scripts/test-isolated) of the affected packages, and the Remote Script's,
 the Live extension's, the Renoise tool's and the Hermes plugin's tests when their areas changed (each skipped, and said,
@@ -373,7 +373,7 @@ def check_steps(result: Affected, base: str, windows: bool = sys.platform == "wi
              Step("the release scripts' tests", [*scripts, "test_*release.py"]),
              Step("the models catalog's tests", [*scripts, "test_models_catalog.py"])]
     if not windows:
-        steps.append(Step("the installers' syntax", ["sh", "scripts/check-installers.sh", "."], needs=("shellcheck", "pwsh")))
+        steps.append(Step("the installers' syntax", ["sh", "scripts/check-installers.sh", "--allow-missing", "."]))
     picked = [arg for package in result.packages for arg in ("-p", package)]
     if picked:
         steps += [Step("formatting", ["cargo", "fmt", "--all", "--check"]),
