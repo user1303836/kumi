@@ -376,8 +376,20 @@ case!(form_plays_within_the_hosts_budget_and_refuses_a_song_that_doesnt_fit, asy
 
 #[test]
 fn only_the_extensions_own_render_files_are_taken() {
-    assert!(an_extension_render(Path::new("/tmp/kumi-live-extension/tmp/renders/1700000000000-Ab12z9.wav")));
-    for file in ["/tmp/renders/../x.wav", "/tmp/other/1-abc.wav", "renders/1-abc.wav", "/tmp/renders/1-abc.mp3", "/tmp/renders/x-abc.wav"] {
-        assert!(!an_extension_render(Path::new(file)), "{file}");
+    let base = std::env::temp_dir();
+    assert!(base.is_absolute(), "{}", base.display());
+    let extension_renders = base.join("kumi-live-extension").join("tmp").join("renders");
+    assert!(an_extension_render(&extension_renders.join("1700000000000-Ab12z9.wav")));
+    assert!(an_extension_render(&extension_renders.join("1700000000000-Ab12z9.aiff")));
+    let renders = base.join("renders");
+    for file in [
+        renders.join("..").join("x.wav"),
+        renders.join("..").join("1-abc.wav"),
+        base.join("other").join("1-abc.wav"),
+        PathBuf::from("renders").join("1-abc.wav"),
+        renders.join("1-abc.mp3"),
+        renders.join("x-abc.wav"),
+    ] {
+        assert!(!an_extension_render(&file), "{}", file.display());
     }
 }
