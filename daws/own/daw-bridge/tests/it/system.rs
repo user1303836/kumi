@@ -311,6 +311,10 @@ mod windows_acl_shapes {
         let looked = runs();
         assert!(!is_owner_only(&paths.secret()), "a secret everyone may read isn't owner-only");
         assert_eq!(runs() - looked, 1, "the doctor's look at it is owner.rs's check");
+        write(&paths.logs(), Some(&[allow(INHERITABLE, FULL, Whose::Me), allow(INHERITABLE, READ, Whose::Sid(EVERYONE))]), true);
+        let looked = runs();
+        assert!(!is_owner_only(&paths.logs()), "a folder everyone may read isn't owner-only");
+        assert_eq!(runs() - looked, 1, "a folder that isn't Kumi's shape goes to owner.rs's check");
     }
 
     #[test]
@@ -434,8 +438,8 @@ mod windows_acl_shapes {
             write_raw(&path, &[allow(flags, FULL, Whose::Me)]);
             shapes.push((name, path, expected, expected.map(|code| code == 0)));
         }
-        // Folders. DIRECTORY_CHECKS asks only for the owner and the protection, so it passes folders whose rules aren't
-        // Kumi's shape, which the fast path leaves to it.
+        // Folders. DIRECTORY_CHECKS checks the same access rules as FILE_CHECKS, while accepting single-rule owner-only
+        // folders whose inheritance flags aren't Kumi's shape, which the fast path leaves to it.
         let native_folder = made_folder("natively");
         make_kumis_folder_shape(&native_folder).unwrap();
         shapes.push(("a folder made natively", native_folder, Some(0), Some(true)));
@@ -457,11 +461,19 @@ mod windows_acl_shapes {
                 "a folder with a second rule, for everyone",
                 Some(vec![allow(INHERITABLE, FULL, Whose::Me), allow(INHERITABLE, READ, Whose::Sid(EVERYONE))]),
                 true,
-                Some(0),
+                Some(4),
                 Some(false),
             ),
-            ("a folder's one rule, read and write", Some(vec![allow(INHERITABLE, READ | WRITE, Whose::Me)]), true, Some(0), Some(false)),
-            ("a folder's one rule, for everyone", Some(vec![allow(INHERITABLE, FULL, Whose::Sid(EVERYONE))]), true, Some(0), Some(false)),
+            ("a folder's one rule, read and write", Some(vec![allow(INHERITABLE, READ | WRITE, Whose::Me)]), true, Some(8), Some(false)),
+            (
+                "a folder with a deny rule",
+                Some(vec![Ace { allow: false, flags: INHERITABLE, mask: FULL, whose: Whose::Me }]),
+                true,
+                Some(7),
+                Some(false),
+            ),
+            ("a folder's one rule, for everyone", Some(vec![allow(INHERITABLE, FULL, Whose::Sid(EVERYONE))]), true, Some(5), Some(false)),
+            ("a folder with an empty DACL", Some(vec![]), true, Some(4), Some(false)),
             ("a folder's one rule, generic rights", Some(vec![allow(INHERITABLE, GENERIC_ALL, Whose::Me)]), true, None, None),
             ("a folder not protected", Some(vec![allow(INHERITABLE, FULL, Whose::Me)]), false, Some(3), Some(false)),
             ("a folder with a null DACL", None, true, None, Some(false)),
@@ -471,6 +483,10 @@ mod windows_acl_shapes {
             write(&path, aces.as_deref(), protected);
             shapes.push((name, path, code, fast));
         }
+        // Written whole, flags kept: an inherited ACE in a folder's protected DACL.
+        let inherited_folder = made_folder("a-folder-whose-one-rule-is-marked-inherited-written-whole");
+        write_raw(&inherited_folder, &[allow(INHERITABLE | INHERITED, FULL, Whose::Me)]);
+        shapes.push(("a folder whose one rule is marked inherited, written whole", inherited_folder, Some(6), Some(false)));
         // A foreign user remains foreign even on elevated runners whose default owner is Administrators.
         let handed = made("handed-over.json");
         write(&handed, Some(&[allow(0, FULL, Whose::Me)]), true);
@@ -509,6 +525,9 @@ mod windows_acl_shapes {
         }
         for (name, fast, check, code, expected_fast) in &rows {
             assert!(!fast || *check == 0, "{name}: the fast path passed what the check refuses\n{said}");
+            if name.contains("null DACL") {
+                assert_ne!(*check, 0, "{name}: a null DACL lets everyone in\n{said}");
+            }
             if let Some(code) = code {
                 assert_eq!(check, code, "{name}: the shape isn't what it says\n{said}");
             }
