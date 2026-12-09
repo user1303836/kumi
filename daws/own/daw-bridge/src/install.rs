@@ -110,11 +110,18 @@ fn tool_in(prefs: &RenoisePrefs) -> Target {
     }
 }
 
+/// Whether an extension of `extension` can load into an app of `app`: the same architecture, or an x64 extension into a
+/// Windows ARM64EC app (ARM64EC loads x64 DLLs, whereas pure ARM64 cannot mix with ARM64EC or x64).
+fn arch_compatible(extension: Arch, app: Arch) -> bool {
+    extension == app || (extension == Arch::X86_64 && app == Arch::Arm64ec)
+}
+
 /// Whether an extension can load into an app: they share an architecture (REAPER under Rosetta runs x86_64, so a
-/// universal extension covers both). Unknown on either side counts as fitting.
+/// universal extension covers both), or an x64 extension into a Windows ARM64EC app (ARM64EC loads x64 DLLs). Unknown
+/// on either side counts as fitting.
 pub fn arch_fits(extension: &Path, app_archs: &[Arch]) -> bool {
     let ours = crate::detect::binary_archs(extension);
-    ours.is_empty() || app_archs.is_empty() || ours.iter().any(|arch| app_archs.contains(arch))
+    ours.is_empty() || app_archs.is_empty() || ours.iter().any(|&ext| app_archs.iter().any(|&app| arch_compatible(ext, app)))
 }
 
 /// Why the REAPER Kumi would put its extension in can't load it (a 32-bit REAPER on Windows can't load the x64 DLL),
@@ -154,14 +161,20 @@ mod tests {
     #[test]
     fn a_reaper_that_cant_load_the_extension_is_said_before_it_goes_in() {
         let root = tempfile::tempdir().unwrap();
-        // A PE header for x64, as the Windows extension has.
-        let mut pe = vec![0u8; 0x200];
-        pe[..2].copy_from_slice(b"MZ");
-        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
-        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
-        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
-        let extension = root.path().join("reaper_kumi.dll");
-        std::fs::write(&extension, &pe).unwrap();
+        let pe = |machine: u16| {
+            let mut pe = vec![0u8; 0x200];
+            pe[..2].copy_from_slice(b"MZ");
+            pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+            pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+            pe[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+            pe
+        };
+        let x64 = root.path().join("reaper_kumi_x64.dll");
+        let arm64ec = root.path().join("reaper_kumi_arm64ec.dll");
+        let arm64 = root.path().join("reaper_kumi_arm64.dll");
+        std::fs::write(&x64, pe(0x8664)).unwrap();
+        std::fs::write(&arm64ec, pe(0xa641)).unwrap();
+        std::fs::write(&arm64, pe(0xaa64)).unwrap();
         let reaper = |archs: Vec<Arch>| ReaperInstall {
             app: Some(root.path().join("REAPER").join("reaper.exe")),
             version: None,
@@ -170,11 +183,27 @@ mod tests {
             resource_from: ResourceFrom::Portable,
             opened: true,
         };
-        let said = unloadable(&extension, &reaper(vec![Arch::X86])).expect("a 32-bit REAPER can't load it");
+        let said = unloadable(&x64, &reaper(vec![Arch::X86])).expect("a 32-bit REAPER can't load it");
         assert!(said.contains("is 32-bit x86, and Kumi's extension is x64, which it can't load"), "{said}");
         assert!(said.contains("reaper.exe"), "{said}");
-        assert_eq!(unloadable(&extension, &reaper(vec![Arch::X86_64])), None);
-        assert_eq!(unloadable(&extension, &reaper(vec![])), None, "an app whose architecture isn't known");
+        assert_eq!(unloadable(&x64, &reaper(vec![Arch::X86_64])), None);
+        assert_eq!(unloadable(&x64, &reaper(vec![Arch::Arm64ec])), None, "ARM64EC REAPER loads x64 DLLs");
+        assert_eq!(unloadable(&x64, &reaper(vec![])), None, "an app whose architecture isn't known");
+
+        // ARM64EC DLL fits ARM64EC REAPER, not x64 or pure ARM64.
+        assert_eq!(unloadable(&arm64ec, &reaper(vec![Arch::Arm64ec])), None);
+        let said = unloadable(&arm64ec, &reaper(vec![Arch::X86_64])).expect("x64 REAPER can't load an ARM64EC DLL");
+        assert!(said.contains("is x64, and Kumi's extension is ARM64EC, which it can't load"), "{said}");
+        assert!(unloadable(&arm64ec, &reaper(vec![Arch::Arm64])).is_some());
+
+        // Pure ARM64 cannot mix with ARM64EC or x64 in either direction.
+        assert_eq!(unloadable(&arm64, &reaper(vec![Arch::Arm64])), None);
+        let said = unloadable(&x64, &reaper(vec![Arch::Arm64])).expect("pure ARM64 REAPER can't load an x64 DLL");
+        assert!(said.contains("is ARM64, and Kumi's extension is x64, which it can't load"), "{said}");
+        let said = unloadable(&arm64, &reaper(vec![Arch::Arm64ec])).expect("ARM64EC REAPER can't load a pure ARM64 DLL");
+        assert!(said.contains("is ARM64EC, and Kumi's extension is ARM64, which it can't load"), "{said}");
+        let said = unloadable(&arm64, &reaper(vec![Arch::X86_64])).expect("x64 REAPER can't load a pure ARM64 DLL");
+        assert!(said.contains("is x64, and Kumi's extension is ARM64, which it can't load"), "{said}");
     }
 
     #[test]
