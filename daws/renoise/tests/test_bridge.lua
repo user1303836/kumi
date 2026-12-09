@@ -293,6 +293,83 @@ test("bridge: at most four authenticated connections", function()
   no_dialogs()
 end)
 
+test("bridge: concurrent handshakes cannot exceed four authenticated connections", function()
+  local env = setup({ song = { tracks = { { name = "A" }, { name = "B" } } } })
+  local active = {}
+  for i = 1, 3 do active[i] = connect(env) end
+  -- Two concurrent unauthenticated clients are accepted while only three are authenticated.
+  local fourth, fifth = mock.connect(), mock.connect()
+  send(fourth, { type = "hello", protocol = PROTOCOL, nonce = CLIENT_NONCE, client = "test/4" })
+  send(fifth, { type = "hello", protocol = PROTOCOL, nonce = CLIENT_NONCE, client = "test/5", keepIdentity = true })
+  local fourth_challenge = frames(fourth)[1]
+  local fifth_challenge = frames(fifth)[1]
+  eq(fourth_challenge.type, "challenge")
+  eq(fifth_challenge.type, "challenge")
+  local statuses_before = #mock.statuses
+  -- The fourth finishes auth and takes the last authenticated slot.
+  send(fourth, { type = "auth", proof = hmac(env, "client", fourth_challenge.nonce) })
+  local welcome = frames(fourth)[1]
+  eq(welcome.type, "welcome")
+  active[4] = fourth
+  eq(#mock.statuses, statuses_before + 1, "fourth authenticated")
+  -- The fifth sends a valid auth proof (with a pipelined request behind it) after all four slots are taken:
+  -- refused with reason "connections", never welcomed, pipelined request ignored, and retired cleanly.
+  fifth:send(
+    assert(json.encode({ type = "auth", proof = hmac(env, "client", fifth_challenge.nonce) })) .. "\n" ..
+    assert(json.encode({ type = "request", id = 1, method = "ping", params = {} })) .. "\n"
+  )
+  refused(fifth, "connections")
+  eq(#mock.statuses, statuses_before + 1, "refused fifth did not run on_authenticated")
+  local fifth_record = KUMI_BRIDGE.connections[fifth.address .. ":" .. fifth.port]
+  ok(fifth_record and fifth_record.closing, "fifth record retired")
+  ok(not fifth_record.conn:authenticated() and fifth_record.conn:closed(), "fifth wire connection closed")
+  -- Anything the refused fifth sends after is ignored.
+  send(fifth, { type = "request", id = 2, method = "ping", params = {} })
+  tick()
+  eq(#frames(fifth), 0, "refused fifth gets no answers")
+  -- The refused fifth's keepIdentity did not leak into the active set.
+  mock.save_song("/s/over-cap.xrns")
+  eq(mock.song.tool_data, nil, "refused client does not keep song identity")
+  -- All four active authenticated clients are uncorrupted and keep serving requests and events.
+  for i = 1, 4 do
+    frames(active[i])
+    eq(request(active[i], "ping", {}).ok, true, "active client " .. i .. " still answers")
+  end
+  mock.song.selected_track_index = 2
+  tick()
+  for i = 1, 4 do
+    eq(#events(active[i], "selection"), 1, "active client " .. i .. " still gets events")
+  end
+  eq(#frames(fifth), 0, "refused fifth receives no events")
+  -- Once an active authenticated client disconnects, a new client can authenticate cleanly.
+  active[4]:close()
+  local sixth = connect(env)
+  eq(request(sixth, "ping", {}).ok, true, "new client authenticates after a slot frees")
+  refused(mock.connect(), "connections")
+  no_dialogs()
+end)
+
+test("bridge: a concurrent handshake succeeds once an authenticated peer disconnects before auth", function()
+  local env = setup()
+  local active = {}
+  for i = 1, 3 do active[i] = connect(env) end
+  local fourth, fifth = mock.connect(), mock.connect()
+  send(fourth, { type = "hello", protocol = PROTOCOL, nonce = CLIENT_NONCE, client = "test/4" })
+  send(fifth, { type = "hello", protocol = PROTOCOL, nonce = CLIENT_NONCE, client = "test/5" })
+  local c4, c5 = frames(fourth)[1], frames(fifth)[1]
+  eq(c4.type, "challenge")
+  eq(c5.type, "challenge")
+  send(fourth, { type = "auth", proof = hmac(env, "client", c4.nonce) })
+  eq(frames(fourth)[1].type, "welcome")
+  -- First active peer disconnects with no timer tick in between: receive reaps it before fifth finishes auth.
+  active[1]:close()
+  send(fifth, { type = "auth", proof = hmac(env, "client", c5.nonce) })
+  eq(frames(fifth)[1].type, "welcome")
+  eq(request(fifth, "ping", {}).ok, true)
+  refused(mock.connect(), "connections")
+  no_dialogs()
+end)
+
 test("bridge: the handshake must finish within 3 seconds", function()
   local env = setup()
   local slow = mock.connect()
