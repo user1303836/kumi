@@ -433,7 +433,7 @@ fn numerically_same(a: &Value, b: &Value, path: &str) {
             let mut kb: Vec<_> = b.keys().collect();
             ka.sort();
             kb.sort();
-            assert_eq!(ka, kb, "{path}: keys");
+            assert_eq!(ka, kb, "{path}: keys\nactual: {}", Value::Object(a.clone()));
             for (k, v) in a {
                 numerically_same(v, &b[k], &format!("{path}.{k}"));
             }
