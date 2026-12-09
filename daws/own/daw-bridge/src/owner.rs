@@ -8,17 +8,17 @@ use std::time::Duration;
 
 #[cfg(windows)]
 const ACL_TARGET: &str = "$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:KUMI_ACL_PATH));$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;";
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const FILE_CHECKS: &str = "$c=[System.IO.File]::GetAccessControl($p);if ($c.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { exit 2 }if (-not $c.AreAccessRulesProtected) { exit 3 }$rules=@($c.Access); if ($rules.Count -ne 1) { exit 4 }$rule=$rules[0];if ($rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { exit 5 }if ($rule.IsInherited) { exit 6 }if ($rule.AccessControlType.ToString() -ne 'Allow') { exit 7 }if (($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl) { exit 8 }exit 0";
 #[cfg(windows)]
 const SECURE_FILE: &str = "$a=New-Object System.Security.AccessControl.FileSecurity;$a.SetAccessRuleProtection($true,$false);$rule=New-Object System.Security.AccessControl.FileSystemAccessRule -ArgumentList @($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,[System.Security.AccessControl.AccessControlType]::Allow);[void]$a.AddAccessRule($rule);[System.IO.File]::SetAccessControl($p,$a);if ([System.IO.File]::GetAccessControl($p).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { $o=New-Object System.Security.AccessControl.FileSecurity;$o.SetOwner($sid);[System.IO.File]::SetAccessControl($p,$o) };";
 #[cfg(windows)]
 const SECURE_DIRECTORY: &str = "$a=New-Object System.Security.AccessControl.DirectorySecurity;$a.SetAccessRuleProtection($true,$false);$inherit=[System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit';$rule=New-Object System.Security.AccessControl.FileSystemAccessRule -ArgumentList @($sid,[System.Security.AccessControl.FileSystemRights]::FullControl,$inherit,[System.Security.AccessControl.PropagationFlags]::None,[System.Security.AccessControl.AccessControlType]::Allow);[void]$a.AddAccessRule($rule);[System.IO.Directory]::SetAccessControl($p,$a);if ([System.IO.Directory]::GetAccessControl($p).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { $o=New-Object System.Security.AccessControl.DirectorySecurity;$o.SetOwner($sid);[System.IO.Directory]::SetAccessControl($p,$o) };";
-#[cfg(windows)]
-const DIRECTORY_CHECKS: &str = "$c=[System.IO.Directory]::GetAccessControl($p);if ($c.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { exit 2 }if (-not $c.AreAccessRulesProtected) { exit 3 }exit 0";
+#[cfg(any(windows, test))]
+const DIRECTORY_CHECKS: &str = "$c=[System.IO.Directory]::GetAccessControl($p);if ($c.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { exit 2 }if (-not $c.AreAccessRulesProtected) { exit 3 }$rules=@($c.Access); if ($rules.Count -ne 1) { exit 4 }$rule=$rules[0];if ($rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) { exit 5 }if ($rule.IsInherited) { exit 6 }if ($rule.AccessControlType.ToString() -ne 'Allow') { exit 7 }if (($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -ne [System.Security.AccessControl.FileSystemRights]::FullControl) { exit 8 }exit 0";
 
 /// What a failed Windows check found, by its exit code.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn acl_reason(code: i32) -> Option<&'static str> {
     match code {
         2 => Some("its owner isn't you"),
@@ -194,10 +194,29 @@ pub fn temporary_beside(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.tmp-{}", &crate::auth::random_hex16()[..12]))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn windows_directory_checks_match_file_checks_rules() {
+        let file_rules = FILE_CHECKS.strip_prefix("$c=[System.IO.File]::GetAccessControl($p);").expect("file ACL lookup");
+        let dir_rules = DIRECTORY_CHECKS.strip_prefix("$c=[System.IO.Directory]::GetAccessControl($p);").expect("directory ACL lookup");
+        assert_eq!(dir_rules, file_rules, "directory and file checks must enforce the same DACL rules");
+        for (name, script) in [("FILE_CHECKS", FILE_CHECKS), ("DIRECTORY_CHECKS", DIRECTORY_CHECKS)] {
+            assert!(!script.contains(['\\', '"']), "{name} must stay plain for system.rs's batch extractor");
+            assert!(script.ends_with("exit 0"), "{name} must exit 0 only after every check passes");
+            for code in 2..=8 {
+                assert!(script.contains(&format!("exit {code}")), "{name} missing exit {code}");
+                assert!(acl_reason(code).is_some(), "acl_reason missing exit {code}");
+            }
+        }
+        assert!(acl_reason(0).is_none());
+        assert!(acl_reason(1).is_none());
+        assert!(acl_reason(9).is_none());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn written_files_and_made_folders_are_owner_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -213,5 +232,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(!is_owner_only(&file));
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!is_owner_only(&folder));
     }
 }
