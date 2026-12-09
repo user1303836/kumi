@@ -22,6 +22,7 @@ import stat
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 from typing import Any, Callable, Collection
 
@@ -134,14 +135,40 @@ def read(state: Path, name: str) -> dict | None:
     return data
 
 
-# The map revision last read, as parsed, by its file's identity: one per loaded copy of this file. The dashboard
-# (dashboard/plugin_api.py) loads its own copy and the tools use the package's, so one Hermes process can hold two.
-# A revision is written once, whole (by atomic replace), and never changed, while every map route, sound lookup, palette
-# and doctor check reads it: a 160,000-sound map takes seconds and a few hundred MB to parse. Only a schema-1 map whose
-# file kept its identity through the parse is kept, so a half-written, oversized or replaced file is never served from
-# here; callers share the result and never change it.
-_MAP_PARSED: tuple[tuple, dict] | None = None
-_MAP_LOCK = threading.Lock()
+# One shared map-parse slot per Python process: `dashboard/plugin_api.py` loads its own copy of this file while the
+# tools use the package's, so both share one lock and one parsed map instead of holding two (~400 MB each for a
+# 160,000-sound library). A revision is written once, whole (by atomic replace), and never changed, while every map
+# route, sound lookup, palette and doctor check reads it. Only a schema-1 map whose file kept its identity through
+# the parse is kept, so a half-written, oversized or replaced file is never served from here; callers share the
+# result and never change it.
+_CACHE_MODULE = "_kumi_hermes_map_cache"
+
+
+def _shared_map_cache() -> types.ModuleType:
+    slot = sys.modules.get(_CACHE_MODULE)
+    if slot is None:
+        created = types.ModuleType(_CACHE_MODULE)
+        created.lock = threading.Lock()  # type: ignore[attr-defined]
+        created.parsed = None  # type: ignore[attr-defined]
+        slot = sys.modules.setdefault(_CACHE_MODULE, created)
+    return slot
+
+
+_MAP_CACHE = _shared_map_cache()
+
+
+def _clear_map_cache() -> None:
+    slot = _MAP_CACHE
+    with slot.lock:
+        slot.parsed = None
+
+
+def _drop_pruned_map() -> None:
+    """Drop a kept map whose file on disk has been pruned or replaced."""
+    slot = _MAP_CACHE
+    with slot.lock:
+        if slot.parsed is not None and _identity(Path(slot.parsed[0][0])) != slot.parsed[0]:
+            slot.parsed = None
 
 
 def _identity(path: Path) -> tuple | None:
@@ -152,18 +179,24 @@ def _identity(path: Path) -> tuple | None:
     return (str(path), found.st_size, found.st_mtime_ns, found.st_ino, found.st_dev)
 
 
-def _load_map(path: Path) -> Any:
-    global _MAP_PARSED
-    identity = _identity(path)
-    if identity is None:
-        return None
-    # One parse at a time: a page's first requests arrive together, and each would otherwise hold a map of its own.
-    with _MAP_LOCK:
-        if _MAP_PARSED is not None and _MAP_PARSED[0] == identity:
-            return _MAP_PARSED[1]
+def _load_map(path: Path, *, cache: bool = True) -> Any:
+    slot = _MAP_CACHE
+    # One parse at a time, and identity taken inside the lock: a reader waiting while another thread parses a
+    # just-replaced file sees the new identity and shares that parse instead of repeating it.
+    with slot.lock:
+        identity = _identity(path)
+        if identity is None:
+            if slot.parsed is not None and _identity(Path(slot.parsed[0][0])) != slot.parsed[0]:
+                slot.parsed = None
+            return None
+        if slot.parsed is not None and slot.parsed[0] == identity:
+            return slot.parsed[1]
+        # Drop the kept map before parsing the next one: peak RSS never holds both across a rescan, and a revision
+        # that fails the cap, the parse or the schema never leaves the old one resident.
+        slot.parsed = None
         data = _load(path)
-        if isinstance(data, dict) and data.get("schema") == SCHEMA and _identity(path) == identity:
-            _MAP_PARSED = (identity, data)
+        if cache and isinstance(data, dict) and data.get("schema") == SCHEMA and _identity(path) == identity:
+            slot.parsed = (identity, data)
         return data
 
 
@@ -262,10 +295,17 @@ def history(state: Path, limit: object = 20, now_ms: int | None = None) -> dict:
     return {"items": items, "seq": _seq(data), "connected": not live["stale"] and data is not None, **live}
 
 
-def map_revision(state: Path, revision: str | None = None) -> dict | None:
-    """One map revision (the current one when none is named)."""
+def map_revision(state: Path, revision: str | None = None, *, cache: bool = True) -> dict | None:
+    """One map revision (the current one when none is named). With `cache=False`, reuses a cached revision when
+    already resident and never keeps a newly parsed one (for one-off counts such as `/kumi doctor`)."""
     name = file_id(revision) if revision is not None else map_current(state)
-    return read(state, f"map/{name}") if name else None
+    if not name:
+        _drop_pruned_map()
+        return None
+    if cache:
+        return read(state, f"map/{name}")
+    data = _load_map(state / f"map/{name}.json", cache=False)
+    return data if isinstance(data, dict) and data.get("schema") == SCHEMA else None
 
 
 def sound(state: Path, sound_id: str) -> dict | None:
