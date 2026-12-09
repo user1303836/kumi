@@ -632,26 +632,50 @@ class RemoteScriptTests(unittest.TestCase):
         of the interpreter (at most every 100 ms), never a long wait, so Live's window doesn't freeze; the bridge starts
         at the first tick after the check is done."""
         package = __import__("AbletonMcpBridge")
+        started, release, waits, at = threading.Event(), threading.Event(), [], [100.0]
+        clock = types.SimpleNamespace(monotonic=lambda: 0.0, perf_counter=lambda: at[0], time=time.time)
+
+        def check():
+            started.set()
+            release.wait(5)
 
         class Bridge:
             def __init__(self, *args, **kwargs): self.served = 0
             def update_display(self): self.served += 1
 
-        with patch.object(package, "_files_check", return_value=lambda: time.sleep(0.3)), patch.object(package, "_CHECK_ON_ITS_OWN_SECONDS", 0.05), \
+        with patch.object(package, "time", clock), patch.dict(sys.modules, {"Live": None}), \
+                patch.object(package, "_files_check", return_value=check), \
                 patch.object(package, "_read_config", return_value={}), patch.object(package, "_Bridge", Bridge):
             surface = package.AbletonMcpBridge(FakeInstance())
             surface._keep_willington = lambda: None
-            surface.update_display()
-            self.assertIsNone(surface._bridge, "within the bound: not waited for")
-            time.sleep(0.06)
-            longest, deadline = 0.0, time.perf_counter() + 3
-            while surface._bridge is None and time.perf_counter() < deadline:
-                began = time.perf_counter()
+            checked = surface._checked
+            given = checked.wait
+            checked.wait = lambda seconds: (waits.append((at[0], seconds)), given(seconds))[1]
+            try:
+                self.assertTrue(started.wait(5), "the file check started on its own thread")
                 surface.update_display()
-                longest = max(longest, time.perf_counter() - began)
-                time.sleep(0.02)
+                self.assertIsNone(surface._bridge, "within the bound: not waited for")
+                self.assertEqual(waits, [], "within the bound: no wait yet")
+                first_wait_at = 100.0 + package._CHECK_ON_ITS_OWN_SECONDS + 0.01
+                too_soon_at = first_wait_at + package._CHECK_WAIT_EVERY_SECONDS * 0.5
+                second_wait_at = first_wait_at + package._CHECK_WAIT_EVERY_SECONDS * 1.5
+                for tick in (first_wait_at, too_soon_at, second_wait_at):
+                    at[0] = tick
+                    surface.update_display()
+                    self.assertIsNone(surface._bridge, "still running: bridge waits for the check")
+                release.set()
+                self.assertTrue(given(5), "the check finished")
+                surface.update_display()
+            finally:
+                release.set()
+                given(5)
+        self.assertGreater(package._CHECK_WAIT_SECONDS, 0.0, "a tick yields a moment to the check thread")
+        self.assertLessEqual(package._CHECK_WAIT_SECONDS, 0.02, "each wait is brief so Live is never held long")
+        self.assertEqual(waits, [
+            (first_wait_at, package._CHECK_WAIT_SECONDS),
+            (second_wait_at, package._CHECK_WAIT_SECONDS),
+        ], "past the bound, display ticks give a bounded moment at most every _CHECK_WAIT_EVERY_SECONDS")
         self.assertEqual(surface._bridge.served, 1, "started, and served, at the first tick after the check")
-        self.assertLess(longest, 0.08, f"no tick held long: {longest:.3f} s")
 
     def test_the_bound_and_the_100_ms_between_moments_are_timed_by_perf_counter(self):
         """Before 3.13, monotonic() on Windows moves in 15.6 ms steps: display ticks about 100 ms apart would read 93.75
@@ -672,29 +696,32 @@ class RemoteScriptTests(unittest.TestCase):
         """Live's timer calls back about every 10 ms: past the bound, while the check runs, each call returns at once.
         Only a display tick gives the check a moment of the interpreter (at most every 100 ms)."""
         package = __import__("AbletonMcpBridge"); made, release = [], threading.Event()
+        clock = types.SimpleNamespace(monotonic=lambda: 0.0, perf_counter=lambda: 100.0, time=time.time)
 
         class Bridge:
             between_ticks = False
             def __init__(self, *args, **kwargs): self.served = 0
             def serve_between_ticks(self): self.served += 1
 
-        # (a moment as long as this would show in any call that took one)
-        with patch.dict(sys.modules, {"Live": self.live_with_a_timer(made)}), patch.object(package, "_files_check", return_value=lambda: release.wait(5)), \
-                patch.object(package, "_CHECK_ON_ITS_OWN_SECONDS", 0.0), patch.object(package, "_CHECK_WAIT_SECONDS", 0.2), \
+        with patch.object(package, "time", clock), patch.dict(sys.modules, {"Live": self.live_with_a_timer(made)}), \
+                patch.object(package, "_files_check", return_value=lambda: release.wait(5)), \
+                patch.object(package, "_CHECK_ON_ITS_OWN_SECONDS", 0.0), \
                 patch.object(package, "_read_config", return_value={}), patch.object(package, "_Bridge", Bridge):
             surface = package.AbletonMcpBridge(FakeInstance())
             checked, waits = surface._checked, []
             given = checked.wait
             checked.wait = lambda seconds: (waits.append(seconds), given(seconds))[1]
-            longest = 0.0
-            for _ in range(20):
-                began = time.perf_counter(); made[0].callback(); longest = max(longest, time.perf_counter() - began)
-            self.assertEqual((waits, surface._bridge), ([], None), "past the bound, the timer's calls never wait")
-            self.assertLess(longest, 0.1, f"a timer's call held Live: {longest:.3f} s")
-            surface.update_display()
-            self.assertEqual(waits, [0.2], "a display tick does")
-            release.set(); self.wait_for_the_check(checked)
-            made[0].callback()
+            try:
+                for _ in range(20):
+                    made[0].callback()
+                self.assertEqual((waits, surface._bridge), ([], None), "past the bound, the timer's calls never wait")
+                surface.update_display()
+                self.assertEqual(waits, [package._CHECK_WAIT_SECONDS], "a display tick does")
+                release.set(); self.assertTrue(given(5), "the check finished")
+                made[0].callback()
+            finally:
+                release.set()
+                given(5)
         self.assertEqual(surface._bridge.served, 1, "the timer's first call after the check starts the bridge and serves it")
         self.assertTrue(made[0].running)
 
@@ -8348,25 +8375,54 @@ class LingeringTickTests(_BridgeSocketFixture, unittest.TestCase):
     """A change's steps (read, change, confirm) each wait for the answer before them. A tick that answered
     someone waits a few milliseconds for the next step, so the steps don't each cost a display tick."""
 
-    def test_requests_sent_right_after_their_answers_are_served_in_the_same_tick(self):
-        client, channel = self.connect(); answered = []
-        def ask():
-            buffer = bytearray()
-            for sequence in (1, 2, 3):
+    @staticmethod
+    def recording_selector(waits, on_select=None):
+        """A DefaultSelector stand-in that records each linger timeout and optionally acts before selecting."""
+        real = remote_module.selectors.DefaultSelector
+        class Recording:
+            def __init__(self): self.inner = real()
+            def __enter__(self): return self
+            def __exit__(self, *rest): self.inner.close()
+            def register(self, *args, **kwargs): return self.inner.register(*args, **kwargs)
+            def select(self, timeout=None):
+                waits.append(timeout)
+                if on_select is not None: on_select(timeout)
+                return self.inner.select(timeout)
+        return Recording
+
+    def serve_sequential_steps_in_one_call(self, client, channel, serve):
+        """Send step 1, invoke `serve()` once, and as each linger waits send steps 2 and 3 right after reading
+        each prior answer. Returns (answered_messages, recorded_linger_waits)."""
+        served = self.bridge._connections[0].socket
+        answered, waits, pending, buffer = [], [], iter((2, 3)), bytearray()
+
+        def answer_and_send_next(_timeout):
+            # The bridge has flushed the previous answer and is lingering for the next step:
+            # read that answer and send the follow-up request right after it.
+            while b"\n" not in buffer:
+                self.assertTrue(select_module.select([client], [], [], 5)[0], "answer arrived on loopback")
+                chunk = client.recv(1 << 20)
+                if not chunk: self.fail("bridge closed connection before answering")
+                buffer.extend(chunk)
+            index = buffer.find(b"\n"); answered.append(json.loads(bytes(buffer[:index]))); del buffer[:index + 1]
+            sequence = next(pending, None)
+            if sequence is not None:
                 client.sendall(self.frame(channel, sequence))
-                while b"\n" not in buffer:
-                    chunk = client.recv(1 << 20)
-                    if not chunk: return
-                    buffer.extend(chunk)
-                index = buffer.find(b"\n"); answered.append(json.loads(bytes(buffer[:index]))); del buffer[:index + 1]
-        asker = threading.Thread(target=ask); asker.start()
-        deadline = time.time() + 2
-        while not answered and time.time() < deadline: self.bridge.update_display(); time.sleep(0.001)
-        ticks_after_first = 0
-        while len(answered) < 3 and time.time() < deadline: self.bridge.update_display(); ticks_after_first += 1
-        asker.join(timeout=2)
+                self.assertTrue(select_module.select([served], [], [], 5)[0], "follow-up request reached the bridge")
+
+        with patch.object(remote_module.selectors, "DefaultSelector", self.recording_selector(waits, answer_and_send_next)), \
+                patch.object(remote_module.time, "perf_counter", return_value=1000.0):
+            client.sendall(self.frame(channel, 1))
+            self.assertTrue(select_module.select([served], [], [], 5)[0], "first request reached the bridge")
+            serve()
+        return answered, waits
+
+    def test_requests_sent_right_after_their_answers_are_served_in_the_same_tick(self):
+        client, channel = self.connect()
+        answered, waits = self.serve_sequential_steps_in_one_call(client, channel, self.bridge.update_display)
         self.assertEqual([item["id"] for item in answered], ["status-1", "status-2", "status-3"])
-        self.assertEqual(ticks_after_first, 0, "the two later steps were served in the tick that answered the first")
+        self.assertEqual(waits, [remote_module.PUMP_LINGER_SECONDS] * 3,
+                         "the two later steps were served in the tick that answered the first")
 
     def test_a_read_the_tick_takes_late_ends_with_the_tick(self):
         # A paged read served while the tick waited for the next request mustn't stretch the tick past its budget.
@@ -8403,24 +8459,21 @@ class LingeringTickTests(_BridgeSocketFixture, unittest.TestCase):
     def test_between_ticks_a_change_is_served_without_a_display_tick(self):
         # Its first request when the timer next fires; the ones after it (read, change, confirm) at once,
         # as a tick serves them, in the same turn.
-        client, channel = self.connect(); self.bridge.between_ticks = True; answered = []
-        def ask():
-            buffer = bytearray()
-            for sequence in (1, 2, 3):
-                client.sendall(self.frame(channel, sequence))
-                while b"\n" not in buffer:
-                    chunk = client.recv(1 << 20)
-                    if not chunk: return
-                    buffer.extend(chunk)
-                index = buffer.find(b"\n"); answered.append(json.loads(bytes(buffer[:index]))); del buffer[:index + 1]
-        asker = threading.Thread(target=ask); asker.start()
-        deadline = time.time() + 2; turns = 0
-        while len(answered) < 3 and time.time() < deadline: self.bridge.serve_between_ticks(); turns += 1; time.sleep(0.001)
-        asker.join(timeout=2)
+        client, channel = self.connect(); self.bridge.between_ticks = True
+        answered, waits = self.serve_sequential_steps_in_one_call(client, channel, self.bridge.serve_between_ticks)
         self.assertEqual([item["id"] for item in answered], ["status-1", "status-2", "status-3"])
-        started = time.perf_counter()
-        for _ in range(50): self.bridge.serve_between_ticks()
-        self.assertLess((time.perf_counter() - started) / 50, remote_module.PUMP_LINGER_SECONDS / 4, "nothing waiting: back at once")
+        self.assertEqual(waits, [remote_module.PUMP_LINGER_SECONDS] * 3, "all three steps served in one timer turn")
+        idle_waits, polls = [], []
+        real_select = remote_module._select.select
+        def recording_poll(rlist, wlist, xlist, timeout=None):
+            polls.append(timeout); return real_select(rlist, wlist, xlist, timeout)
+        with patch.object(remote_module.selectors, "DefaultSelector", self.recording_selector(idle_waits)), \
+                patch.object(remote_module._select, "select", recording_poll), \
+                patch.object(remote_module.time, "perf_counter", return_value=1000.0):
+            for _ in range(50): self.bridge.serve_between_ticks()
+        self.assertEqual(idle_waits, [], "nothing waiting: back at once without lingering")
+        self.assertTrue(all(timeout == 0 for timeout in polls), f"only non-blocking polls: {polls}")
+        if self.bridge._selectable: self.assertEqual(len(polls), 50)
 
     def frozen_window(self, spent=0.0):
         """A budget window that doesn't roll over while the test runs (on a slow runner 100 ms pass in no
@@ -8443,67 +8496,78 @@ class LingeringTickTests(_BridgeSocketFixture, unittest.TestCase):
 
     def test_a_change_takes_what_live_takes_and_reads_keep_to_the_budget(self):
         client, channel = self.connect(); self.bridge.between_ticks = True
+        served = self.bridge._connections[0].socket
         auth = self.bridge._connections[0].auth; answer = auth.dispatch
+        now, buffer = [1000.0], bytearray()
         def slow(request):
-            # Long enough that a change counted shows over lingering (Windows rounds a 12 ms wait up to 15.6 ms).
-            time.sleep(0.1); return answer(request)
+            now[0] += 0.1; return answer(request)
         auth.dispatch = slow
-        self.frozen_window()
-        client.sendall(self.frame(channel, 1, method="mutate")); self.answered_between_ticks(client)
-        self.assertLess(self.bridge._window_spent, 0.05, "a change's own time isn't counted")
-        client.sendall(self.frame(channel, 2)); self.answered_between_ticks(client)
-        self.assertGreaterEqual(self.bridge._window_spent, 0.1, "a read's is")
-        self.frozen_window()
-        client.sendall(self.frame(channel, 3, method="invoke", operation="browser.search", args={})); self.answered_between_ticks(client)
-        self.assertGreaterEqual(self.bridge._window_spent, 0.1, "a read made through invoke counts")
-        self.frozen_window()
-        client.sendall(self.frame(channel, 4, method="invoke", operation="python.run", args={})); self.answered_between_ticks(client)
-        self.assertGreaterEqual(self.bridge._window_spent, 0.1, "so does Python")
-        self.frozen_window()
-        client.sendall(self.frame(channel, 5, method="invoke", operation="track.create", args={})); self.answered_between_ticks(client)
-        self.assertLess(self.bridge._window_spent, 0.05, "a change made through invoke doesn't")
+
+        def serve_once(sequence, **fields):
+            before = now[0]
+            client.sendall(self.frame(channel, sequence, **fields))
+            self.assertTrue(select_module.select([served], [], [], 5)[0], "the request reached the bridge")
+            self.bridge.serve_between_ticks()
+            while b"\n" not in buffer:
+                self.assertTrue(select_module.select([client], [], [], 5)[0], "the bridge answered")
+                chunk = client.recv(1 << 20)
+                if not chunk: self.fail("bridge closed connection before answering")
+                buffer.extend(chunk)
+            del buffer[:buffer.find(b"\n") + 1]
+            self.assertAlmostEqual(now[0] - before, 0.1, msg="dispatch ran and advanced the clock")
+
+        with patch.object(remote_module.time, "perf_counter", side_effect=lambda: now[0]):
+            self.frozen_window()
+            serve_once(1, method="mutate")
+            self.assertAlmostEqual(self.bridge._window_spent, 0.0, msg="a change's own time isn't counted")
+            serve_once(2)
+            self.assertAlmostEqual(self.bridge._window_spent, 0.1, msg="a read's is")
+            self.frozen_window()
+            serve_once(3, method="invoke", operation="browser.search", args={})
+            self.assertAlmostEqual(self.bridge._window_spent, 0.1, msg="a read made through invoke counts")
+            self.frozen_window()
+            serve_once(4, method="invoke", operation="python.run", args={})
+            self.assertAlmostEqual(self.bridge._window_spent, 0.1, msg="so does Python")
+            self.frozen_window()
+            serve_once(5, method="invoke", operation="track.create", args={})
+            self.assertAlmostEqual(self.bridge._window_spent, 0.0, msg="a change made through invoke doesn't")
 
     def test_while_lives_timer_serves_a_tick_waits_4_ms_for_the_next_step_and_a_display_tick_alone_12(self):
         # (A9-L1) each wait holds Live's UI thread; a fast timer comes back within about 10 ms anyway
         client, channel = self.connect(); waits = []; self.bridge.timer_gap = 0.010
-        real = remote_module.selectors.DefaultSelector
-        class Recording:
-            def __init__(self): self.inner = real()
-            def __enter__(self): return self
-            def __exit__(self, *rest): self.inner.close()
-            def register(self, *args, **kwargs): return self.inner.register(*args, **kwargs)
-            def select(self, timeout=None): waits.append(timeout); return self.inner.select(timeout)
-        with patch.object(remote_module.selectors, "DefaultSelector", Recording):
+        served = self.bridge._connections[0].socket
+        with patch.object(remote_module.selectors, "DefaultSelector", self.recording_selector(waits)), \
+                patch.object(remote_module.time, "perf_counter", return_value=1000.0):
             self.bridge.between_ticks = True
-            client.sendall(self.frame(channel, 1)); time.sleep(0.05)
+            client.sendall(self.frame(channel, 1))
+            self.assertTrue(select_module.select([served], [], [], 5)[0], "the request reached the bridge")
             self.bridge.serve_between_ticks()
             between, waits[:] = list(waits), []
             self.bridge.between_ticks = False
-            client.sendall(self.frame(channel, 2)); time.sleep(0.05)
+            client.sendall(self.frame(channel, 2))
+            self.assertTrue(select_module.select([served], [], [], 5)[0], "the request reached the bridge")
             self.bridge.update_display()
             alone = list(waits)
         self.assertEqual(remote_module.PUMP_LINGER_BETWEEN_TICKS_SECONDS, 0.004)
-        self.assertTrue(between and max(between) <= remote_module.PUMP_LINGER_BETWEEN_TICKS_SECONDS, between)
-        self.assertTrue(alone and abs(alone[0] - remote_module.PUMP_LINGER_SECONDS) < 0.001, alone)
+        self.assertEqual(between, [remote_module.PUMP_LINGER_BETWEEN_TICKS_SECONDS])
+        self.assertEqual(alone, [remote_module.PUMP_LINGER_SECONDS])
         self.assertEqual([line["id"] for line in self.read_lines(client, 2)], ["status-1", "status-2"])
 
     def test_a_timer_not_measured_yet_or_slower_than_12_ms_keeps_the_12_ms_wait(self):
         # (Windows' timer comes back every 15.6 ms; a busy Live holds it back)
         client, channel = self.connect(); waits = []; self.bridge.between_ticks = True
-        real = remote_module.selectors.DefaultSelector
-        class Recording:
-            def __init__(self): self.inner = real()
-            def __enter__(self): return self
-            def __exit__(self, *rest): self.inner.close()
-            def register(self, *args, **kwargs): return self.inner.register(*args, **kwargs)
-            def select(self, timeout=None): waits.append(timeout); return self.inner.select(timeout)
+        served = self.bridge._connections[0].socket
         seen = {}
-        with patch.object(remote_module.selectors, "DefaultSelector", Recording):
+        # A clock that stands still: elapsed runner time between stamping _timer_last and lingering
+        # cannot trim the tick budget or age the timer stamp.
+        with patch.object(remote_module.selectors, "DefaultSelector", self.recording_selector(waits)), \
+                patch.object(remote_module.time, "perf_counter", return_value=1000.0):
             for sequence, gap in enumerate((None, 0.0156, 0.013, 0.012, 0.010), 1):
                 self.bridge.timer_gap = gap; waits.clear()
                 with patch.object(self.bridge, "_timer_called"):
-                    client.sendall(self.frame(channel, sequence)); time.sleep(0.05)
-                    self.bridge._timer_last = time.perf_counter(); self.bridge.serve_between_ticks()
+                    client.sendall(self.frame(channel, sequence))
+                    self.assertTrue(select_module.select([served], [], [], 5)[0], "the request reached the bridge")
+                    self.bridge._timer_last = 1000.0; self.bridge.serve_between_ticks()
                 seen[gap] = max(waits)
         self.assertEqual(seen, {None: 0.012, 0.0156: 0.012, 0.013: 0.012, 0.012: 0.004, 0.010: 0.004})
 
@@ -8543,9 +8607,16 @@ class LingeringTickTests(_BridgeSocketFixture, unittest.TestCase):
 
     def test_a_tick_that_answered_no_one_doesnt_wait(self):
         self.connect()
-        started = time.perf_counter()
-        for _ in range(20): self.bridge.update_display()
-        self.assertLess((time.perf_counter() - started) / 20, remote_module.PUMP_LINGER_SECONDS / 2)
+        waits, polls = [], []
+        real_select = remote_module._select.select
+        def recording_poll(rlist, wlist, xlist, timeout=None):
+            polls.append(timeout); return real_select(rlist, wlist, xlist, timeout)
+        with patch.object(remote_module.selectors, "DefaultSelector", self.recording_selector(waits)), \
+                patch.object(remote_module._select, "select", recording_poll):
+            for _ in range(20): self.bridge.update_display()
+        self.assertEqual(waits, [], "no lingering wait when nothing was answered")
+        self.assertTrue(all(timeout == 0 for timeout in polls), f"only non-blocking polls: {polls}")
+        if self.bridge._selectable: self.assertEqual(len(polls), 20)
 
 
 class IdlePumpTests(_BridgeSocketFixture, unittest.TestCase):
