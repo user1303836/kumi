@@ -339,6 +339,111 @@ class Tools(unittest.TestCase):
         status = support.call(self.host, "kumi_library", {"action": "status"}, session_id="s1")
         self.assertEqual(status["folders"], [str(real)], "the runtime had it already")
 
+    def test_a_folder_typed_in_another_letter_case_is_neither_handed_over_nor_listed_twice(self):
+        snapshots = support.module("snapshots")
+        place = Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
+        real, typed = place / "Drums", place / "DRUMS"
+        real.mkdir()
+        # `kumi serve` keeps the disk's spelling (`.../Drums`); the setting may hold another letter case (`.../DRUMS`).
+        support.call(self.host, "kumi_library", {"action": "add_folder", "folder": str(real)}, session_id="s1")
+        self.ctx.settings["library_folders"] = [str(typed)]
+
+        def check() -> None:
+            asked = policy.pre_tool_call(self.host, tool_name="kumi_library", args={"action": "scan"}, session_id="s1",
+                                         tool_call_id="c-scan")
+            lines = asked["message"].splitlines()
+            self.assertEqual("".join(lines[1:lines.index(policy.AUDIO_ONLY)]), f"• {typed}",
+                             "listed once, never twice under both spellings")
+            self.assertEqual(tools.folders_to_hand_over(self.host, [str(real)]), ([], []), "not handed over again")
+            self.assertFalse(tools.keep_library_folder(self.host, str(real)), "cannot be added again under disk spelling")
+            self.assertEqual(self.ctx.settings["library_folders"], [str(typed)])
+            before = len(self.library_calls(self.data))
+            self.assertIn("job_id", support.call(self.host, "kumi_library", {"action": "scan"}, session_id="s1"))
+            self.assertEqual([action for action, _ in self.library_calls(self.data)[before:]], ["scan"],
+                             "no redundant add_folder on scan")
+
+        if typed.is_dir():  # macOS / Windows case-insensitive disk: completely unmocked
+            check()
+        else:  # Linux case-sensitive disk: simulate macOS's realpath keeping typed case while os.stat returns same inode
+            real_resolved, real_stat = snapshots.resolved, snapshots.os.stat
+            typed_text, real_text = str(typed), str(real)
+            with mock.patch.object(snapshots, "resolved",
+                                   side_effect=lambda p, *a, **kw: typed_text if p == typed_text else real_resolved(p, *a, **kw)), \
+                    mock.patch.object(snapshots.os, "stat",
+                                      side_effect=lambda p, *a, **kw: real_stat(real_text) if p == typed_text else real_stat(p, *a, **kw)):
+                check()
+
+    def test_follow_up_library_call_ids_stay_within_the_runtimes_byte_cap_and_key_on_the_folder(self):
+        # Unit checks on step_identity: 256 UTF-8 byte boundary, digest fallback, and blank/missing ids.
+        for empty in (None, "", "   "):
+            self.assertIsNone(tools.step_identity(self.host, {"tool_call_id": empty}, "scan")["tool_call_id"])
+        exact = "a" * (tools.HOST_ID_MAX - len(":scan"))
+        self.assertEqual(tools.step_identity(self.host, {"tool_call_id": exact}, "scan")["tool_call_id"], f"{exact}:scan")
+        over = "a" * (tools.HOST_ID_MAX - len(":scan") + 1)
+        hashed = tools.step_identity(self.host, {"tool_call_id": over}, "scan")["tool_call_id"]
+        self.assertLessEqual(len(hashed.encode("utf-8")), tools.HOST_ID_MAX)
+        self.assertNotEqual(hashed, over)
+        self.assertNotEqual(hashed, tools.step_identity(self.host, {"tool_call_id": over}, "add:0123456789abcdef")["tool_call_id"])
+        # Multi-byte UTF-8: character count fits 256, but byte length with step exceeds 256.
+        multibyte = "é" * 127  # 254 UTF-8 bytes; + ":scan" = 259 UTF-8 bytes
+        hashed_utf8 = tools.step_identity(self.host, {"tool_call_id": multibyte}, "scan")["tool_call_id"]
+        self.assertLessEqual(len(hashed_utf8.encode("utf-8")), tools.HOST_ID_MAX)
+        self.assertNotEqual(hashed_utf8, multibyte)
+
+        # End-to-end against --real-folders (which enforces serve's 256-byte _host cap and outer dedup).
+        def call_with_id(host, args: dict, ident: str) -> dict:
+            hook = {"session_id": "s1", "task_id": None, "tool_call_id": ident, "turn_id": "u1",
+                    "api_request_id": "a1", "middleware_trace": []}
+            decision = policy.pre_tool_call(host, tool_name="kumi_library", args=args, **hook)
+            self.assertIsNotNone(decision)
+            self.assertEqual(decision["action"], "approve", decision)
+            policy.post_approval_response(host, tool_call_id=ident, choice="once")
+            return support.handle(host, "kumi_library", args, session_id="s1")
+
+        host, ctx, data = support.host(self, None, "--real-folders")
+        ctx.surface = "desktop"
+        place = Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
+        drums, breaks, loops = place / "Drums", place / "Breaks", place / "Loops"
+        for folder in (drums, breaks, loops):
+            folder.mkdir()
+        support.call(host, "kumi_connect", {}, session_id="s1")
+        ctx.settings["library_folders"] = [str(drums)]
+        long_id = "c" * 256
+        made = call_with_id(host, {"action": "add_folder", "folder": str(breaks), "scan": True}, long_id)
+        self.assertIn("job_id", made, made)
+        self.assertNotIn("error", made, made)
+        self.assertNotIn("left_out", made, made)
+        sent_ids = [ident for _, ident in self.library_calls(data)]
+        self.assertEqual((len(sent_ids), len(set(sent_ids))), (3, 3), "add_folder, hand-over add, and scan: all distinct")
+        self.assertTrue(all(len(ident.encode("utf-8")) <= tools.HOST_ID_MAX for ident in sent_ids), sent_ids)
+        # Cancel the running scan so another scan can start with a multi-byte long id too.
+        support.call(host, "kumi_library", {"action": "cancel", "job_id": made["job_id"]}, session_id="s1")
+        support.call(host, "kumi_job", {"job_id": made["job_id"]}, session_id="s1")
+        ctx.settings["library_folders"] = [*ctx.settings["library_folders"], str(loops)]
+        before = len(self.library_calls(data))
+        scanned = call_with_id(host, {"action": "scan"}, multibyte)
+        self.assertIn("job_id", scanned, scanned)
+        self.assertNotIn("left_out", scanned, scanned)
+        utf8_ids = [ident for _, ident in self.library_calls(data)[before:]]
+        self.assertEqual((len(utf8_ids), len(set(utf8_ids))), (2, 2))
+        self.assertTrue(all(len(ident.encode("utf-8")) <= tools.HOST_ID_MAX for ident in utf8_ids), utf8_ids)
+
+        # Replay of the same host call id after the folder list changed must not refuse a new folder as `duplicate`
+        # (hand-over steps key on the folder, never its position in the list).
+        host2, ctx2, data2 = support.host(self, None, "--real-folders")
+        ctx2.surface = "desktop"
+        support.call(host2, "kumi_connect", {}, session_id="s1")
+        ctx2.settings["library_folders"] = [str(drums)]
+        first = call_with_id(host2, {"action": "scan"}, "c-replay")
+        self.assertIn("job_id", first, first)
+        self.assertNotIn("left_out", first, first)
+        ctx2.settings["library_folders"] = [str(loops), str(drums)]  # `loops` is now position 1 in hand-over
+        replayed = call_with_id(host2, {"action": "scan"}, "c-replay")
+        self.assertIn("job_id", replayed, replayed)
+        self.assertNotIn("left_out", replayed, replayed)
+        status = support.call(host2, "kumi_library", {"action": "status"}, session_id="s1")
+        self.assertEqual(status["folders"], [str(drums), str(loops)], "the new folder was handed over, not refused")
+
     def test_the_runtime_may_read_finished_media_only_from_hermess_generated_audio_and_kumis_own_designs(self):
         generated = os.path.join(str(support.ROOT), "hermes", "cache", "generated", "audio")
         host, _, data = support.host(self, media_roots=[generated])

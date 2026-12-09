@@ -485,13 +485,22 @@ def real_folder(folder: str) -> str | None:
 
 
 def same_place(folder: str) -> str:
-    """A folder's real place, in a form every spelling of it shares: links followed, Windows's verbatim prefix and
-    letter case aside. `kumi serve` keeps its folders as the disk spells them (`/private/tmp/…` for `/tmp/…`,
-    `\\\\?\\C:\\…` on Windows), so this is how one of the settings' folders is told from one the runtime already has.
-    A path that can't be resolved here stands for itself."""
+    """A folder's real place, in a form every spelling of it shares: for an existing folder on this computer, its
+    filesystem identity (`os.stat`'s `(st_dev, st_ino)`), so a link, Windows's verbatim prefix, or another letter case
+    on a case-insensitive disk (macOS, Windows) all name the same place; otherwise its resolved path with `normcase`,
+    or the folder itself if it can't be resolved here. `kumi serve` keeps its folders as the disk spells them
+    (`/private/tmp/…` for `/tmp/…`, `\\\\?\\C:\\…` on Windows), so this is how one of the settings' folders is told
+    from one the runtime already has."""
     plain = local(folder)
     real = resolved(plain) if plain else None
-    return os.path.normcase(real or folder)
+    if real:
+        try:
+            info = os.stat(real)
+        except OSError:
+            info = None
+        if info is not None and info.st_dev and info.st_ino:
+            return f"inode:{info.st_dev}:{info.st_ino}"
+    return f"path:{os.path.normcase(real or folder)}"
 
 
 def has_folder(folders: list[str], folder: str) -> bool:
@@ -501,15 +510,20 @@ def has_folder(folders: list[str], folder: str) -> bool:
 
 
 def library_folders(folders: Any, *, hermes_home: str | None = None) -> list[str]:
-    """The `library_folders` setting as the guard keeps it: each folder normalized, once. One the guard refuses
-    (relative, a disk, the home folder, Hermes's own, a network path), however it got into the setting, is left out
-    with a warning: `kumi serve` would refuse to start with it, and no media route reads it."""
+    """The `library_folders` setting as the guard keeps it: each folder normalized, once (under any spelling,
+    `same_place`). One the guard refuses (relative, a disk, the home folder, Hermes's own, a network path), however
+    it got into the setting, is left out with a warning: `kumi serve` would refuse to start with it, and no media
+    route reads it."""
     kept: list[str] = []
+    seen: set[str] = set()
     for folder in folders if isinstance(folders, list) else []:
         normal, refusal = library_folder(folder, hermes_home=hermes_home)
         if normal is None:
             log.warning("Kumi left a sample folder setting out: %s", refusal)
-        elif normal not in kept:
+            continue
+        place = same_place(normal)
+        if place not in seen:
+            seen.add(place)
             kept.append(normal)
     return kept
 

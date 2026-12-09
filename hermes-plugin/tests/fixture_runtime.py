@@ -177,10 +177,15 @@ class Fixture:
             time.sleep(float(self.slow[name]))
         if name not in TOOLS:
             return error("unknown_tool", f"kumi serve has no tool {name}")
-        try:
-            value = TOOLS[name](self, args, host)
-        except (KeyError, TypeError, ValueError, AttributeError) as invalid:  # an OpError::Invalid, as the runtime's
-            value = error("invalid", f"{name}'s arguments don't fit its schema: {invalid!r}")
+        too_long = next((key for key, field in (host.items() if isinstance(host, dict) else ())
+                         if isinstance(field, str) and len(field.encode("utf-8")) > 256), None)
+        if too_long is not None:
+            value = error("invalid", f"_host.{too_long} is a string of at most 256 bytes")
+        else:
+            try:
+                value = TOOLS[name](self, args, host)
+            except (KeyError, TypeError, ValueError, AttributeError) as invalid:  # an OpError::Invalid, as the runtime's
+                value = error("invalid", f"{name}'s arguments don't fit its schema: {invalid!r}")
         if "error" in value:
             return {"isError": True, "content": [{"type": "text", "text": value["error"]["reason"]}],
                     "structuredContent": value}
