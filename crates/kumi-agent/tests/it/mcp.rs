@@ -317,9 +317,22 @@ fn a_closed_bridge_leaves_no_task_running_for_kumis_exit_to_wait_on() {
 }
 
 local_test!(oversized_protocol_frame_closes_transport_and_invalidates_old_descriptors, {
-    let (_, tools) = open("normal", 2000).await;
+    // Piping 65 MiB from Node can take more than 2 s on a busy runner; give the frame room to reach the read buffer
+    // so the request fails from the oversized-frame close rather than its own timeout.
+    let (client, tools) = open("normal", 20_000).await;
+    let (disconnected_tx, disconnected_rx) = tokio::sync::oneshot::channel();
+    let disconnected_tx = RefCell::new(Some(disconnected_tx));
+    let _unlisten = client.on_disconnect(Rc::new(move || {
+        if let Some(tx) = disconnected_tx.borrow_mut().take() {
+            let _ = tx.send(());
+        }
+    }));
     tools.refresh(signal()).await.unwrap();
     assert!(call(&tools, "server_status", json!({"action":"frame"})).await.is_err());
+    tokio::time::timeout(Duration::from_secs(10), disconnected_rx)
+        .await
+        .expect("oversized protocol frame should disconnect the transport")
+        .unwrap();
     assert!(tools.list().is_empty());
     tools.close().await.unwrap();
 });

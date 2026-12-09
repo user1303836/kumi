@@ -31,6 +31,18 @@ pub struct FileSync {
     named: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
+/// Resets `FileSync::looking` whenever a blocking look finishes, errors, panics, or is dropped before
+/// running — even if the async `FileSync::look()` caller dropped its future mid-await. Keeping the
+/// guard inside the blocking task also prevents a second overlapping look while the detached blocking
+/// work is still in flight.
+struct Looking(Arc<AtomicBool>);
+
+impl Drop for Looking {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl FileSync {
     /// Looks for a session whose start named `named` as not whole already.
     pub fn new(client: StoreClient, files: JsonFiles, named: &[PathBuf]) -> FileSync {
@@ -44,8 +56,10 @@ impl FileSync {
         if self.looking.swap(true, Ordering::AcqRel) {
             return Ok(None);
         }
+        let looking = Looking(self.looking.clone());
         let (store, files, seen, named) = (self.client.store().clone(), self.files.clone(), self.seen.clone(), self.named.clone());
-        let looked = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
+            let _looking = looking;
             let now = sizes(&files);
             if seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() == Some(&now) {
                 return Ok(None);
@@ -57,9 +71,7 @@ impl FileSync {
             Ok(Some(imported))
         })
         .await
-        .unwrap_or(Err(StoreError::Closed));
-        self.looking.store(false, Ordering::Release);
-        looked
+        .unwrap_or(Err(StoreError::Closed))
     }
 }
 
