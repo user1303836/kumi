@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
 use std::time::Duration;
@@ -188,20 +188,34 @@ impl AnalysisRunner {
     }
 }
 
-/// The worker binary beside this executable. A test binary runs from `target/debug/deps` while the
-/// worker is built one folder up, so that folder is tried next.
+/// The worker binary beside this executable. A test binary runs from `<profile>/deps/` (Cargo
+/// before 1.100) or `<profile>/build/<package>/<hash>/out/` (Cargo 1.100+) while the worker is
+/// built in `<profile>/`, so those folders are tried next.
 pub fn analysis_worker_executable() -> PathBuf {
     let name = format!("{ANALYSIS_WORKER_EXECUTABLE}{}", std::env::consts::EXE_SUFFIX);
     let Some(directory) = std::env::current_exe().ok().and_then(|path| path.parent().map(|parent| parent.to_path_buf())) else {
         return PathBuf::from(name);
     };
-    let sibling = directory.join(&name);
+    analysis_worker_executable_in(&directory, &name)
+}
+
+fn analysis_worker_executable_in(directory: &Path, name: &str) -> PathBuf {
+    let sibling = directory.join(name);
     if sibling.exists() {
         return sibling;
     }
-    if let Some(above) = directory.parent().map(|parent| parent.join(&name)) {
+    if let Some(above) = directory.parent().map(|parent| parent.join(name)) {
         if above.exists() {
             return above;
+        }
+    }
+    let named = |path: Option<&Path>, expected: &str| path.and_then(Path::file_name).is_some_and(|item| item == expected);
+    if named(Some(directory), "out") && named(directory.ancestors().nth(3), "build") {
+        if let Some(profile) = directory.ancestors().nth(4) {
+            let built = profile.join(name);
+            if built.exists() {
+                return built;
+            }
         }
     }
     sibling
@@ -342,4 +356,33 @@ async fn spawn_job(job: &Value, signal: Option<&Signal>, timeout_ms: u64) -> Res
         return Err(AnalysisJobError(message.to_string()));
     }
     Ok(envelope.get("result").cloned().unwrap_or(Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analysis_worker_is_found_beside_binary_and_in_cargo_layouts() {
+        let root = tempfile::tempdir().unwrap();
+        let name = format!("{ANALYSIS_WORKER_EXECUTABLE}{}", std::env::consts::EXE_SUFFIX);
+        let profile = root.path().join("debug");
+        let built = profile.join(&name);
+        let deps = profile.join("deps");
+        let cargo_1_100 = profile.join("build").join("ableton-mcp-server").join("deadbeef").join("out");
+        let unrelated = profile.join("other").join("ableton-mcp-server").join("deadbeef").join("out");
+        for dir in [&deps, &cargo_1_100, &unrelated] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(&built, b"").unwrap();
+
+        assert_eq!(analysis_worker_executable_in(&profile, &name), built);
+        assert_eq!(analysis_worker_executable_in(&deps, &name), built);
+        assert_eq!(analysis_worker_executable_in(&cargo_1_100, &name), built);
+        assert_eq!(analysis_worker_executable_in(&unrelated, &name), unrelated.join(&name));
+
+        let sibling = cargo_1_100.join(&name);
+        std::fs::write(&sibling, b"").unwrap();
+        assert_eq!(analysis_worker_executable_in(&cargo_1_100, &name), sibling);
+    }
 }
