@@ -303,7 +303,7 @@ mod transport_tests {
     }
 
     /// One client for a provider's list and its model calls: the connection the list opened is the one the call goes on.
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn a_list_and_a_model_call_through_one_fetch_share_one_connection() {
         let (address, connections) = answering_each(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}").await;
         let fetch = HttpFetch::through(
@@ -313,6 +313,10 @@ mod transport_tests {
         );
         let url = format!("http://{address}/v1/models");
         assert_eq!(fetch.fetch(&url, FetchInit::default()).await.unwrap().text().await.unwrap(), "{}");
+        // Hyper hands an HTTP/1.1 keep-alive connection back to its pool in a spawned `on_idle` task
+        // after the body closes; yielding on the single-threaded runtime drains that task before
+        // `post_json` checks out from the pool.
+        tokio::task::yield_now().await;
         let call = format!("http://{address}/v1/responses");
         let posted = post_json(&fetch, &call, Headers::new(), Rc::new(serde_json::json!({})), None);
         assert_eq!(posted.await.unwrap().text().await.unwrap(), "{}");
@@ -422,7 +426,7 @@ mod cause_tests {
     use kumi_net::proxy;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
     /// A local server that does `answer` with each connection.
     async fn server(answer: &'static [u8], close: bool) -> String {
@@ -433,9 +437,13 @@ mod cause_tests {
                 tokio::spawn(async move {
                     let mut request = vec![0; 4096];
                     let _ = socket.read(&mut request).await;
-                    let _ = socket.write_all(answer).await;
-                    if !close {
-                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    if !answer.is_empty() {
+                        let _ = socket.write_all(answer).await;
+                    }
+                    if close {
+                        let _ = socket.shutdown().await;
+                    } else {
+                        std::future::pending::<()>().await;
                     }
                 });
             }
@@ -443,12 +451,31 @@ mod cause_tests {
         address
     }
 
-    /// An address nothing listens on.
-    async fn closed_port() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
+    /// Keeps an ephemeral loopback port occupied by an established connection after its listener closes, so no
+    /// concurrent test's `bind("127.0.0.1:0")` can reuse the port while every new connection to it gets TCP RST
+    /// (`ConnectionRefused`) on Linux, macOS, and Windows. (Holding a bound, non-listening `TcpSocket` instead would
+    /// time out on macOS because XNU silently drops SYNs to `TCPS_CLOSED` sockets.)
+    struct ClosedPort {
+        _pair: (TcpStream, TcpStream),
+        address: String,
+    }
+
+    /// An address nothing listens on, kept reserved until the caller drops it.
+    async fn closed_port() -> ClosedPort {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = socket.listen(8).unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = TcpStream::connect(address).await.unwrap();
+        let client_addr = client.local_addr().unwrap();
+        let server = loop {
+            let (stream, peer) = listener.accept().await.unwrap();
+            if peer == client_addr {
+                break stream;
+            }
+        };
         drop(listener);
-        address
+        ClosedPort { _pair: (client, server), address: address.to_string() }
     }
 
     async fn failed(fetch: &HttpFetch, url: &str) -> LanguageModelError {
@@ -463,27 +490,30 @@ mod cause_tests {
         // No proxy, whatever this machine has set: each cause as the network gives it.
         let direct =
             |read| HttpFetch::through(std::sync::Arc::new(|| std::sync::Arc::new(proxy::Settings::none())), Duration::from_secs(5), read);
-        let fetch = direct(Duration::from_millis(300));
-        // The read timeout counts from the request on, connecting and looking the name up included, and Windows tries a
-        // closed port again for a second or two before it says refused: these two wait as long as they need.
+        // The read timeout counts from the request on, connecting and looking the name up included, so every
+        // non-timeout cause waits as long as it needs (Windows also retries a closed port for a second or two before
+        // refusing it). Only the silent server expects a read timeout.
         let patient = direct(Duration::from_secs(5));
-        // Refused.
-        let refused = failed(&patient, &format!("http://{}/", closed_port().await)).await;
+        let impatient = direct(Duration::from_millis(300));
+        // Refused: keep the port reserved until the request fails so no concurrent test can bind it.
+        let closed = closed_port().await;
+        let refused = failed(&patient, &format!("http://{}/", closed.address)).await;
+        drop(closed);
         assert_eq!(NetCause::of_call(&refused), Some(NetCause::Offline), "{refused:?}");
         // A name that never resolves (RFC 6761).
         let unknown = failed(&patient, "http://kumi-net-cause.invalid/").await;
         assert_eq!(NetCause::of_call(&unknown), Some(NetCause::Dns), "{unknown:?}");
         // Something that answers HTTPS with plain words: a captive portal, say.
         let portal = server(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n", true).await;
-        let tls = failed(&fetch, &format!("https://{portal}/")).await;
+        let tls = failed(&patient, &format!("https://{portal}/")).await;
         assert_eq!(NetCause::of_call(&tls), Some(NetCause::Tls), "{tls:?}");
         // A server that accepts but never answers.
         let silent = server(b"", false).await;
-        let slow = failed(&fetch, &format!("http://{silent}/")).await;
+        let slow = failed(&impatient, &format!("http://{silent}/")).await;
         assert_eq!(NetCause::of_call(&slow), Some(NetCause::Timeout), "{slow:?}");
         // A body that stops partway, then the connection goes.
         let partial = server(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\npartial", true).await;
-        let cut = failed(&fetch, &format!("http://{partial}/")).await;
+        let cut = failed(&patient, &format!("http://{partial}/")).await;
         assert!(matches!(NetCause::of_call(&cut), Some(NetCause::Offline)), "{cut:?}");
         let LanguageModelError::Other(words) = &cut else { panic!("{cut:?}") };
         assert!(words.starts_with("error decoding response body"), "the first words stay as they were: {words}");
