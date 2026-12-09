@@ -232,19 +232,56 @@ function M:accept(client)
   return record
 end
 
+local function authenticated_others(self, except)
+  local count = 0
+  for _, other in pairs(self.ctx.connections) do
+    if other ~= except and not other.closing and other.conn and other.conn:authenticated() then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+local function refuse_over_capacity(self, record)
+  if record.conn then record.conn:close({}, "refused:connections") end
+  self:send(record, wire.over_capacity())
+  self:close(record, "too many connections")
+end
+
+local function finish_authentication(self, record)
+  record.credit = wire.CREDIT_FLOOR
+  record.welcome_item = record.outbox[#record.outbox] -- the welcome just queued, if it is not all out yet
+  record.heartbeat_ms = self.ctx.now_ms() + wire.HEARTBEAT_MS
+  if self.ctx.on_authenticated then self.ctx.on_authenticated(record) end
+end
+
 function M:apply(record, actions)
-  for _, action in ipairs(actions) do
-    if action.send then
+  local i = 1
+  while i <= #actions do
+    local action = actions[i]
+    if action.send and actions[i + 1] and actions[i + 1].authenticated then
+      -- wire.Connection marks itself ready and emits { send = welcome }, { authenticated = true } together.
+      -- Enforce MAX_AUTHENTICATED before sending the welcome so concurrent handshakes cannot exceed the cap.
+      if authenticated_others(self, record) >= wire.MAX_AUTHENTICATED then
+        refuse_over_capacity(self, record)
+        return
+      end
+      self:send(record, action.send)
+      if record.closing then return end
+      finish_authentication(self, record)
+      i = i + 1
+    elseif action.send then
       self:send(record, action.send)
     elseif action.close then
       self:close(record, action.close)
     elseif action.credit then
       self:grant(record, action.credit)
     elseif action.authenticated then
-      record.credit = wire.CREDIT_FLOOR
-      record.welcome_item = record.outbox[#record.outbox] -- the welcome just queued, if it is not all out yet
-      record.heartbeat_ms = self.ctx.now_ms() + wire.HEARTBEAT_MS
-      if self.ctx.on_authenticated then self.ctx.on_authenticated(record) end
+      if authenticated_others(self, record) >= wire.MAX_AUTHENTICATED then
+        refuse_over_capacity(self, record)
+        return
+      end
+      finish_authentication(self, record)
     elseif action.request then
       local waiting = record.requests
       waiting[#waiting + 1] = action.request
@@ -253,6 +290,7 @@ function M:apply(record, actions)
         return
       end
     end
+    i = i + 1
   end
   self:run_requests(record)
 end
