@@ -163,6 +163,22 @@ impl Hub {
         (conns.len() - authenticated, authenticated)
     }
 
+    /// Admits an unauthenticated connection into the authenticated set if a slot is free, keeping
+    /// [`MAX_AUTHENTICATED`] enforced across concurrent handshakes.
+    fn try_authenticate(&self, conn: &Conn, keeps_identity: bool) -> bool {
+        let conns = lock(&self.inner.conns);
+        if !conns.iter().any(|c| c.id == conn.id) {
+            return false;
+        }
+        let authenticated = conns.iter().filter(|c| c.id != conn.id && c.authenticated.load(Ordering::Acquire)).count();
+        if authenticated >= MAX_AUTHENTICATED {
+            return false;
+        }
+        conn.keeps_identity.store(keeps_identity, Ordering::Release);
+        conn.authenticated.store(true, Ordering::Release);
+        true
+    }
+
     fn send(&self, conn: &Conn, bytes: Vec<u8>) {
         if conn.out.try_send(bytes).is_err() {
             log::line(&format!("connection {} isn't reading; closing it", conn.id));
@@ -870,15 +886,21 @@ fn serve(conn: &Arc<Conn>, mut state: ServerConnection, mut stream: TcpStream, s
                 // The welcome, queued and the connection opened to events as one step (see `Conn::opening`). The
                 // outbox is all but empty this early, so queuing it never waits.
                 ServerAction::Send(bytes) if matches!(actions.peek(), Some(ServerAction::Authenticated)) => {
+                    actions.next();
                     let _opening = lock(&conn.opening);
+                    if !shared.hub.try_authenticate(conn, state.keeps_identity()) {
+                        drop(_opening);
+                        log::line(&format!("connection {} refused: too many authenticated", conn.id));
+                        let _ = conn.out.try_send(handshake::refuse_connection());
+                        return;
+                    }
                     if conn.out.try_send(bytes).is_err() {
+                        conn.authenticated.store(false, Ordering::Release);
+                        conn.keeps_identity.store(false, Ordering::Release);
                         return;
                     }
                     #[cfg(test)]
                     thread::sleep(Duration::from_millis(shared.hub.inner.welcome_pause_ms.load(Ordering::Relaxed)));
-                    conn.keeps_identity.store(state.keeps_identity(), Ordering::Release);
-                    conn.authenticated.store(true, Ordering::Release);
-                    actions.next();
                 }
                 ServerAction::Send(bytes) => {
                     if conn.out.send(bytes).is_err() {
@@ -890,8 +912,13 @@ fn serve(conn: &Arc<Conn>, mut state: ServerConnection, mut stream: TcpStream, s
                     return;
                 }
                 ServerAction::Authenticated => {
-                    conn.keeps_identity.store(state.keeps_identity(), Ordering::Release);
-                    conn.authenticated.store(true, Ordering::Release);
+                    let _opening = lock(&conn.opening);
+                    if !shared.hub.try_authenticate(conn, state.keeps_identity()) {
+                        drop(_opening);
+                        log::line(&format!("connection {} refused: too many authenticated", conn.id));
+                        let _ = conn.out.try_send(handshake::refuse_connection());
+                        return;
+                    }
                 }
                 ServerAction::Request(request) => {
                     let response = shared.answer(conn.id, request);
@@ -1800,6 +1827,171 @@ mod tests {
         assert_eq!(read_frame(&mut reader), json!({"type": "refused", "reason": "connections"}));
         assert_eq!(read_line(&mut reader), None);
         drop(waiting);
+    }
+
+    fn wait_for(what: &str, ready: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !ready() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ready(), "timed out waiting for {what}");
+    }
+
+    fn begin_handshake(lab: &mut Lab, keep_identity: bool) -> (TcpStream, BufReader<TcpStream>, Vec<u8>) {
+        let (mut stream, mut reader) = lab.connect();
+        let (mut handshake, hello) = ClientHandshake::start_asking(Secret::new(VECTOR_SECRET).unwrap(), "test", keep_identity);
+        stream.write_all(&hello).unwrap();
+        let challenge = read_line(&mut reader).expect("challenge");
+        match handshake.on_line(&challenge).unwrap() {
+            ClientStep::Send(auth) => (stream, reader, auth),
+            ClientStep::Welcome(_) => panic!("unexpected welcome before auth"),
+        }
+    }
+
+    #[test]
+    fn concurrent_handshakes_cannot_exceed_max_authenticated() {
+        let mut lab = Lab::start(VECTOR_SECRET, ServerConnection::new);
+        let mut active: Vec<_> = (0..MAX_AUTHENTICATED - 1)
+            .map(|_| {
+                let (stream, reader, _) = lab.authenticated();
+                (stream, reader)
+            })
+            .collect();
+        assert_eq!(lab.hub.counts(), (0, MAX_AUTHENTICATED - 1));
+        assert!(!lab.hub.keeps_identity());
+
+        // Two concurrent unauthenticated handshakes are accepted while one authenticated slot remains.
+        let (mut fourth, mut fourth_reader, fourth_auth) = begin_handshake(&mut lab, false);
+        let (mut fifth, mut fifth_reader, fifth_auth) = begin_handshake(&mut lab, true);
+        assert_eq!(lab.hub.counts(), (2, MAX_AUTHENTICATED - 1));
+
+        // The fourth takes the last authenticated slot.
+        fourth.write_all(&fourth_auth).unwrap();
+        assert_eq!(read_frame(&mut fourth_reader)["type"], "welcome");
+        active.push((fourth, fourth_reader));
+        wait_for("fourth authenticated", || lab.hub.counts() == (1, MAX_AUTHENTICATED));
+
+        // The fifth finishes auth with a pipelined request behind it: refused without welcome,
+        // pipelined request ignored, keepIdentity not admitted, and reaped from the hub.
+        let mut pipelined = fifth_auth;
+        pipelined
+            .extend_from_slice(&Frame::Request(Request { id: 1, method: "ping".into(), params: json!({}), deadline_ms: None }).encode());
+        fifth.write_all(&pipelined).unwrap();
+        assert_eq!(read_frame(&mut fifth_reader), json!({"type": "refused", "reason": "connections"}));
+        assert_eq!(read_line(&mut fifth_reader), None);
+        drop((fifth, fifth_reader));
+        wait_for("refused fifth reaped", || lab.hub.counts() == (0, MAX_AUTHENTICATED));
+        assert!(!lab.hub.keeps_identity(), "refused client must not admit keepIdentity");
+
+        // All four active authenticated clients remain undisturbed and receive events.
+        for (i, (stream, reader)) in active.iter_mut().enumerate() {
+            assert_eq!(request(stream, reader, 10 + i as u64, "ping")["ok"], true, "active client {i} answers");
+        }
+        lab.hub.event("tracks", json!({"count": 4}));
+        for (i, (_, reader)) in active.iter_mut().enumerate() {
+            let event = read_frame(reader);
+            assert_eq!(
+                (event["type"].as_str(), event["seq"].as_u64(), event["name"].as_str()),
+                (Some("event"), Some(1), Some("tracks")),
+                "active client {i} gets event"
+            );
+        }
+
+        // A new connection while all slots are full is turned away at accept.
+        let (_extra, mut extra_reader) = lab.connect();
+        assert_eq!(read_frame(&mut extra_reader), json!({"type": "refused", "reason": "connections"}));
+        assert_eq!(read_line(&mut extra_reader), None);
+
+        // Disconnecting an active client frees a slot for a sixth client.
+        drop(active.pop());
+        wait_for("disconnected client reaped", || lab.hub.counts() == (0, MAX_AUTHENTICATED - 1));
+        let (mut sixth, mut sixth_reader, _) = lab.authenticated();
+        assert_eq!(request(&mut sixth, &mut sixth_reader, 1, "ping")["ok"], true);
+        assert_eq!(lab.hub.counts(), (0, MAX_AUTHENTICATED));
+        let (_seventh, mut seventh_reader) = lab.connect();
+        assert_eq!(read_frame(&mut seventh_reader), json!({"type": "refused", "reason": "connections"}));
+        assert_eq!(read_line(&mut seventh_reader), None);
+    }
+
+    #[test]
+    fn a_concurrent_handshake_succeeds_after_an_authenticated_peer_disconnects() {
+        let mut lab = Lab::start(VECTOR_SECRET, ServerConnection::new);
+        let mut active: Vec<_> = (0..MAX_AUTHENTICATED - 1)
+            .map(|_| {
+                let (stream, reader, _) = lab.authenticated();
+                (stream, reader)
+            })
+            .collect();
+        let (mut fourth, mut fourth_reader, fourth_auth) = begin_handshake(&mut lab, false);
+        let (mut fifth, mut fifth_reader, fifth_auth) = begin_handshake(&mut lab, false);
+
+        fourth.write_all(&fourth_auth).unwrap();
+        assert_eq!(read_frame(&mut fourth_reader)["type"], "welcome");
+        active.push((fourth, fourth_reader));
+        wait_for("fourth authenticated", || lab.hub.counts() == (1, MAX_AUTHENTICATED));
+
+        // First active peer disconnects before fifth finishes auth: fifth takes the freed slot.
+        drop(active.remove(0));
+        wait_for("first active client reaped", || lab.hub.counts() == (1, MAX_AUTHENTICATED - 1));
+
+        fifth.write_all(&fifth_auth).unwrap();
+        assert_eq!(read_frame(&mut fifth_reader)["type"], "welcome");
+        assert_eq!(request(&mut fifth, &mut fifth_reader, 1, "ping")["ok"], true);
+        wait_for("fifth authenticated", || lab.hub.counts() == (0, MAX_AUTHENTICATED));
+
+        let (_extra, mut extra_reader) = lab.connect();
+        assert_eq!(read_frame(&mut extra_reader), json!({"type": "refused", "reason": "connections"}));
+        assert_eq!(read_line(&mut extra_reader), None);
+    }
+
+    #[test]
+    fn simultaneous_auth_completion_admits_only_up_to_max_authenticated() {
+        use std::sync::Barrier;
+
+        let mut lab = Lab::start(VECTOR_SECRET, ServerConnection::new);
+        let mut active: Vec<_> = (0..MAX_AUTHENTICATED - 1)
+            .map(|_| {
+                let (stream, reader, _) = lab.authenticated();
+                (stream, reader)
+            })
+            .collect();
+        let racers = 3usize;
+        let waiting: Vec<_> = (0..racers).map(|_| begin_handshake(&mut lab, false)).collect();
+        let barrier = Arc::new(Barrier::new(racers));
+        let handles: Vec<_> = waiting
+            .into_iter()
+            .map(|(mut stream, mut reader, auth)| {
+                let barrier = barrier.clone();
+                thread::spawn(move || {
+                    barrier.wait();
+                    stream.write_all(&auth).unwrap();
+                    let first = read_frame(&mut reader);
+                    if first["type"] == "welcome" {
+                        assert_eq!(request(&mut stream, &mut reader, 1, "ping")["ok"], true);
+                        Some((stream, reader))
+                    } else {
+                        assert_eq!(first, json!({"type": "refused", "reason": "connections"}));
+                        assert_eq!(read_line(&mut reader), None);
+                        None
+                    }
+                })
+            })
+            .collect();
+        let mut admitted = Vec::new();
+        let mut refused = 0usize;
+        for handle in handles {
+            match handle.join().unwrap() {
+                Some(conn) => admitted.push(conn),
+                None => refused += 1,
+            }
+        }
+        assert_eq!(admitted.len(), 1, "exactly one racer may take the last authenticated slot");
+        assert_eq!(refused, racers - 1);
+        active.extend(admitted);
+        wait_for("refused racers reaped", || lab.hub.counts() == (0, MAX_AUTHENTICATED));
+        for (i, (stream, reader)) in active.iter_mut().enumerate() {
+            assert_eq!(request(stream, reader, 2 + i as u64, "ping")["ok"], true, "active client {i} answers");
+        }
     }
 
     #[test]
