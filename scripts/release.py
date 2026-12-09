@@ -14,8 +14,8 @@ install and migration job has passed.
 
 What ships is read from main since the last release tag:
 - Each pull request's "Changelog:" lines, verbatim. "none" adds nothing. A line goes under the bridge's heading
-  when its pull request changes the bridge and nothing of Kumi's (crates/kumi*, install.sh, install.ps1), or
-  when it's written "Changelog (bridge):"; "Changelog (kumi):" keeps it under Kumi's.
+  when its pull request changes the bridge and nothing else that ships, or when it's written "Changelog (bridge):";
+  "Changelog (kumi):" keeps it under Kumi's.
 - The bridge gets a new version when a pull request changes what Live loads: the bridge host, the code it shares
   with Kumi (kumi-common), the Remote Script, the protocol, the Live extension or Willington's files (their tests
   and Markdown aside). A dependency change can change the host too: the dry run says so, and --bridge gives the
@@ -68,10 +68,11 @@ PROGRAMS = {tomllib.loads((ROOT / daw["program"]["crate"] / "Cargo.toml").read_t
 # Kumi's own, daw-bridge and its host for the other DAWs (daw-mcp-server) among them, each other DAW's integration, and
 # the DAWs' programs that host starts.
 KUMI = ("crates/kumi/", "crates/kumi-agent/", "crates/kumi-types/", "crates/kumi-net/", "crates/kumi-media/", "crates/kumi-ai/",
-        "crates/kumi-web/", "crates/kumi-library/", "crates/kumi-daw/",
-        "crates/kumi-listening/", "crates/kumi-common/", "crates/kumi-store/", "daws/ableton/kumi-daw-ableton/",
-        *(daw["integration"] + "/" for daw in native.DAW_BRIDGES.values()), "daws/own/kumi-daw-own/",
-        "daws/own/daw-bridge/", "daws/own/daw-mcp-server/", *(crate + "/" for crate in PROGRAMS.values()), "install.sh", "install.ps1")
+        "crates/kumi-web/", "crates/kumi-library/", "crates/kumi-daw/", "crates/kumi-listening/", "crates/kumi-common/",
+        "crates/kumi-store/", "crates/kumi-design/", "crates/kumi-genexpr/", "crates/kumi-layout/",
+        "daws/ableton/kumi-daw-ableton/", *(daw["integration"] + "/" for daw in native.DAW_BRIDGES.values()),
+        "daws/own/kumi-daw-own/", "daws/own/daw-bridge/", "daws/own/daw-mcp-server/",
+        *(crate + "/" for crate in PROGRAMS.values()), "install.sh", "install.ps1")
 # The crates at Kumi's version, which a release moves, and their folders: the programs Kumi ships that say it (Kumi,
 # its host for the other DAWs, and the DAWs' programs it starts), and nothing under them, so a release rebuilds only
 # these. Kumi gives its version to the crates below it as it starts (kumi_types::version::set). kumi-types has a number
@@ -218,16 +219,22 @@ def then(path: str) -> list[str]:
     return names
 
 
+def is_test(path: str) -> bool:
+    """A test file, folder or unshipped test fixture under a crate or bridge."""
+    *dirs, name = path.split("/")
+    return ("tests" in dirs or "test" in dirs or name in ("tests.rs", "test.rs")
+            or name.startswith(("test_", "tests_"))
+            or name.endswith(("_test.rs", "_tests.rs", "_test.py", "_tests.py", "_fixture.py")))
+
+
 def ships_bridge(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
-    return path.startswith(BRIDGE) and not path.endswith(".md") and "/tests/" not in path and not name.startswith("test_")
+    return path.startswith(BRIDGE) and not path.endswith(".md") and not is_test(path)
 
 
 def ships_daw(name: str, path: str) -> bool:
     """A change the DAW `name` loads (under its bridge's `loads`): not a test, an example or Markdown."""
-    file = path.rsplit("/", 1)[-1]
-    return (path.startswith(tuple(DAWS[name]["loads"])) and not path.endswith(".md") and "/tests/" not in path
-            and "/examples/" not in path and file != "tests.rs" and not file.startswith("test_"))
+    return (path.startswith(tuple(DAWS[name]["loads"])) and not path.endswith(".md")
+            and "/examples/" not in path and not is_test(path))
 
 
 def version_file(daw: dict) -> tuple[str, str]:
@@ -249,7 +256,7 @@ def classify(number: int, body: str, paths: list[str]) -> Change:
     bridge = any(map(ships_bridge, paths))
     daws = [name for name in DAWS if any(ships_daw(name, path) for path in paths)]
     # A pull request whose lines are a bridge's alone: it changes that bridge and nothing else that ships.
-    alone = "bridge" if bridge and not kumis else daws[0] if len(daws) == 1 and not (kumis or bridge) else "kumi"
+    alone = "bridge" if bridge and not (kumis or daws) else daws[0] if len(daws) == 1 and not (kumis or bridge) else "kumi"
     lines = [((m["where"] or alone).lower(), m["text"]) for _, m in found if not re.match(r"none\b", m["text"], re.I)]
     # Only a Changelog line's own row is read, so a sentence the body wraps onto the next row would be cut.
     wrapped = [m["text"] for i, m in found if i + 1 < len(rows) and rows[i + 1].strip()

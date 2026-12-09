@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +19,10 @@ SPEC = importlib.util.spec_from_file_location("release_script", ROOT / "scripts/
 release = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = release  # dataclasses look their module up there
 SPEC.loader.exec_module(release)
+DEV_SPEC = importlib.util.spec_from_file_location("dev_script_for_release_test", ROOT / "scripts/dev.py")
+dev = importlib.util.module_from_spec(DEV_SPEC)
+sys.modules[DEV_SPEC.name] = dev
+DEV_SPEC.loader.exec_module(dev)
 # Where REAPER's extension and Renoise's tool say their versions (scripts/daws.toml).
 REAPER_CARGO, RENOISE_VERSION = (release.version_file(release.DAWS[name])[0] for name in ("reaper", "renoise"))
 RENOISE_MANIFEST = release.DAWS["renoise"]["tool"]["folder"] + "/manifest.xml"
@@ -92,12 +97,44 @@ class Sorting(unittest.TestCase):
     def test_what_live_loads_is_the_bridge(self):
         for path in ("daws/ableton/ableton-mcp-server/src/host/clip.rs", "crates/kumi-common/src/lib.rs",
                      "daws/ableton/remote-script/AbletonMcpBridge/__init__.py",
+                     "daws/ableton/remote-script/ableton_mcp_remote_script.py",
                      "daws/ableton/protocol/ableton-live-v1.operations.json", "daws/ableton/live-extension/src/extension.ts",
                      "vendor/willington/release.json"):
             self.assertTrue(release.ships_bridge(path), path)
-        for path in ("daws/ableton/ableton-mcp-server/tests/it/host_clip.rs", "daws/ableton/remote-script/test_remote_script.py",
+        for path in ("daws/ableton/ableton-mcp-server/tests/it/host_clip.rs",
+                     "daws/ableton/ableton-mcp-server/src/host/capture_tests.rs",
+                     "daws/ableton/ableton-mcp-server/src/host/midi_plan_tests.rs",
+                     "daws/ableton/ableton-mcp-server/src/host/recovery_tests.rs",
+                     "daws/ableton/ableton-mcp-server/src/host/probe_library/tests.rs",
+                     "daws/ableton/ableton-mcp-server/src/host/clip_test.rs",
+                     "daws/ableton/ableton-mcp-server/src/host/tests_clip.rs",
+                     "daws/ableton/live-extension/test/extension.test.mjs",
+                     "daws/ableton/live-extension/test/fake-live.mjs",
+                     "daws/ableton/remote-script/test_remote_script.py",
+                     "daws/ableton/remote-script/native_editing_self_test.py",
+                     "daws/ableton/remote-script/native_editing_live_fixture.py",
+                     "crates/kumi-common/src/tests.rs", "crates/kumi-common/src/js_tests.rs",
                      "daws/ableton/ableton-mcp-server/README.md", "crates/kumi-agent/src/lib.rs", ".github/workflows/ci.yml"):
             self.assertFalse(release.ships_bridge(path), path)
+
+    def test_every_shipped_crate_is_covered_and_testkit_is_excluded(self):
+        for crate in dev.LAYERS:
+            folder = f"crates/{crate}/"
+            self.assertIn(folder, release.KUMI, f"{crate} (in dev.py:LAYERS) must be in release.KUMI")
+            self.assertTrue(f"{folder}src/lib.rs".startswith(release.KUMI), folder)
+        testkit = f"crates/{dev.TEST_SUPPORT}/"
+        self.assertNotIn(testkit, release.KUMI)
+        self.assertFalse(release.ships_bridge(f"{testkit}src/lib.rs"))
+        self.assertFalse(any(release.ships_daw(daw, f"{testkit}src/lib.rs") for daw in release.DAWS))
+        members = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["members"]
+        for member in members:
+            sample = f"{member}/src/lib.rs"
+            covered = (sample.startswith(release.KUMI) or release.ships_bridge(sample)
+                       or any(release.ships_daw(daw, sample) for daw in release.DAWS))
+            if member == f"crates/{dev.TEST_SUPPORT}":
+                self.assertFalse(covered, member)
+            else:
+                self.assertTrue(covered, f"workspace member {member} is covered by neither KUMI, BRIDGE nor DAWS")
 
     def test_changelog_lines_and_where_they_go(self):
         host = ["daws/ableton/ableton-mcp-server/src/host/clip.rs", "daws/ableton/ableton-mcp-server/tests/it/host_clip.rs"]
@@ -105,6 +142,13 @@ class Sorting(unittest.TestCase):
         self.assertEqual(release.classify(1, "Why.\n\nChangelog: A copy is refused.\n", host).lines,
                          [("bridge", "A copy is refused.")])
         self.assertEqual(release.classify(2, "Changelog: Kumi does X.", both).lines, [("kumi", "Kumi does X.")])
+        for crate in ("kumi-design", "kumi-genexpr", "kumi-layout"):
+            with self.subTest(crate=crate):
+                self.assertEqual(release.classify(2, "Changelog: Kumi does X.", host + [f"crates/{crate}/src/lib.rs"]).lines,
+                                 [("kumi", "Kumi does X.")])
+        # kumi-testkit is dev-only test support, so editing it beside a bridge fix keeps the line under the bridge.
+        self.assertEqual(release.classify(2, "Changelog: Bridge fix.", host + ["crates/kumi-testkit/src/lib.rs"]).lines,
+                         [("bridge", "Bridge fix.")])
         self.assertEqual(release.classify(3, "Changelog (bridge): The bridge does Y.\nchangelog (Kumi): Kumi does Z.", both).lines,
                          [("bridge", "The bridge does Y."), ("kumi", "Kumi does Z.")])
         quiet = release.classify(4, "Changelog: none (CI and developer docs).", [".github/workflows/ci.yml"])
@@ -264,9 +308,22 @@ class DawSorting(unittest.TestCase):
                      "daws/reaper/reaper-kumi/Cargo.toml", "daws/own/daw-bridge/src/wire.rs"):
             self.assertTrue(release.ships_daw("reaper", path), path)
         for path in ("daws/reaper/reaper-kumi/tests/it/loads.rs", "daws/reaper/reaper-kumi/src/changes/tests.rs",
+                     "daws/reaper/reaper-kumi/src/changes/tests_carried.rs",
+                     "daws/reaper/reaper-kumi/src/changes/tests_actions.rs",
+                     "daws/reaper/reaper-kumi/src/listening/tests.rs",
+                     "daws/reaper/reaper-kumi/src/changes/items_tests.rs",
+                     "daws/reaper/reaper-kumi/src/changes/items_test.rs",
+                     "daws/reaper/reaper-kumi/src/changes/test_items.rs",
+                     "daws/reaper/reaper-kumi/src/test/helper.rs",
+                     "crates/kumi-common/src/tests_helpers.rs", "crates/kumi-common/src/js_tests.rs",
                      "daws/reaper/reaper-kumi/examples/accept_reaper.rs", "daws/reaper/reaper-kumi/sdk/SOURCE.md",
                      "daws/own/daw-bridge/tests/it/vectors.rs", "daws/own/daw-mcp-server/src/host.rs", "daws/renoise/tests/test_changes.lua"):
             self.assertFalse(release.ships_daw("reaper", path), path)
+        reaper_tests = sorted((ROOT / "daws/reaper/reaper-kumi/src/changes").glob("tests*.rs"))
+        self.assertTrue(reaper_tests)
+        for test_file in reaper_tests:
+            rel = test_file.relative_to(ROOT).as_posix()
+            self.assertFalse(release.ships_daw("reaper", rel), rel)
         # daw-bridge's parts the extension doesn't link are Kumi's alone: a fix there is no new extension.
         for path in ("daws/own/daw-bridge/src/lifecycle.rs", "daws/own/daw-bridge/src/detect.rs", "daws/own/daw-bridge/src/doctor.rs",
                      "daws/own/daw-bridge/src/install.rs", "daws/own/daw-bridge/src/probe.rs"):
@@ -291,9 +348,17 @@ class DawSorting(unittest.TestCase):
                       ["daws/own/daw-bridge/src/wire.rs"]):  # daw-bridge is Kumi's too
             with self.subTest(paths=paths):
                 self.assertEqual(release.classify(3, line, paths).lines, [("kumi", "A new thing.")])
-        # Live's bridge's rule is as it was: its own changes with REAPER's put the lines under Live's bridge.
-        self.assertEqual(release.classify(4, line, reaper + ["daws/ableton/ableton-mcp-server/src/host/clip.rs"]).lines,
+        # Combined Live + own-bridge PRs put plain Changelog lines under Kumi, not Live's bridge; test-only files in
+        # another bridge don't keep a single bridge from owning its lines.
+        live = ["daws/ableton/ableton-mcp-server/src/host/clip.rs"]
+        for paths in (reaper + live, renoise + live, reaper + ["crates/kumi-design/src/lib.rs"],
+                      renoise + ["crates/kumi-layout/src/lib.rs"], reaper + ["crates/kumi-genexpr/src/lib.rs"]):
+            with self.subTest(paths=paths):
+                self.assertEqual(release.classify(4, line, paths).lines, [("kumi", "A new thing.")])
+        self.assertEqual(release.classify(4, line, live + ["daws/reaper/reaper-kumi/src/changes/tests_carried.rs"]).lines,
                          [("bridge", "A new thing.")])
+        self.assertEqual(release.classify(4, line, reaper + ["daws/ableton/ableton-mcp-server/src/host/capture_tests.rs"]).lines,
+                         [("reaper", "A new thing.")])
         tagged = release.classify(5, "Changelog (reaper): R.\nChangelog (Renoise): N.\nChangelog: K.", ["crates/kumi/src/lib.rs"])
         self.assertEqual(tagged.lines, [("reaper", "R."), ("renoise", "N."), ("kumi", "K.")])
 
@@ -325,6 +390,30 @@ class DawPlans(unittest.TestCase):
         plan = self.plan([self.RENOISE, self.REAPER, self.LIVE])
         self.assertEqual((plan.daw('reaper')[1], plan.daw('renoise')[1], plan.new_bridge), ("0.1.1", "1.0.1", "1.0.94"))
         self.assertEqual(plan.olds(), ["1.19.3", "1.0.93", "0.1.0", "1.0.0"])
+
+    def test_test_only_bridge_changes_do_not_bump_any_bridge(self):
+        test_only = ("Changelog: none", [
+            "daws/reaper/reaper-kumi/src/changes/tests_carried.rs",
+            "daws/ableton/ableton-mcp-server/src/host/capture_tests.rs",
+            "daws/ableton/ableton-mcp-server/src/host/probe_library/tests.rs",
+            "daws/ableton/live-extension/test/extension.test.mjs",
+            "daws/ableton/remote-script/native_editing_self_test.py",
+            "daws/ableton/remote-script/native_editing_live_fixture.py",
+        ])
+        plan = self.plan([self.KUMI, test_only])
+        self.assertEqual((plan.new_bridge, plan.daw('reaper')[1], plan.daw('renoise')[1]), ("1.0.93", "0.1.0", "1.0.0"))
+        self.assertTrue(plan.same_bridge)
+        self.assertEqual(plan.moved(), [])
+
+    def test_combined_live_and_daw_bridge_pr_bumps_both_and_files_plain_line_under_kumi(self):
+        combined = ("Changelog: Shared fix across Live and REAPER.", [
+            "daws/ableton/ableton-mcp-server/src/host/clip.rs",
+            "daws/reaper/reaper-kumi/src/changes/items.rs",
+        ])
+        plan = self.plan([combined])
+        self.assertEqual((plan.new_bridge, plan.daw('reaper')[1], plan.daw('renoise')[1]), ("1.0.94", "0.1.1", "1.0.0"))
+        self.assertEqual((plan.kumi, plan.bridges, plan.daw('reaper')[2]),
+                         (["Shared fix across Live and REAPER."], [], []))
 
     def test_each_daws_flags_and_live_bridges_are_its_own(self):
         kept = self.plan([self.KUMI, self.REAPER], no_reaper=True)
