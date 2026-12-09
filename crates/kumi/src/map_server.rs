@@ -137,23 +137,25 @@ struct Serving {
 const CLIPS: usize = 4;
 
 /// A request's head at most (a browser sends every cookie it holds for 127.0.0.1, whatever set them), and a POST's
-/// body.
+/// body: 16 KiB for actions and other routes, 1 MiB for gathering up to MOST_GATHERED ids into a palette.
 const HEAD_MOST: usize = 256 * 1024;
 const BODY_MOST: usize = 16 * 1024;
+const PALETTE_BODY_MOST: usize = 1024 * 1024;
 /// How long a request may take to arrive, all of it.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A request, as far as the server reads one.
-struct Request {
+/// A request's head, as far as the server reads one, plus any body bytes that arrived in the same read.
+struct RequestHead {
     method: String,
     path: String,
     host: Option<String>,
     origin: Option<String>,
     range: Option<String>,
+    length: usize,
     body: Vec<u8>,
 }
 
-async fn read_request(stream: &mut TcpStream) -> Option<Request> {
+async fn read_head(stream: &mut TcpStream) -> Option<RequestHead> {
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -169,13 +171,16 @@ async fn read_request(stream: &mut TcpStream) -> Option<Request> {
         }
         bytes.extend_from_slice(&chunk[..read]);
     };
+    if end > HEAD_MOST {
+        return None;
+    }
     // A header the server doesn't read may hold any bytes (a cookie's).
     let head = String::from_utf8_lossy(&bytes[..end]);
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
-    let mut request = Request { method, path, host: None, origin: None, range: None, body: vec![] };
-    let mut length = 0usize;
+    let mut request = RequestHead { method, path, host: None, origin: None, range: None, length: 0, body: bytes[end + 4..].to_vec() };
+    let mut length: Option<usize> = None;
     for line in lines {
         let (name, value) = line.split_once(':')?;
         let value = value.trim().to_string();
@@ -183,23 +188,42 @@ async fn read_request(stream: &mut TcpStream) -> Option<Request> {
             "host" => request.host = Some(value),
             "origin" => request.origin = Some(value),
             "range" => request.range = Some(value),
-            "content-length" => length = value.parse().ok()?,
+            "content-length" => {
+                if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                let parsed: usize = value.parse().ok()?;
+                if length.is_some_and(|prior| prior != parsed) {
+                    return None;
+                }
+                length = Some(parsed);
+            }
+            "transfer-encoding" => return None,
             _ => {}
         }
     }
-    if length > BODY_MOST {
+    request.length = length.unwrap_or(0);
+    Some(request)
+}
+
+async fn read_body(stream: &mut TcpStream, mut body: Vec<u8>, length: usize, limit: usize) -> Option<Vec<u8>> {
+    if length > limit || body.len() > limit {
         return None;
     }
-    request.body = bytes[end + 4..].to_vec();
-    while request.body.len() < length {
-        let read = stream.read(&mut chunk).await.ok()?;
+    body.truncate(length);
+    let mut chunk = [0u8; 4096];
+    while body.len() < length {
+        let want = (length - body.len()).min(chunk.len());
+        let read = stream.read(&mut chunk[..want]).await.ok()?;
         if read == 0 {
             return None;
         }
-        request.body.extend_from_slice(&chunk[..read]);
+        if body.len() + read > limit {
+            return None;
+        }
+        body.extend_from_slice(&chunk[..read]);
     }
-    request.body.truncate(length);
-    Some(request)
+    Some(body)
 }
 
 /// What every answer says beyond its own: nothing kept, nothing guessed, nothing told where it came from.
@@ -244,7 +268,8 @@ pub fn is_id(text: &str) -> bool {
 
 async fn answer(mut stream: TcpStream, serving: &Serving, token: &str, port: u16) {
     let served = &serving.served;
-    let Some(request) = tokio::time::timeout(PATIENCE, read_request(&mut stream)).await.ok().flatten() else {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let Some(request) = tokio::time::timeout_at(deadline, read_head(&mut stream)).await.ok().flatten() else {
         return say(&mut stream, 400, "That isn't a request this page makes.").await;
     };
     let ours = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
@@ -267,6 +292,12 @@ async fn answer(mut stream: TcpStream, serving: &Serving, token: &str, port: u16
     let Some(asked) = path.strip_prefix(&format!("/{token}/")) else {
         return say(&mut stream, 404, "There's nothing here.").await;
     };
+    let body_limit = if request.method == "POST" && asked == "palette" { PALETTE_BODY_MOST } else { BODY_MOST };
+    let Some(body) =
+        tokio::time::timeout_at(deadline, read_body(&mut stream, request.body, request.length, body_limit)).await.ok().flatten()
+    else {
+        return say(&mut stream, 400, "That isn't a request this page makes.").await;
+    };
     match (request.method.as_str(), asked) {
         ("GET", "") => {
             let _ =
@@ -282,7 +313,7 @@ async fn answer(mut stream: TcpStream, serving: &Serving, token: &str, port: u16
         }
         ("POST", "action") => {
             // One point's id, or several picked ones' (`ids`).
-            let chosen: Option<(String, Vec<String>)> = serde_json::from_slice::<Value>(&request.body).ok().and_then(|value| {
+            let chosen: Option<(String, Vec<String>)> = serde_json::from_slice::<Value>(&body).ok().and_then(|value| {
                 let ids = match (value.get("id"), value.get("ids")) {
                     (Some(id), None) => vec![id.as_str()?.to_string()],
                     (None, Some(ids)) => ids.as_array()?.iter().map(|id| id.as_str().map(str::to_string)).collect::<Option<_>>()?,
@@ -300,7 +331,7 @@ async fn answer(mut stream: TcpStream, serving: &Serving, token: &str, port: u16
             }
         }
         ("POST", "palette") => {
-            let ids: Option<Vec<String>> = serde_json::from_slice::<Value>(&request.body).ok().and_then(|value| {
+            let ids: Option<Vec<String>> = serde_json::from_slice::<Value>(&body).ok().and_then(|value| {
                 value.get("ids")?.as_array()?.iter().map(|id| id.as_str().filter(|id| is_id(id)).map(str::to_string)).collect()
             });
             let said = match ids.filter(|ids| !ids.is_empty() && ids.len() <= kumi_agent::core::palette::MOST_GATHERED) {
@@ -453,5 +484,194 @@ mod tests {
         };
         assert_eq!(while_asked(&mut stream, &signal, work).await, Some("made"));
         assert!(!signal.is_cancelled());
+    }
+
+    fn post_head(path: &str, host: &str, length: usize) -> String {
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n"
+        )
+    }
+
+    async fn read_response(reader: &mut tokio::net::tcp::ReadHalf<'_>) -> Option<(u16, Vec<u8>)> {
+        let mut bytes = vec![];
+        let _ = reader.read_to_end(&mut bytes).await;
+        let end = bytes.windows(4).position(|window| window == b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&bytes[..end]);
+        let status = head.split(' ').nth(1)?.parse().ok()?;
+        Some((status, bytes[end + 4..].to_vec()))
+    }
+
+    /// Sends `head` and `body` (in chunks so streamed body reads are exercised) while reading the reply concurrently.
+    async fn send_post(port: u16, head: &str, body: &[u8]) -> Option<(u16, Vec<u8>)> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut reader, mut writer) = stream.split();
+        let write = async {
+            if writer.write_all(head.as_bytes()).await.is_err() {
+                return;
+            }
+            for chunk in body.chunks(8192) {
+                if writer.write_all(chunk).await.is_err() {
+                    break;
+                }
+            }
+            let _ = writer.flush().await;
+        };
+        let (_, response) = tokio::join!(write, read_response(&mut reader));
+        response
+    }
+
+    /// Sends only `head` and keeps the connection open while waiting for a reply: proves the server rejected from the
+    /// head without waiting to read an oversized body.
+    async fn send_head_only(port: u16, head: &str) -> (u16, Vec<u8>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut reader, mut writer) = stream.split();
+        writer.write_all(head.as_bytes()).await.unwrap();
+        writer.flush().await.unwrap();
+        read_response(&mut reader).await.expect("HTTP response head")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn palette_accepts_ten_thousand_ids_up_to_one_mib_while_action_stays_at_sixteen_kib() {
+        let actions: Rc<RefCell<Vec<(String, Vec<String>)>>> = Rc::default();
+        let gathered: Rc<RefCell<Vec<Vec<String>>>> = Rc::default();
+        let served = Served {
+            points: Box::new(|| Box::pin(async { r#"{"layers":[],"actions":[]}"#.to_string() })),
+            audio: Box::new(|_| None),
+            action: Box::new({
+                let actions = actions.clone();
+                move |action, ids| {
+                    actions.borrow_mut().push((action.to_string(), ids.to_vec()));
+                    true
+                }
+            }),
+            palette: Box::new({
+                let gathered = gathered.clone();
+                move |ids| {
+                    let count = ids.len();
+                    gathered.borrow_mut().push(ids);
+                    Box::pin(async move { Some(format!("Added {count} sounds.")) })
+                }
+            }),
+        };
+        tokio::task::LocalSet::new()
+            .run_until(async move {
+                let server = open(served).await.unwrap();
+                let url: url::Url = server.url.parse().unwrap();
+                let (port, home) = (url.port().unwrap(), url.path().to_string());
+                let host = format!("127.0.0.1:{port}");
+                let palette = format!("{home}palette");
+                let action = format!("{home}action");
+
+                // 10,000 lassoed ids (~180 KiB, well above 16 KiB and within 1 MiB): accepted and all delivered.
+                let ten_thousand: Vec<String> = (0..kumi_agent::core::palette::MOST_GATHERED).map(|n| format!("sounds:{n:08}")).collect();
+                let payload = serde_json::json!({ "ids": ten_thousand }).to_string();
+                assert!(payload.len() > BODY_MOST && payload.len() <= PALETTE_BODY_MOST, "payload size: {}", payload.len());
+                let (status, body) = send_post(port, &post_head(&palette, &host, payload.len()), payload.as_bytes()).await.unwrap();
+                assert_eq!(status, 200);
+                assert_eq!(String::from_utf8(body).unwrap(), r#"{"said":"Added 10000 sounds."}"#);
+                assert_eq!(gathered.borrow().len(), 1);
+                assert_eq!(gathered.borrow()[0], ten_thousand);
+
+                // Exact 1 MiB body on /palette succeeds.
+                let mut exact_palette = r#"{"ids":["sounds:0"]}"#.to_string();
+                exact_palette.push_str(&" ".repeat(PALETTE_BODY_MOST - exact_palette.len()));
+                assert_eq!(exact_palette.len(), PALETTE_BODY_MOST);
+                let (status, _) =
+                    send_post(port, &post_head(&palette, &host, exact_palette.len()), exact_palette.as_bytes()).await.unwrap();
+                assert_eq!(status, 200);
+                assert_eq!(gathered.borrow().len(), 2);
+
+                // Over 1 MiB on /palette: rejected immediately from Content-Length without reading the body, and when
+                // a full >1 MiB body is streamed it never reaches the handler.
+                let (status, _) = send_head_only(port, &post_head(&palette, &host, PALETTE_BODY_MOST + 1)).await;
+                assert_eq!(status, 400);
+                let mut big_palette = r#"{"ids":["sounds:0"]}"#.to_string();
+                big_palette.push_str(&" ".repeat(PALETTE_BODY_MOST + 1 - big_palette.len()));
+                let answer = send_post(port, &post_head(&palette, &host, big_palette.len()), big_palette.as_bytes()).await;
+                assert!(answer.as_ref().is_none_or(|(status, _)| *status == 400), "unexpected status: {answer:?}");
+                assert_eq!(gathered.borrow().len(), 2);
+
+                // Exact 16 KiB body on /action succeeds.
+                let mut exact_action = r#"{"action":"more","id":"sounds:0"}"#.to_string();
+                exact_action.push_str(&" ".repeat(BODY_MOST - exact_action.len()));
+                assert_eq!(exact_action.len(), BODY_MOST);
+                let (status, _) = send_post(port, &post_head(&action, &host, exact_action.len()), exact_action.as_bytes()).await.unwrap();
+                assert_eq!(status, 204);
+                assert_eq!(actions.borrow().len(), 1);
+
+                // Over 16 KiB on /action: rejected immediately from Content-Length and never reaches the handler.
+                let (status, _) = send_head_only(port, &post_head(&action, &host, BODY_MOST + 1)).await;
+                assert_eq!(status, 400);
+                let mut big_action = r#"{"action":"more","id":"sounds:0"}"#.to_string();
+                big_action.push_str(&" ".repeat(BODY_MOST + 1 - big_action.len()));
+                let answer = send_post(port, &post_head(&action, &host, big_action.len()), big_action.as_bytes()).await;
+                assert!(answer.as_ref().is_none_or(|(status, _)| *status == 400), "unexpected status: {answer:?}");
+                assert_eq!(actions.borrow().len(), 1);
+
+                // Non-POST to /palette does not get the 1 MiB allowance, nor do conflicting Content-Length or chunked
+                // requests.
+                let get_big = format!("GET {palette} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\n\r\n", BODY_MOST + 1);
+                assert_eq!(send_head_only(port, &get_big).await.0, 400);
+                let conflicting = format!(
+                    "POST {palette} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nContent-Length: 10\r\nContent-Length: 20\r\n\r\n"
+                );
+                assert_eq!(send_head_only(port, &conflicting).await.0, 400);
+                let chunked =
+                    format!("POST {palette} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nTransfer-Encoding: chunked\r\n\r\n");
+                assert_eq!(send_head_only(port, &chunked).await.0, 400);
+
+                // Truncated stream (closes before Content-Length bytes arrive): rejected cleanly.
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                stream.write_all(post_head(&palette, &host, 32 * 1024).as_bytes()).await.unwrap();
+                stream.write_all(br#"{"ids":["sounds:0""#).await.unwrap();
+                stream.shutdown().await.unwrap();
+                let mut reply_bytes = vec![];
+                stream.read_to_end(&mut reply_bytes).await.unwrap();
+                assert!(String::from_utf8_lossy(&reply_bytes).starts_with("HTTP/1.1 400"));
+                assert_eq!(gathered.borrow().len(), 2);
+
+                // Server remains healthy after rejecting oversized and malformed requests.
+                let ok_body = br#"{"ids":["sounds:42"]}"#;
+                let (status, _) = send_post(port, &post_head(&palette, &host, ok_body.len()), ok_body).await.unwrap();
+                assert_eq!(status, 200);
+                assert_eq!(gathered.borrow().len(), 3);
+                assert_eq!(gathered.borrow()[2], vec!["sounds:42"]);
+
+                server.close();
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn read_body_enforces_limit_across_streamed_reads() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        // Streamed body within limit arrives across several writes.
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let writer = async {
+            client.write_all(b"cd").await.unwrap();
+            client.flush().await.unwrap();
+            client.write_all(b"efgh").await.unwrap();
+            client.flush().await.unwrap();
+        };
+        let ((), got) = tokio::join!(writer, read_body(&mut server, b"ab".to_vec(), 8, 8));
+        assert_eq!(got.as_deref(), Some(&b"abcdefgh"[..]));
+
+        // Over-limit length is rejected without reading from the stream.
+        let _client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        assert_eq!(read_body(&mut server, vec![], 9, 8).await, None);
+
+        // Over-limit initial buffer is rejected.
+        assert_eq!(read_body(&mut server, vec![b'x'; 9], 8, 8).await, None);
+
+        // EOF before length bytes arrive is rejected.
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        client.write_all(b"part").await.unwrap();
+        drop(client);
+        assert_eq!(read_body(&mut server, vec![], 8, 8).await, None);
     }
 }
