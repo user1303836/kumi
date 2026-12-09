@@ -55,6 +55,7 @@ fn dry(args: &JsonObject) -> bool {
 
 fn run(ctx: &Ctx, call: Call) -> OpFuture<'_> {
     Box::pin(async move {
+        kumi_types::version::set(crate::KUMI_VERSION);
         let Some(provider) = crate::daw::provider(ctx.daw()) else {
             let reason = format!("Kumi doesn't work with {} here.", ctx.daw().profile().words.app);
             return Err(OpError::Refused { code: "unsupported", reason, owner: None });

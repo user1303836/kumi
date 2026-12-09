@@ -20,6 +20,14 @@ pub struct LiveRunning(pub AsyncBool);
 #[derive(Clone)]
 pub struct PreparedBridge(pub String);
 
+/// The Kumi Ears this runtime brings (its bytes and Kumi release version), in place of the compiled-in device and
+/// [`kumi_types::version::kumi`]: for testing runtimes of different versions on one home.
+#[derive(Clone)]
+pub struct BundledEars {
+    pub bytes: Vec<u8>,
+    pub version: String,
+}
+
 /// The Lives installed here.
 #[derive(Clone)]
 pub struct Lives(pub Rc<dyn Fn() -> Vec<InstalledLive>>);

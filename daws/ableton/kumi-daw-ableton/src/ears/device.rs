@@ -47,10 +47,17 @@ pub async fn install_ears(user_library: impl AsRef<Path>) -> std::io::Result<Ins
 /// [`install_ears`], removing the copy an older Kumi kept straight in the Kumi folder only when `remove_earlier` says
 /// so: an agent host's setup never does, since its product marker says nothing of which Kumi put it there.
 pub async fn install_ears_with(user_library: impl AsRef<Path>, remove_earlier: bool) -> std::io::Result<InstalledEars> {
+    install_ears_bytes(user_library, remove_earlier, &ears_file()).await
+}
+
+/// [`install_ears_with`], writing `bytes` as Kumi Ears: lets setup install the exact bytes its plan checked (and lets
+/// tests simulate runtimes carrying different versions of the device).
+pub async fn install_ears_bytes(user_library: impl AsRef<Path>, remove_earlier: bool, bytes: &[u8]) -> std::io::Result<InstalledEars> {
     let older = user_library.as_ref().join("Kumi").join(format!("{EARS_NAME}.amxd"));
     if remove_earlier {
-        if let Ok(bytes) = tokio::fs::read(&older).await {
-            let ours = crate::devices::amxd::decode_amxd(&bytes).is_some_and(|device| device.patcher.to_string().contains("---kumiears"));
+        if let Ok(existing) = tokio::fs::read(&older).await {
+            let ours =
+                crate::devices::amxd::decode_amxd(&existing).is_some_and(|device| device.patcher.to_string().contains("---kumiears"));
             if ours {
                 let _ = tokio::fs::remove_file(&older).await;
             }
@@ -58,7 +65,6 @@ pub async fn install_ears_with(user_library: impl AsRef<Path>, remove_earlier: b
     }
     let folder = user_library.as_ref().join("Kumi").join("Audio Effects");
     let file = folder.join(format!("{EARS_NAME}.amxd"));
-    let bytes = ears_file();
     match tokio::fs::read(&file).await {
         Ok(current) if current == bytes => return Ok(InstalledEars { file: file.to_string_lossy().into_owned(), written: false }),
         Ok(_) => {}
@@ -79,7 +85,7 @@ pub async fn install_ears_with(user_library: impl AsRef<Path>, remove_earlier: b
         #[cfg(unix)]
         options.mode(0o644);
         let mut output = options.open(&temporary).await?;
-        output.write_all(&bytes).await?;
+        output.write_all(bytes).await?;
         output.flush().await?;
         drop(output);
         tokio::fs::rename(&temporary, &file).await

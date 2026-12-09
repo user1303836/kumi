@@ -9,7 +9,7 @@ use kumi::serve::lease::Lease;
 use kumi::serve::{registry, Args};
 use kumi_common::abort::Signal;
 use kumi_daw::process::{executable_name, Ran, Run};
-use kumi_daw_ableton::app::answers::{LiveRunning, PreparedBridge};
+use kumi_daw_ableton::app::answers::{BundledEars, LiveRunning, PreparedBridge};
 use kumi_daw_own::provider::CarriedBy;
 use kumi_types::{daw::DawId, system::Env};
 use serde_json::{json, Value};
@@ -687,13 +687,14 @@ case!(setup_daw_updates_a_kumi_ears_this_home_put_there_and_never_an_earlier_kum
     within(&differ(&before, &lab.tree()), &plan, &lab.lease());
     assert_eq!(std::fs::read(lab.ears()).unwrap(), kumi_daw_ableton::ears::device::ears_file(), "installed");
     assert_eq!(std::fs::read(&legacy).unwrap(), kumi_daw_ableton::ears::device::ears_file(), "the earlier copy stays");
-    // The device this home wrote, as an earlier Kumi made it: its record names those bytes.
+    // The device this home wrote, as an earlier Kumi made it: its record names those bytes and that version.
     let old = b"Kumi Ears as an earlier Kumi made it".to_vec();
     std::fs::write(lab.ears(), &old).unwrap();
     let sha = Sha256::digest(&old).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     let record = lab.home.join("kumi-ears.json");
     let mut noted: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
-    noted["sha256"] = json!(sha);
+    noted["written"][0]["sha256"] = json!(sha);
+    noted["written"][0]["version"] = json!("0.1.0");
     std::fs::write(&record, noted.to_string()).unwrap();
     let plan = lab.setup(true).await.unwrap();
     assert_eq!(plan["parts"][1]["state"], "older", "{plan}");
@@ -702,6 +703,48 @@ case!(setup_daw_updates_a_kumi_ears_this_home_put_there_and_never_an_earlier_kum
     within(&differ(&before, &lab.tree()), &plan, &lab.lease());
     assert_eq!(std::fs::read(lab.ears()).unwrap(), kumi_daw_ableton::ears::device::ears_file(), "updated");
     assert_eq!(std::fs::read(&legacy).unwrap(), kumi_daw_ableton::ears::device::ears_file(), "the earlier copy still stays");
+});
+
+case!(setup_daw_never_downgrades_a_newer_kumi_ears_on_the_same_home, async {
+    let lab = Lab::new(DawId::Ableton, false);
+    let env = || env_for(lab.root.path(), &lab.home, &lab.path("Renoise"));
+    let answers =
+        |bytes: &[u8], version: &str| lab.ctx.answers().clone().with(BundledEars { bytes: bytes.to_vec(), version: version.into() });
+    let newer = runtime(lab.root.path(), "plugin/state-newer", &lab.home, DawId::Ableton, env(), answers(b"newer Kumi Ears", "99.0.0"));
+    setup_on(&newer, false).await.unwrap();
+    assert_eq!(std::fs::read(lab.ears()).unwrap(), b"newer Kumi Ears");
+    let older = runtime(lab.root.path(), "plugin/state-older", &lab.home, DawId::Ableton, env(), answers(b"older Kumi Ears", "1.0.0"));
+    let plan = setup_on(&older, true).await.unwrap();
+    assert_eq!((plan["state"].as_str(), plan["version"].as_str(), &plan["paths"]), (Some("newer"), Some("99.0.0"), &json!([])), "{plan}");
+    assert_eq!((plan["parts"][0]["state"].as_str(), plan["parts"][1]["state"].as_str()), (Some("same"), Some("newer")));
+    let before = lab.tree();
+    assert_eq!(refused(setup_on(&older, false).await).0, "newer_installed");
+    within(&differ(&before, &lab.tree()), &json!({"paths": []}), &lab.lease());
+    assert_eq!(std::fs::read(lab.ears()).unwrap(), b"newer Kumi Ears", "the newer Ears stays");
+});
+
+case!(setup_daw_recovers_after_an_obstructed_kumi_ears_record_and_updates_it_later, async {
+    let lab = Lab::new(DawId::Ableton, false);
+    let env = || env_for(lab.root.path(), &lab.home, &lab.path("Renoise"));
+    let answers =
+        |bytes: &[u8], version: &str| lab.ctx.answers().clone().with(BundledEars { bytes: bytes.to_vec(), version: version.into() });
+    let record = lab.home.join("kumi-ears.json");
+    std::fs::create_dir_all(&record).unwrap();
+    let v1 = runtime(lab.root.path(), "plugin/state-v1", &lab.home, DawId::Ableton, env(), answers(b"v1 Kumi Ears", "1.0.0"));
+    match setup_on(&v1, false).await {
+        Err(OpError::Failed { .. }) => {}
+        other => panic!("succeeded despite obstructed record: {other:?}"),
+    }
+    assert!(!lab.ears().exists(), "the device isn't written when its record can't be");
+    std::fs::remove_dir(&record).unwrap();
+    let done = setup_on(&v1, false).await.unwrap();
+    assert_eq!(done["state"], "same", "{done}");
+    assert_eq!(std::fs::read(lab.ears()).unwrap(), b"v1 Kumi Ears");
+    let v2 = runtime(lab.root.path(), "plugin/state-v2", &lab.home, DawId::Ableton, env(), answers(b"v2 Kumi Ears", "2.0.0"));
+    let plan = setup_on(&v2, true).await.unwrap();
+    assert_eq!((plan["state"].as_str(), plan["parts"][1]["state"].as_str()), (Some("older"), Some("older")), "{plan}");
+    setup_on(&v2, false).await.unwrap();
+    assert_eq!(std::fs::read(lab.ears()).unwrap(), b"v2 Kumi Ears");
 });
 
 #[cfg(unix)]

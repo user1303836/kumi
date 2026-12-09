@@ -62,11 +62,6 @@ pub struct ComponentPlan {
     /// what it replaces with a random suffix, and removes them before it returns, done or failed: the effects say where.
     /// One an interruption (a crash, a kill) leaves stays, except the own bridges' staged copies
     /// (`.<name>.kumi-new-…`), which the next plan names and removes.
-    ///
-    /// Known limits (#1025): Kumi Ears is replaced when this home's record says it wrote the bytes there, whatever their
-    /// version, so a runtime older than the one that wrote them can replace them; and the device is written before its
-    /// record, so one whose record couldn't be written stays this home's in fact but not on record, and setup no longer
-    /// updates it.
     pub paths: Vec<String>,
     /// What putting it in does, in plain sentences naming those paths.
     pub effects: Vec<String>,
