@@ -583,6 +583,8 @@ enum Stopped {
     Network(Option<NetCause>),
     /// What the server answered instead of the bundle.
     Status(u16),
+    /// More bytes than a Kumi bundle can be.
+    TooLarge,
     /// Writing it on this computer.
     Disk(std::io::Error),
 }
@@ -599,6 +601,7 @@ impl Stopped {
                 Some(cause) => format!("The download stopped: {}, so nothing was changed. {}", cause.words(), cause.fix()),
                 None => format!("The download failed (it answered {status}), so nothing was changed. Try again in a moment."),
             },
+            Self::TooLarge => "The download was larger than a Kumi bundle can be, so nothing was changed.".into(),
             Self::Disk(error) if error.kind() == std::io::ErrorKind::StorageFull => {
                 "The disk filled up during the download, so nothing was changed. Free some space, then try again.".into()
             }
@@ -632,88 +635,491 @@ fn tar_reads_xz(env: &Env) -> bool {
         _ => false,
     }
 }
-/// tar unpacking the bundle into `app.new` while it downloads, from what the download hands it on tar's stdin, so the
-/// unpacking (most of a second for an xz bundle) is done by the time the download is. Nothing it unpacks is used until
-/// the download's checksum has matched: the probe and the swap come after that, as before. When anything goes wrong
-/// here (tar didn't start, stalled, failed, or the download was stopped), the unpacking runs again from the downloaded
-/// file, as it always did.
-struct Unpacking {
-    child: tokio::process::Child,
-    stdin: Option<tokio::process::ChildStdin>,
-    /// tar stopped taking what it was given before it had ended well, or was given up on.
-    broke: bool,
-    /// How long tar may take to take one piece (UNPACK_PIECE).
-    piece_limit: Duration,
+/// The largest release bundle an update will download (real bundles are ~30–50 MB compressed).
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// The largest unpacked payload and entry count a release bundle may carry (real bundles are ~90–125 MB).
+const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 10_000;
+const MAX_EXTENDED_HEADER_BYTES: usize = 1024 * 1024;
+
+fn find_xz(env: &Env) -> Option<std::path::PathBuf> {
+    let name = executable_name("xz");
+    let path = match env.get("PATH") {
+        Some(path) => std::ffi::OsString::from(path),
+        None => std::env::var_os("PATH")?,
+    };
+    std::env::split_paths(&path).map(|dir| dir.join(&name)).find(|p| p.is_file())
 }
-/// How long tar may take to take one piece of the download before it's given up on, and how long it may take to end.
-const UNPACK_PIECE: Duration = Duration::from_secs(30);
-const UNPACK_END: Duration = Duration::from_secs(600);
-thread_local! {
-    static FROM_FILE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-/// How many updates on this thread unpacked their bundle from the downloaded file (the streaming wasn't used), for tests.
-#[doc(hidden)]
-pub fn unpacks_from_file() -> usize {
-    FROM_FILE.with(std::cell::Cell::get)
-}
-impl Unpacking {
-    /// tar, reading its stdin into `fresh` (made empty first), run in `home` with the paths inside it, as the unpacking
-    /// from the file is. The compression is named, since a tar reading a pipe can't tell (GNU tar's can't).
-    fn start(home: &str, fresh: &str, xz: bool) -> Option<Self> {
-        remove(fresh).and_then(|()| fs::create_dir_all(fresh)).ok()?;
-        let inside = Path::new(fresh).strip_prefix(home).map_or_else(|_| fresh.to_string(), |inside| inside.display().to_string());
-        let mut command = tokio::process::Command::new(system::system_program_default(SystemProgram::Tar));
-        command
-            .args([if xz { "-xJf" } else { "-xzf" }, "-", "-C", &inside])
-            .current_dir(home)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_0000);
-        let mut child = command.spawn().ok()?;
-        Some(Self { stdin: child.stdin.take(), child, broke: false, piece_limit: UNPACK_PIECE })
+
+/// Checks that a tar member path stays strictly inside the extraction folder on every platform (no absolute paths,
+/// parent traversal, backslashes, drive/UNC prefixes, or control characters).
+fn check_member_path(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("the bundle contains an empty path".into());
     }
-    /// Hands tar the next piece, within UNPACK_PIECE and until `signal` (the producer's Ctrl-C, the download's own
-    /// limit). One it doesn't take ends the handing: a tar that has read the archive's end takes no more (and ends
-    /// well, below); one that stalls or is stopped is given up on, and the unpacking from the file takes over.
-    async fn feed(&mut self, piece: &[u8], signal: &abort::Signal) {
-        use tokio::io::AsyncWriteExt;
-        let Some(stdin) = self.stdin.as_mut() else { return };
-        let taken = tokio::select! {
-            taken = tokio::time::timeout(self.piece_limit, stdin.write_all(piece)) => taken.map(|written| written.is_ok()).map_err(|_| ()),
-            _ = signal.cancelled() => Err(()),
+    if name.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("the bundle contains an unsafe path".into());
+    }
+    if name.starts_with(['/', '\\']) || name.contains(['\\', ':']) {
+        return Err(format!("the bundle contains an unsafe path ({name})"));
+    }
+    for part in name.split('/') {
+        if part == ".." {
+            return Err(format!("the bundle contains a path outside the install folder ({name})"));
+        }
+    }
+    Ok(())
+}
+
+struct BoundedRead<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: std::io::Read> std::io::Read for BoundedRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.remaining == 0 {
+            let mut extra = [0u8; 1];
+            return match self.inner.read(&mut extra) {
+                Ok(0) => Ok(0),
+                Ok(_) => Err(std::io::Error::other("the bundle exceeds the unpacked size limit")),
+                Err(error) => Err(error),
+            };
+        }
+        let want = (buf.len() as u64).min(self.remaining) as usize;
+        let read = self.inner.read(&mut buf[..want])?;
+        self.remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+fn read_block(reader: &mut impl std::io::Read, block: &mut [u8; 512]) -> Result<bool, String> {
+    let mut filled = 0;
+    while filled < block.len() {
+        match reader.read(&mut block[filled..]) {
+            Ok(0) if filled == 0 => return Ok(false),
+            Ok(0) => return Err("the bundle archive is truncated".into()),
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("the bundle couldn't be read ({error})")),
+        }
+    }
+    Ok(true)
+}
+
+fn read_exact_bytes(reader: &mut impl std::io::Read, count: usize) -> Result<Vec<u8>, String> {
+    let mut out = vec![0u8; count];
+    let mut filled = 0;
+    while filled < count {
+        match reader.read(&mut out[filled..]) {
+            Ok(0) => return Err("the bundle archive is truncated".into()),
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("the bundle couldn't be read ({error})")),
+        }
+    }
+    Ok(out)
+}
+
+fn skip_exact(reader: &mut impl std::io::Read, mut count: u64) -> Result<(), String> {
+    let mut scratch = [0u8; 8192];
+    while count > 0 {
+        let want = (count as usize).min(scratch.len());
+        match reader.read(&mut scratch[..want]) {
+            Ok(0) => return Err("the bundle archive is truncated".into()),
+            Ok(n) => count -= n as u64,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("the bundle couldn't be read ({error})")),
+        }
+    }
+    Ok(())
+}
+
+fn c_str(field: &[u8]) -> Result<&str, String> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    std::str::from_utf8(&field[..end]).map_err(|_| "the bundle contains a non-UTF-8 path".to_string())
+}
+
+fn parse_tar_octal(field: &[u8]) -> Result<u64, String> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    let text = std::str::from_utf8(&field[..end]).map_err(|_| "the bundle has an unreadable tar header".to_string())?.trim();
+    if text.is_empty() {
+        return Ok(0);
+    }
+    if !text.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+        return Err("the bundle has an unreadable tar header".into());
+    }
+    u64::from_str_radix(text, 8).map_err(|_| "the bundle has an unreadable tar header".to_string())
+}
+
+fn parse_tar_size(field: &[u8]) -> Result<u64, String> {
+    if field.first().is_some_and(|&b| b & 0x80 != 0) {
+        if field[0] & 0x40 != 0 {
+            return Err("the bundle has a negative entry size".into());
+        }
+        let mut value = (field[0] & 0x3f) as u64;
+        for &byte in &field[1..] {
+            value = value
+                .checked_shl(8)
+                .and_then(|v| v.checked_add(byte as u64))
+                .ok_or_else(|| "the bundle exceeds the unpacked size limit".to_string())?;
+        }
+        Ok(value)
+    } else {
+        parse_tar_octal(field)
+    }
+}
+
+fn verify_tar_checksum(header: &[u8; 512]) -> Result<(), String> {
+    let expected = parse_tar_octal(&header[148..156])?;
+    let mut unsigned_sum: u64 = 0;
+    let mut signed_sum: i64 = 0;
+    for (index, &byte) in header.iter().enumerate() {
+        let value = if (148..156).contains(&index) { b' ' } else { byte };
+        unsigned_sum += value as u64;
+        signed_sum += (value as i8) as i64;
+    }
+    if expected != unsigned_sum && (expected as i64) != signed_sum {
+        return Err("the bundle has a corrupted tar header".into());
+    }
+    Ok(())
+}
+
+fn parse_pax_records(data: &[u8], global: bool, path: &mut Option<String>, size: &mut Option<u64>) -> Result<(), String> {
+    let mut at = 0;
+    while at < data.len() {
+        let rest = &data[at..];
+        let Some(space) = rest.iter().position(|&b| b == b' ') else {
+            return Err("the bundle has a malformed PAX header".into());
         };
-        match taken {
-            Ok(true) => {}
-            // tar no longer reads: done with the archive, or failed; how it ends says which.
-            Ok(false) => self.stdin = None,
-            // Stalled, or stopped: given up on.
-            Err(_) => {
-                self.stdin = None;
-                self.broke = true;
-                let _ = self.child.start_kill();
+        let len_str = std::str::from_utf8(&rest[..space]).map_err(|_| "the bundle has a malformed PAX header".to_string())?;
+        if len_str.is_empty() || !len_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("the bundle has a malformed PAX header".into());
+        }
+        let record_len: usize = len_str.parse().map_err(|_| "the bundle has a malformed PAX header".to_string())?;
+        if record_len <= space + 2 || record_len > rest.len() || rest[record_len - 1] != b'\n' {
+            return Err("the bundle has a malformed PAX header".into());
+        }
+        let body = &rest[space + 1..record_len - 1];
+        let Some(eq) = body.iter().position(|&b| b == b'=') else {
+            return Err("the bundle has a malformed PAX header".into());
+        };
+        let (key, val) = (&body[..eq], &body[eq + 1..]);
+        if key == b"linkpath" {
+            return Err("the bundle contains a link entry, which kumi update won't unpack".into());
+        }
+        if key.starts_with(b"GNU.sparse.") {
+            return Err("the bundle contains a sparse entry, which kumi update won't unpack".into());
+        }
+        if key == b"path" {
+            if global {
+                return Err("the bundle has an unsupported global PAX path header".into());
             }
+            if path.is_some() {
+                return Err("the bundle has duplicate PAX path headers".into());
+            }
+            let text = std::str::from_utf8(val).map_err(|_| "the bundle contains a non-UTF-8 path".to_string())?;
+            *path = Some(text.to_string());
+        } else if key == b"size" {
+            if global {
+                return Err("the bundle has an unsupported global PAX size header".into());
+            }
+            if size.is_some() {
+                return Err("the bundle has duplicate PAX size headers".into());
+            }
+            let text = std::str::from_utf8(val).map_err(|_| "the bundle has an invalid PAX size".to_string())?;
+            if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("the bundle has an invalid PAX size".into());
+            }
+            let parsed: u64 = text.parse().map_err(|_| "the bundle has an invalid PAX size".to_string())?;
+            *size = Some(parsed);
+        }
+        at += record_len;
+    }
+    Ok(())
+}
+
+fn ustar_name(header: &[u8; 512]) -> Result<String, String> {
+    let name = c_str(&header[0..100])?;
+    let is_ustar = &header[257..263] == b"ustar\0" || &header[257..263] == b"ustar ";
+    let prefix = if is_ustar { c_str(&header[345..500])? } else { "" };
+    if prefix.is_empty() {
+        Ok(name.to_string())
+    } else {
+        if name.starts_with(['/', '\\']) {
+            return Err(format!("the bundle contains an unsafe path ({name})"));
+        }
+        Ok(format!("{prefix}/{name}"))
+    }
+}
+
+/// Validates every header in an uncompressed tar stream: only regular files and directories, safe relative paths,
+/// no links/devices/FIFOs/sparse entries, no trailing data after end-of-archive, and bounded unpacked size/count.
+fn check_tar_stream(reader: impl std::io::Read) -> Result<(), String> {
+    check_tar_stream_with_limits(reader, MAX_UNPACKED_BYTES, MAX_ARCHIVE_ENTRIES)
+}
+
+fn check_tar_stream_with_limits(reader: impl std::io::Read, max_unpacked: u64, max_entries: usize) -> Result<(), String> {
+    let stream_limit = max_unpacked.saturating_add(64 * 1024).saturating_add((max_entries as u64).saturating_mul(1024));
+    let mut reader = BoundedRead { inner: reader, remaining: stream_limit };
+    let mut entries = 0usize;
+    let mut regular_files = 0usize;
+    let mut total_payload = 0u64;
+    let mut pax_path: Option<String> = None;
+    let mut pax_size: Option<u64> = None;
+    let mut gnu_long_name: Option<String> = None;
+    let mut header = [0u8; 512];
+    while read_block(&mut reader, &mut header)? {
+        if header.iter().all(|&b| b == 0) {
+            let mut next = [0u8; 512];
+            while read_block(&mut reader, &mut next)? {
+                if next.iter().any(|&b| b != 0) {
+                    return Err("the bundle has unexpected data after the end of the archive".into());
+                }
+            }
+            break;
+        }
+        verify_tar_checksum(&header)?;
+        let raw_size = parse_tar_size(&header[124..136])?;
+        let typeflag = header[156];
+        match typeflag {
+            b'x' | b'g' => {
+                if raw_size > MAX_EXTENDED_HEADER_BYTES as u64 {
+                    return Err("the bundle has an oversized PAX header".into());
+                }
+                let data = read_exact_bytes(&mut reader, raw_size as usize)?;
+                let pad = (512 - (raw_size % 512)) % 512;
+                skip_exact(&mut reader, pad)?;
+                parse_pax_records(&data, typeflag == b'g', &mut pax_path, &mut pax_size)?;
+            }
+            b'L' => {
+                if gnu_long_name.is_some() {
+                    return Err("the bundle has duplicate long filename headers".into());
+                }
+                if raw_size > MAX_EXTENDED_HEADER_BYTES as u64 {
+                    return Err("the bundle has an oversized long filename header".into());
+                }
+                let mut data = read_exact_bytes(&mut reader, raw_size as usize)?;
+                let pad = (512 - (raw_size % 512)) % 512;
+                skip_exact(&mut reader, pad)?;
+                while data.last() == Some(&0) {
+                    data.pop();
+                }
+                let text = String::from_utf8(data).map_err(|_| "the bundle contains a non-UTF-8 path".to_string())?;
+                gnu_long_name = Some(text);
+            }
+            b'K' => return Err("the bundle contains a link entry, which kumi update won't unpack".into()),
+            b'0' | b'\0' | b'5' => {
+                entries += 1;
+                if entries > max_entries {
+                    return Err("the bundle contains too many files".into());
+                }
+                if header[157..257].iter().any(|&b| b != 0) {
+                    return Err("the bundle contains a link entry, which kumi update won't unpack".into());
+                }
+                let raw_name = ustar_name(&header)?;
+                let name = match (pax_path.take(), gnu_long_name.take()) {
+                    (Some(_), Some(_)) => return Err("the bundle has conflicting PAX and GNU path headers".into()),
+                    (Some(path), None) | (None, Some(path)) => {
+                        if !raw_name.is_empty() {
+                            check_member_path(&raw_name)?;
+                        }
+                        path
+                    }
+                    (None, None) => raw_name,
+                };
+                check_member_path(&name)?;
+                let size = match pax_size.take() {
+                    Some(pax) => {
+                        if raw_size != 0 && raw_size != pax {
+                            return Err("the bundle has conflicting PAX and tar entry sizes".into());
+                        }
+                        pax
+                    }
+                    None => raw_size,
+                };
+                if typeflag == b'5' && size != 0 {
+                    return Err("the bundle has a directory with data".into());
+                }
+                total_payload = total_payload.checked_add(size).ok_or_else(|| "the bundle exceeds the unpacked size limit".to_string())?;
+                if total_payload > max_unpacked {
+                    return Err("the bundle exceeds the unpacked size limit".into());
+                }
+                if typeflag != b'5' && !name.ends_with('/') {
+                    regular_files += 1;
+                }
+                let padded = size
+                    .checked_add(511)
+                    .map(|n| (n / 512) * 512)
+                    .ok_or_else(|| "the bundle exceeds the unpacked size limit".to_string())?;
+                skip_exact(&mut reader, padded)?;
+            }
+            _ => return Err("the bundle contains a link or special file, which kumi update won't unpack".into()),
         }
     }
-    /// Whether tar unpacked the whole archive: it ended well within UNPACK_END, and wasn't given up on. A tar that read
-    /// the archive's end and so took no more of what followed it counts, as the unpacking from the file stops there too.
-    async fn finished(mut self) -> bool {
-        drop(self.stdin.take());
-        match tokio::time::timeout(UNPACK_END, self.child.wait()).await {
-            Ok(status) => status.is_ok_and(|status| status.success()) && !self.broke,
-            Err(_) => {
-                let _ = self.child.kill().await;
-                false
-            }
+    if pax_path.is_some() || pax_size.is_some() || gnu_long_name.is_some() {
+        return Err("the bundle ended with an incomplete extended header".into());
+    }
+    if regular_files == 0 {
+        return Err("the bundle contains no files".into());
+    }
+    Ok(())
+}
+
+/// Validates paired `tar -tvf` and `tar -tf` listings (used for `.tar.xz` on systems like stock macOS where `bsdtar`
+/// has built-in liblzma without a standalone `xz` binary).
+fn check_tar_listing(verbose: &str, names: &str) -> Result<(), String> {
+    check_tar_listing_with_limits(verbose, names, MAX_UNPACKED_BYTES, MAX_ARCHIVE_ENTRIES)
+}
+
+fn check_tar_listing_with_limits(verbose: &str, names: &str, max_unpacked: u64, max_entries: usize) -> Result<(), String> {
+    let v_lines: Vec<&str> = verbose.lines().collect();
+    let n_lines: Vec<&str> = names.lines().collect();
+    if v_lines.is_empty() || v_lines.len() != n_lines.len() {
+        return Err("the bundle listing couldn't be verified".into());
+    }
+    if v_lines.len() > max_entries {
+        return Err("the bundle contains too many files".into());
+    }
+    let mut regular_files = 0usize;
+    let mut total_payload = 0u64;
+    for (vline, nline) in v_lines.iter().zip(&n_lines) {
+        check_member_path(nline)?;
+        let mode = vline.split_whitespace().next().ok_or_else(|| "the bundle listing couldn't be verified".to_string())?;
+        let mode_bytes = mode.as_bytes();
+        if mode_bytes.len() < 10
+            || !matches!(mode_bytes[0], b'-' | b'd')
+            || !mode_bytes[1..10].iter().all(|b| b"rwxstST-".contains(b))
+            || !mode_bytes[10..].iter().all(|b| b"@+".contains(b))
+        {
+            return Err("the bundle contains a link or special file, which kumi update won't unpack".into());
+        }
+        let Some(prefix) = vline.strip_suffix(nline) else {
+            return Err("the bundle contains a link or unexpected entry, which kumi update won't unpack".into());
+        };
+        if !prefix.ends_with(char::is_whitespace) {
+            return Err("the bundle listing couldn't be verified".into());
+        }
+        let fields: Vec<&str> = prefix.split_whitespace().collect();
+        // GNU tar: `mode owner/group size YYYY-MM-DD HH:MM`; bsdtar: `mode nlink owner group size Mon Day TimeOrYear`.
+        let size_token = if fields.len() >= 3 && fields[fields.len() - 2].contains('-') && fields[fields.len() - 1].contains(':') {
+            fields[fields.len() - 3]
+        } else if fields.len() >= 4 {
+            fields[fields.len() - 4]
+        } else {
+            return Err("the bundle listing couldn't be verified".into());
+        };
+        let size: u64 = size_token.parse().map_err(|_| "the bundle listing couldn't be verified".to_string())?;
+        total_payload = total_payload.checked_add(size).ok_or_else(|| "the bundle exceeds the unpacked size limit".to_string())?;
+        if total_payload > max_unpacked {
+            return Err("the bundle exceeds the unpacked size limit".into());
+        }
+        if mode_bytes[0] == b'-' && !nline.ends_with('/') {
+            regular_files += 1;
         }
     }
-    /// Stops tar, and waits for it to end, so nothing more lands in `app.new`.
-    async fn stop(mut self) {
-        drop(self.stdin.take());
-        let _ = self.child.kill().await;
+    if regular_files == 0 {
+        return Err("the bundle contains no files".into());
     }
+    Ok(())
+}
+
+fn check_xz_bundle(bundle: &Path, home: &str, env: &Env) -> Result<(), String> {
+    let inside = bundle.strip_prefix(home).map_or_else(|_| bundle.to_path_buf(), Path::to_path_buf);
+    if let Some(xz) = find_xz(env) {
+        let mut command = std::process::Command::new(xz);
+        command
+            .args(["-dc", "--"])
+            .arg(&inside)
+            .current_dir(home)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().map_err(|error| format!("couldn't run xz to check the bundle ({error})"))?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("couldn't read xz output to check the bundle".into());
+        };
+        let checked = check_tar_stream(stdout);
+        if checked.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return checked;
+        }
+        let status = child.wait().map_err(|error| format!("couldn't finish checking the bundle ({error})"))?;
+        if !status.success() {
+            return Err("the xz bundle is corrupt or incomplete".into());
+        }
+        return Ok(());
+    }
+    let tar_list = |flag: &str| -> Result<String, String> {
+        let mut command = std::process::Command::new(system::system_program_default(SystemProgram::Tar));
+        command
+            .arg(flag)
+            .arg(&inside)
+            .current_dir(home)
+            .env("LC_ALL", "C")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command.output().map_err(|error| format!("couldn't run tar to check the bundle ({error})"))?;
+        if !output.status.success() {
+            let text = if output.stderr.is_empty() { &output.stdout } else { &output.stderr };
+            let detail = String::from_utf8_lossy(text);
+            return Err(trim(&detail).split('\n').next_back().unwrap_or("tar failed").to_string());
+        }
+        String::from_utf8(output.stdout).map_err(|_| "the bundle contains a non-UTF-8 path".to_string())
+    };
+    let verbose = tar_list("-tvf")?;
+    let names = tar_list("-tf")?;
+    check_tar_listing(&verbose, &names)
+}
+
+fn check_bundle_members_sync(bundle: &Path, home: &str, env: &Env) -> Result<(), String> {
+    use std::io::Read;
+    let mut magic = [0u8; 6];
+    let read = {
+        let mut file = fs::File::open(bundle).map_err(|error| format!("couldn't read the downloaded bundle ({error})"))?;
+        let mut total = 0;
+        while total < magic.len() {
+            match file.read(&mut magic[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(format!("couldn't read the downloaded bundle ({error})")),
+            }
+        }
+        total
+    };
+    if read >= 2 && magic[..2] == [0x1f, 0x8b] {
+        let file = fs::File::open(bundle).map_err(|error| format!("couldn't read the downloaded bundle ({error})"))?;
+        check_tar_stream(flate2::read::MultiGzDecoder::new(file))
+    } else if read >= 6 && magic == [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00] {
+        check_xz_bundle(bundle, home, env)
+    } else {
+        Err("the downloaded bundle isn't a gzip or xz tar archive".into())
+    }
+}
+
+/// Checks every archive member of a verified bundle before `tar` extracts anything to disk.
+async fn check_bundle_members(bundle: &str, home: &str, env: &Env) -> Result<(), String> {
+    let bundle = std::path::PathBuf::from(bundle);
+    let home = home.to_string();
+    let env = env.clone();
+    tokio::task::spawn_blocking(move || check_bundle_members_sync(&bundle, &home, &env))
+        .await
+        .map_err(|error| format!("checking the bundle failed ({error})"))?
 }
 
 /// The new bridge host's and the DAWs' programs' first starts (`daw-mcp-server --version` and
@@ -748,15 +1154,9 @@ async fn first_launches(fresh: &str) {
     })
     .await;
 }
-/// Downloads `url` into `file` as it arrives, and gives what it got's SHA-256: the bundle is never held whole, nor
-/// read back to check it. With `unpacking`, tar gets each piece too, as it arrives.
-async fn download(
-    url: &str,
-    file: &str,
-    fetch: Rc<dyn Fetch>,
-    cancel: Option<abort::Signal>,
-    mut unpacking: Option<&mut Unpacking>,
-) -> Result<String, Stopped> {
+/// Downloads `url` into `file` as it arrives (at most `max_bytes`), and gives what it got's SHA-256: the bundle is
+/// never held whole, nor read back to check it, nor unpacked until its checksum has matched.
+async fn download(url: &str, file: &str, fetch: Rc<dyn Fetch>, cancel: Option<abort::Signal>, max_bytes: u64) -> Result<String, Stopped> {
     use tokio::io::AsyncWriteExt;
     let signal = abort::any(std::iter::once(abort::timeout(600000)).chain(cancel.clone()));
     let stopped = |error: &LanguageModelError| {
@@ -772,6 +1172,7 @@ async fn download(
     }
     let mut out = tokio::fs::File::create(file).await.map_err(Stopped::Disk)?;
     let mut digest = Sha256::new();
+    let mut written: u64 = 0;
     if let Some(mut body) = response.body {
         loop {
             // The body's chunks race the signal too: a stalled connection stops when it fires.
@@ -785,11 +1186,12 @@ async fn download(
             };
             let Some(chunk) = chunk else { break };
             let chunk = chunk.map_err(|e| stopped(&e))?;
+            written = written.saturating_add(chunk.len() as u64);
+            if written > max_bytes {
+                return Err(Stopped::TooLarge);
+            }
             digest.update(&chunk);
             out.write_all(&chunk).await.map_err(Stopped::Disk)?;
-            if let Some(unpacking) = unpacking.as_deref_mut() {
-                unpacking.feed(&chunk, &signal).await;
-            }
         }
     }
     // A tokio file finishes its last write in the background: wait for it, so a full disk is the download's error.
@@ -906,15 +1308,12 @@ pub async fn update_installed(io: InstalledIo) -> Result<i32, RuntimeError> {
     let bundle = join(&downloads, &asset);
     let fresh = join(&home, "app.new");
     let cleanup = Cleanup(vec![fresh.clone(), bundle.clone()]);
-    // With this computer's own programs, tar unpacks the bundle as it downloads (a test's `run` sees the unpacking from
-    // the file, as it always was).
-    let mut unpacking = if io.run.is_none() { Unpacking::start(&home, &fresh, unpack == "-xf") } else { None };
     let result: Result<i32, RuntimeError> = async {
         let downloaded = step(
             io.out.clone(),
             &io.env,
             &format!("Downloading Kumi {}…", manifest.kumi),
-            download(&format!("{base}/{asset}"), &bundle, fetch, io.cancel.clone(), unpacking.as_mut()),
+            download(&format!("{base}/{asset}"), &bundle, fetch, io.cancel.clone(), MAX_DOWNLOAD_BYTES),
             true,
         )
         .await;
@@ -934,34 +1333,26 @@ pub async fn update_installed(io: InstalledIo) -> Result<i32, RuntimeError> {
             &io.env,
             &format!("Unpacking Kumi {}…", manifest.kumi),
             async {
-                // Unpacked as it downloaded, now that the checksum matched; or else from the downloaded file. After a stream
-                // that didn't end well, that's over what tar wrote: the same archive rewrites each file it holds, where
-                // removing them could fail on a file a scanner holds.
-                let (streamed, tried) = match unpacking.take() {
-                    Some(unpacking) => (unpacking.finished().await, true),
-                    None => (false, false),
+                if let Err(why) = check_bundle_members(&bundle, &home, &io.env).await {
+                    return Some(format!("Unpacking it failed: {why}"));
+                }
+                if let Err(error) = remove(&fresh).and_then(|()| fs::create_dir_all(&fresh)) {
+                    return not_in_place(&home, &error).into();
+                }
+                // tar.exe reads its arguments in Windows' code page, which can't spell every folder name: run in
+                // KUMI_HOME, it's given the paths inside it, which are plain ASCII.
+                let inside = |path: &str| {
+                    Path::new(path).strip_prefix(&home).map_or_else(|_| path.to_string(), |inside| inside.display().to_string())
                 };
-                if !streamed {
-                    FROM_FILE.with(|count| count.set(count.get() + 1));
-                    let made = if tried { fs::create_dir_all(&fresh) } else { remove(&fresh).and_then(|()| fs::create_dir_all(&fresh)) };
-                    if let Err(error) = made {
-                        return not_in_place(&home, &error).into();
-                    }
-                    // tar.exe reads its arguments in Windows' code page, which can't spell every folder name: run in
-                    // KUMI_HOME, it's given the paths inside it, which are plain ASCII.
-                    let inside = |path: &str| {
-                        Path::new(path).strip_prefix(&home).map_or_else(|_| path.to_string(), |inside| inside.display().to_string())
-                    };
-                    let unpacked = run(
-                        system::system_program_default(SystemProgram::Tar),
-                        vec![unpack.into(), inside(&bundle), "-C".into(), inside(&fresh)],
-                        Some(home.clone()),
-                    )
-                    .await;
-                    if unpacked.code != 0 {
-                        let text = if unpacked.stderr.is_empty() { &unpacked.stdout } else { &unpacked.stderr };
-                        return Some(format!("Unpacking it failed: {}", trim(text).split('\n').next_back().unwrap_or("tar failed")));
-                    }
+                let unpacked = run(
+                    system::system_program_default(SystemProgram::Tar),
+                    vec![unpack.into(), inside(&bundle), "-C".into(), inside(&fresh)],
+                    Some(home.clone()),
+                )
+                .await;
+                if unpacked.code != 0 {
+                    let text = if unpacked.stderr.is_empty() { &unpacked.stdout } else { &unpacked.stderr };
+                    return Some(format!("Unpacking it failed: {}", trim(text).split('\n').next_back().unwrap_or("tar failed")));
                 }
                 let (probe, ()) =
                     futures::join!(run(join(&fresh, &executable_name("kumi")), vec!["--version".into()], None), first_launches(&fresh));
@@ -1023,10 +1414,6 @@ pub async fn update_installed(io: InstalledIo) -> Result<i32, RuntimeError> {
         Ok(0)
     }
     .await;
-    // A download that stopped or didn't match: tar stops before app.new goes.
-    if let Some(unpacking) = unpacking.take() {
-        unpacking.stop().await;
-    }
     drop(cleanup);
     // Only when it's empty: a file a scan still holds stays for the next update to clear.
     if made {
@@ -2690,26 +3077,264 @@ mod path_line_tests {
     }
 }
 
-#[cfg(all(test, unix))]
-mod unpacking_tests {
+#[cfg(test)]
+mod bundle_safety_tests {
     use super::*;
+    use async_trait::async_trait;
+    use kumi_ai::http::Response;
+    use std::io::Write;
 
-    /// `sleep` never reads its stdin, as a tar stuck on a write or a stalled xz: the piece is given up on at its limit,
-    /// or at once when the download's signal fires, and the stream counts as not finished.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_tar_that_stops_reading_is_given_up_on_at_its_limit_or_at_a_cancel() {
-        for (limit_ms, cancel_ms) in [(200u64, 600_000u64), (600_000, 200)] {
-            let mut child =
-                tokio::process::Command::new("sleep").arg("60").stdin(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-            let mut unpacking = Unpacking { stdin: child.stdin.take(), child, broke: false, piece_limit: Duration::from_millis(limit_ms) };
-            let signal = abort::timeout(cancel_ms);
-            // More than any pipe holds.
-            let piece = vec![0u8; 4 * 1024 * 1024];
-            let started = std::time::Instant::now();
-            unpacking.feed(&piece, &signal).await;
-            assert!(started.elapsed() < Duration::from_secs(5), "limit {limit_ms} ms, cancel {cancel_ms} ms");
-            assert!(unpacking.broke && unpacking.stdin.is_none());
-            assert!(!unpacking.finished().await, "given up on, so not finished");
+    fn tar_entry(name: &str, typeflag: u8, linkname: &str, content: &[u8]) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size = format!("{:011o}\0", content.len());
+        header[124..136].copy_from_slice(size.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].fill(b' ');
+        header[156] = typeflag;
+        header[157..157 + linkname.len()].copy_from_slice(linkname.as_bytes());
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let sum: u64 = header.iter().map(|&b| b as u64).sum();
+        let chksum = format!("{sum:06o}\0 ");
+        header[148..156].copy_from_slice(chksum.as_bytes());
+        let mut out = header.to_vec();
+        out.extend_from_slice(content);
+        let pad = (512 - (content.len() % 512)) % 512;
+        out.extend(std::iter::repeat_n(0u8, pad));
+        out
+    }
+
+    fn tar_archive(entries: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
+        let mut raw = Vec::new();
+        for &(name, typeflag, linkname, content) in entries {
+            raw.extend(tar_entry(name, typeflag, linkname, content));
         }
+        raw.extend(std::iter::repeat_n(0u8, 1024));
+        raw
+    }
+
+    fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(raw).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn pax_record(body: &[u8]) -> Vec<u8> {
+        let mut total = body.len() + 2;
+        loop {
+            let prefix = format!("{total} ");
+            if prefix.len() + body.len() + 1 == total {
+                let mut out = prefix.into_bytes();
+                out.extend_from_slice(body);
+                out.push(b'\n');
+                return out;
+            }
+            total = prefix.len() + body.len() + 1;
+        }
+    }
+
+    #[test]
+    fn member_paths_and_tar_entries_reject_escapes_links_bombs_and_smuggled_streams() {
+        for safe in ["kumi", "kumi.exe", "./", ".", "./kumi", "./bridge/prepared.json", "daws/reaper/reaper_kumi.dylib"] {
+            assert!(check_member_path(safe).is_ok(), "{safe}");
+        }
+        for unsafe_path in [
+            "",
+            "/etc/passwd",
+            "/tmp/escape",
+            "\\Windows\\System32\\evil.dll",
+            "\\\\server\\share\\x",
+            "//server/share/x",
+            "../escape",
+            "a/../../escape",
+            "a/..",
+            "..",
+            "C:/evil.exe",
+            "C:\\evil.exe",
+            "a\\..\\b",
+            "kumi.exe:stream",
+            "foo\nbar",
+        ] {
+            assert!(check_member_path(unsafe_path).is_err(), "{unsafe_path}");
+        }
+
+        // Valid regular files + directory pass.
+        let valid = tar_archive(&[("./", b'5', "", b""), ("./kumi", b'0', "", b"bin"), ("package.json", b'0', "", b"{}")]);
+        assert!(check_tar_stream(std::io::Cursor::new(&valid)).is_ok());
+
+        // PAX extended header with binary xattr value (as macOS bsdtar emits) passes, while PAX path escape / linkpath / sparse fail.
+        let mut pax_ok = pax_record(b"mtime=1700000000.1234");
+        pax_ok.extend(pax_record(b"SCHILY.xattr.com.apple.provenance=\x01\x02\xde\xad"));
+        let with_pax = tar_archive(&[("PaxHeader/kumi", b'x', "", &pax_ok), ("./kumi", b'0', "", b"bin")]);
+        assert!(check_tar_stream(std::io::Cursor::new(&with_pax)).is_ok());
+
+        for bad_pax in [pax_record(b"path=../escape"), pax_record(b"linkpath=/etc/passwd"), pax_record(b"GNU.sparse.major=1")] {
+            let archive = tar_archive(&[("PaxHeader/x", b'x', "", &bad_pax), ("safe.txt", b'0', "", b"bad")]);
+            assert!(check_tar_stream(std::io::Cursor::new(&archive)).is_err());
+        }
+
+        // Symlink, hardlink, FIFO, traversal, absolute path, and empty archive are all rejected.
+        for bad in [
+            tar_archive(&[("kumi", b'0', "", b"ok"), ("evil", b'2', "/etc/passwd", b"")]),
+            tar_archive(&[("kumi", b'0', "", b"ok"), ("hard", b'1', "kumi", b"")]),
+            tar_archive(&[("kumi", b'0', "", b"ok"), ("pipe", b'6', "", b"")]),
+            tar_archive(&[("../escape", b'0', "", b"bad")]),
+            tar_archive(&[("/tmp/escape", b'0', "", b"bad")]),
+            tar_archive(&[("dir/", b'5', "", b"")]),
+        ] {
+            assert!(check_tar_stream(std::io::Cursor::new(&bad)).is_err());
+        }
+
+        // Concatenated multi-member gzip smuggling a symlink after a valid archive is caught via MultiGzDecoder.
+        let mut smuggled = gzip_bytes(&valid);
+        smuggled.extend(gzip_bytes(&tar_archive(&[("evil", b'2', "/etc/passwd", b"")])));
+        assert!(check_tar_stream(flate2::read::MultiGzDecoder::new(std::io::Cursor::new(&smuggled))).is_err());
+
+        // Unpacked byte limit and entry count limit catch decompression / inode bombs.
+        let bomb = tar_archive(&[("big.bin", b'0', "", &vec![0u8; 4096])]);
+        assert!(check_tar_stream_with_limits(std::io::Cursor::new(&bomb), 1024, 100).is_err());
+        let many = tar_archive(&[("a", b'0', "", b"1"), ("b", b'0', "", b"2"), ("c", b'0', "", b"3")]);
+        assert!(check_tar_stream_with_limits(std::io::Cursor::new(&many), 1024, 2).is_err());
+
+        // Parser-differential defenses: L+x polyglots (either order), duplicate L, duplicate PAX path/size,
+        // conflicting PAX/header sizes, USTAR prefix+absolute name, leading '+' PAX length, and unsafe USTAR fallback.
+        let pax_safe = pax_record(b"path=safe.txt");
+        let l_then_x = tar_archive(&[
+            ("././@LongLink", b'L', "", b"../evil.txt\0"),
+            ("PaxHeader/x", b'x', "", &pax_safe),
+            ("header.txt", b'0', "", b"x"),
+        ]);
+        let x_then_l = tar_archive(&[
+            ("PaxHeader/x", b'x', "", &pax_safe),
+            ("././@LongLink", b'L', "", b"../evil.txt\0"),
+            ("header.txt", b'0', "", b"x"),
+        ]);
+        let both_safe_l_and_x =
+            tar_archive(&[("././@LongLink", b'L', "", b"a.txt\0"), ("PaxHeader/x", b'x', "", &pax_safe), ("header.txt", b'0', "", b"x")]);
+        let dup_l = tar_archive(&[
+            ("././@LongLink", b'L', "", b"a.txt\0"),
+            ("././@LongLink", b'L', "", b"b.txt\0"),
+            ("header.txt", b'0', "", b"x"),
+        ]);
+        let mut dup_pax_one = pax_record(b"path=safe.txt");
+        dup_pax_one.extend(pax_record(b"path=other.txt"));
+        let dup_pax_single = tar_archive(&[("PaxHeader/x", b'x', "", &dup_pax_one), ("header.txt", b'0', "", b"x")]);
+        let dup_pax_two =
+            tar_archive(&[("PaxHeader/1", b'x', "", &pax_safe), ("PaxHeader/2", b'x', "", &pax_safe), ("header.txt", b'0', "", b"x")]);
+        let mut dup_size_pax = pax_record(b"size=1");
+        dup_size_pax.extend(pax_record(b"size=1"));
+        let dup_pax_size = tar_archive(&[("PaxHeader/x", b'x', "", &dup_size_pax), ("header.txt", b'0', "", b"x")]);
+        let mismatch_size_pax = tar_archive(&[("PaxHeader/x", b'x', "", &pax_record(b"size=5")), ("header.txt", b'0', "", b"abc")]);
+        let plus_len_pax = tar_archive(&[("PaxHeader/x", b'x', "", b"+11 path=a\n"), ("header.txt", b'0', "", b"x")]);
+        let unsafe_ustar_fallback = tar_archive(&[("PaxHeader/x", b'x', "", &pax_safe), ("../evil.txt", b'0', "", b"x")]);
+        let mut prefix_abs = tar_entry("/etc/passwd", b'0', "", b"x");
+        prefix_abs[345..348].copy_from_slice(b"dir");
+        prefix_abs[148..156].fill(b' ');
+        let sum: u64 = prefix_abs[..512].iter().map(|&b| b as u64).sum();
+        prefix_abs[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        prefix_abs.extend(std::iter::repeat_n(0u8, 1024));
+        for polyglot in [
+            l_then_x,
+            x_then_l,
+            both_safe_l_and_x,
+            dup_l,
+            dup_pax_single,
+            dup_pax_two,
+            dup_pax_size,
+            mismatch_size_pax,
+            plus_len_pax,
+            unsafe_ustar_fallback,
+            prefix_abs,
+        ] {
+            assert!(check_tar_stream(std::io::Cursor::new(&polyglot)).is_err());
+        }
+
+        // Valid PAX size matching raw_size (and raw_size == 0) still passes.
+        let pax_same_size = tar_archive(&[("PaxHeader/x", b'x', "", &pax_record(b"size=3")), ("kumi", b'0', "", b"abc")]);
+        assert!(check_tar_stream(std::io::Cursor::new(&pax_same_size)).is_ok());
+        let mut pax_zero_raw = tar_entry("PaxHeader/x", b'x', "", &pax_record(b"size=3"));
+        let mut zero_hdr = tar_entry("kumi", b'0', "", b"");
+        zero_hdr.extend_from_slice(b"abc");
+        zero_hdr.extend(std::iter::repeat_n(0u8, 509));
+        pax_zero_raw.extend(zero_hdr);
+        pax_zero_raw.extend(std::iter::repeat_n(0u8, 1024));
+        assert!(check_tar_stream(std::io::Cursor::new(&pax_zero_raw)).is_ok());
+    }
+
+    #[test]
+    fn tar_listing_validation_handles_bsdtar_and_gnu_tar_and_rejects_links_escapes_and_bombs() {
+        let bsdtar_v = "drwxr-xr-x  0 user staff       0 Dec  9 15:50 ./\n\
+                        -rwxr-xr-x@ 0 user staff     128 Dec  9 15:50 ./kumi\n\
+                        -rw-r--r--  0 0    0          16 Dec 31  1969 package.json\n";
+        let bsdtar_n = "./\n./kumi\npackage.json\n";
+        assert!(check_tar_listing(bsdtar_v, bsdtar_n).is_ok());
+
+        let gnu_v = "drwxr-xr-x root/root         0 2026-10-13 00:00 ./\n\
+                     -rwxr-xr-x root/root       128 2026-10-13 00:00 ./kumi\n";
+        let gnu_n = "./\n./kumi\n";
+        assert!(check_tar_listing(gnu_v, gnu_n).is_ok());
+
+        // Symlink, hardlink, traversal, and oversized bomb all rejected.
+        assert!(check_tar_listing("lrwxr-xr-x 0 0 0 0 Dec 31 1969 sym -> /etc/passwd\n", "sym\n").is_err());
+        assert!(check_tar_listing("hrw-r--r-- 0 0 0 0 Dec 31 1969 hard link to kumi\n", "hard\n").is_err());
+        assert!(check_tar_listing("-rw-r--r-- 0 0 0 4 Dec 31 1969 ../escape\n", "../escape\n").is_err());
+        assert!(check_tar_listing_with_limits("-rw-r--r-- 0 0 0 2048 Dec 31 1969 big\n", "big\n", 1024, 100).is_err());
+    }
+
+    struct ChunkedBody(Vec<Vec<u8>>);
+    #[async_trait(?Send)]
+    impl Fetch for ChunkedBody {
+        async fn fetch(&self, _url: &str, _init: FetchInit) -> Result<Response, LanguageModelError> {
+            let chunks: Vec<Result<Vec<u8>, LanguageModelError>> = self.0.iter().cloned().map(Ok).collect();
+            Ok(Response { body: Some(Box::pin(futures::stream::iter(chunks))), ..Response::text_response(200, "") })
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn download_stops_when_stream_exceeds_max_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bundle.tar.gz");
+        let fetch = Rc::new(ChunkedBody(vec![vec![b'a'; 600], vec![b'b'; 600]]));
+        let result = download("https://example.test/kumi.tar.gz", file.to_str().unwrap(), fetch, None, 1024).await;
+        assert!(matches!(result, Err(Stopped::TooLarge)));
+        assert!(Stopped::TooLarge.said(dir.path().to_str().unwrap()).contains("larger than a Kumi bundle can be"));
+        // Second chunk that pushed past max_bytes was never written.
+        assert!(fs::metadata(&file).unwrap().len() <= 1024);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn xz_bundle_member_checks_work_both_via_xz_stream_and_tar_listing_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let stage = dir.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("kumi"), b"ok").unwrap();
+        let good_xz = dir.path().join("good.tar.xz");
+        let made = std::process::Command::new(system::system_program_default(SystemProgram::Tar))
+            .args(["-cJf", good_xz.to_str().unwrap(), "-C", stage.to_str().unwrap(), "."])
+            .status()
+            .unwrap();
+        if !made.success() {
+            return;
+        }
+        let no_xz_env: Env = [("PATH".into(), String::new())].into();
+        assert!(check_bundle_members_sync(&good_xz, home, &Env::new()).is_ok());
+        assert!(check_bundle_members_sync(&good_xz, home, &no_xz_env).is_ok());
+
+        // Symlink inside an .tar.xz is rejected by both the xz stream path and the tar -tvf/-tf fallback.
+        std::os::unix::fs::symlink("/etc/passwd", stage.join("evil")).unwrap();
+        let bad_xz = dir.path().join("bad.tar.xz");
+        assert!(std::process::Command::new(system::system_program_default(SystemProgram::Tar))
+            .args(["-cJf", bad_xz.to_str().unwrap(), "-C", stage.to_str().unwrap(), "."])
+            .status()
+            .unwrap()
+            .success());
+        assert!(check_bundle_members_sync(&bad_xz, home, &Env::new()).is_err());
+        assert!(check_bundle_members_sync(&bad_xz, home, &no_xz_env).is_err());
     }
 }

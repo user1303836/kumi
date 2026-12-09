@@ -467,11 +467,14 @@ async fn failed_unpack_or_probe_preserves_current_app() {
     let env = env(dir.path());
     let home = Path::new(&env["KUMI_HOME"]);
     put(home.join("app/v"), "old");
+    let bytes = fake_release(dir.path(), "99.0.0");
+    let digest = hex::encode(Sha256::digest(&bytes));
     for (unpack, probe) in [(1, 0), (0, 1), (0, 0)] {
         let (mut io, out) = io(&env);
         let mut value = manifest("99.0.0");
-        value["sha256"] = json!(hex::encode(Sha256::digest([])));
-        io.fetcher = Some(Serve::new(value));
+        value["sha256"] = json!(digest);
+        io.fetcher =
+            Some(Rc::new(Serve { manifest: value, bytes: bytes.clone(), status: 200, offline: false, calls: RefCell::new(vec![]) }));
         io.run = Some(Rc::new(move |command, _, _| {
             async move {
                 if command.ends_with(&executable_name("kumi")) {
@@ -2858,12 +2861,12 @@ async fn an_update_brings_renoises_tool_from_the_new_kumi_and_going_back_says_it
     assert!(tools.join(folder).exists(), "going back leaves the tool where it is");
 }
 
-/// The bundle in two halves, with a look between them at what tar has put in app.new so far.
+/// The bundle in two halves, recording whether `app.new` exists while the download is still in flight.
 struct Halves {
     manifest: Value,
     bytes: Vec<u8>,
     fresh: PathBuf,
-    unpacked_midway: Rc<RefCell<Option<bool>>>,
+    app_new_midway: Rc<RefCell<Option<bool>>>,
 }
 #[async_trait(?Send)]
 impl Fetch for Halves {
@@ -2874,17 +2877,10 @@ impl Fetch for Halves {
         }
         let (first, second) = self.bytes.split_at(self.bytes.len() / 2);
         let (first, second) = (first.to_vec(), second.to_vec());
-        let (fresh, seen) = (self.fresh.clone(), self.unpacked_midway.clone());
+        let (fresh, seen) = (self.fresh.clone(), self.app_new_midway.clone());
         let after_a_look = async move {
-            let mut found = false;
-            for _ in 0..100 {
-                if fs::read_dir(&fresh).is_ok_and(|mut entries| entries.next().is_some()) {
-                    found = true;
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-            *seen.borrow_mut() = Some(found);
+            tokio::task::yield_now().await;
+            *seen.borrow_mut() = Some(fresh.exists());
             Ok(second)
         };
         let body = futures::stream::iter(vec![Ok(first)]).chain(futures::stream::once(after_a_look));
@@ -2892,68 +2888,148 @@ impl Fetch for Halves {
     }
 }
 
-/// An update's tar unpacks the bundle while it downloads: half of it is in app.new before the rest has come, and the
-/// update ends as one unpacked from the file did. The bundle carries 2 MB that doesn't compress, as a real one's
-/// programs don't: GNU gzip, which GNU tar unpacks through, reads 256 KB before it writes anything.
-#[tokio::test]
-async fn an_update_unpacks_its_bundle_while_it_downloads() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = env(dir.path());
-    let home = Path::new(&env["KUMI_HOME"]);
-    put(home.join("app/package.json"), json!({"version":KUMI_VERSION}).to_string());
-    put(home.join("app").join(executable_name("kumi")), "earlier");
-    let mut state = 0x2545_f491_4f6c_dd1du64;
-    let noise: Vec<u8> = (0..2 * 1024 * 1024)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 32) as u8
-        })
-        .collect();
-    let bytes = fake_release_carrying_bytes(dir.path(), "99.0.0", None, &[("noise.bin", noise)]);
-    let mut good = manifest("99.0.0");
-    good["sha256"] = json!(hex::encode(Sha256::digest(&bytes)));
-    let (mut updated, out) = io(&env);
-    let unpacked_midway = Rc::new(RefCell::new(None));
-    updated.fetcher =
-        Some(Rc::new(Halves { manifest: good, bytes, fresh: home.join("app.new"), unpacked_midway: unpacked_midway.clone() }));
-    let from_file = unpacks_from_file();
-    assert_eq!(update_installed(updated).await.unwrap(), 0, "{}", out.0.borrow());
-    assert_eq!(*unpacked_midway.borrow(), Some(true), "tar had unpacked part of it before the download ended");
-    assert_eq!(unpacks_from_file() - from_file, 0, "what tar unpacked as it came is what went in, not an unpacking from the file");
-    assert_eq!(version_of(home.join("app")), "99.0.0");
-    assert!(!home.join("app.new").exists());
-    // The lines it always said (without a terminal, the unpacking step says nothing of itself).
-    let said = out.0.borrow();
-    assert!(said.contains("Downloading Kumi 99.0.0…") && said.contains("→ 99.0.0."), "{said}");
+fn raw_tar_entry(name: &str, typeflag: u8, linkname: &str, content: &[u8]) -> Vec<u8> {
+    let mut header = [0u8; 512];
+    header[..name.len()].copy_from_slice(name.as_bytes());
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    let size = format!("{:011o}\0", content.len());
+    header[124..136].copy_from_slice(size.as_bytes());
+    header[136..148].copy_from_slice(b"00000000000\0");
+    header[148..156].fill(b' ');
+    header[156] = typeflag;
+    header[157..157 + linkname.len()].copy_from_slice(linkname.as_bytes());
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let sum: u64 = header.iter().map(|&b| b as u64).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut out = header.to_vec();
+    out.extend_from_slice(content);
+    let pad = (512 - (content.len() % 512)) % 512;
+    out.extend(std::iter::repeat_n(0u8, pad));
+    out
 }
 
-/// A download that doesn't match its checksum changes nothing, though tar unpacked it as it came: app.new goes, with
-/// the words it always had.
+fn crafted_tar_gz(entries: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut raw = Vec::new();
+    for &(name, typeflag, linkname, content) in entries {
+        raw.extend(raw_tar_entry(name, typeflag, linkname, content));
+    }
+    raw.extend(std::iter::repeat_n(0u8, 1024));
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&raw).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// An update never creates `app.new` or unpacks while downloading: it finishes the download, verifies SHA-256 and
+/// archive members, cleans any stale `app.new`, and only then extracts into `app.new`.
 #[tokio::test]
-async fn a_download_unpacked_as_it_came_that_doesnt_match_its_checksum_changes_nothing() {
+async fn an_update_verifies_sha256_before_unpacking_and_clears_stale_staging() {
     let dir = tempfile::tempdir().unwrap();
     let env = env(dir.path());
     let home = Path::new(&env["KUMI_HOME"]);
     put(home.join("app/package.json"), json!({"version":KUMI_VERSION}).to_string());
     put(home.join("app").join(executable_name("kumi")), "earlier");
     let bytes = fake_release(dir.path(), "99.0.0");
-    let wrong = manifest("99.0.0");
+    let mut good = manifest("99.0.0");
+    good["sha256"] = json!(hex::encode(Sha256::digest(&bytes)));
     let (mut updated, out) = io(&env);
-    updated.fetcher = Some(Rc::new(Serve { manifest: wrong, bytes, status: 200, offline: false, calls: RefCell::new(vec![]) }));
-    assert_eq!(update_installed(updated).await.unwrap(), 1);
-    assert!(out.0.borrow().contains("The download didn't match its checksum, so nothing was changed."), "{}", out.0.borrow());
-    assert_eq!(fs::read_to_string(home.join("app").join(executable_name("kumi"))).unwrap(), "earlier");
-    assert!(!home.join("app.new").exists(), "what tar unpacked is gone");
-    assert!(!home.join("app.previous").exists());
+    let app_new_midway = Rc::new(RefCell::new(None));
+    updated.fetcher = Some(Rc::new(Halves {
+        manifest: good.clone(),
+        bytes: bytes.clone(),
+        fresh: home.join("app.new"),
+        app_new_midway: app_new_midway.clone(),
+    }));
+    assert_eq!(update_installed(updated).await.unwrap(), 0, "{}", out.0.borrow());
+    assert_eq!(*app_new_midway.borrow(), Some(false), "app.new must not exist before SHA-256 is verified");
+    assert_eq!(version_of(home.join("app")), "99.0.0");
+    assert!(!home.join("app.new").exists());
+    let said = out.0.borrow();
+    assert!(said.contains("Downloading Kumi 99.0.0…") && said.contains("→ 99.0.0."), "{said}");
+
+    // Stale files left in app.new from an interrupted earlier run are removed before extracting.
+    put(home.join("app/package.json"), json!({"version":KUMI_VERSION}).to_string());
+    put(home.join("app.new/stale-leftover.txt"), "stale");
+    let (mut again, out) = io(&env);
+    again.fetcher = Some(Rc::new(Serve { manifest: good, bytes, status: 200, offline: false, calls: RefCell::new(vec![]) }));
+    assert_eq!(update_installed(again).await.unwrap(), 0, "{}", out.0.borrow());
+    assert!(!home.join("app/stale-leftover.txt").exists(), "stale app.new files must not carry into app");
 }
 
-/// A bundle the streaming tar can't read (named xz, but gzipped: GNU tar's -J takes it as xz, where bsdtar looks) is
-/// unpacked from the downloaded file, as every bundle was: the update still goes through.
+/// A download whose SHA-256 does not match never invokes tar, never creates `app.new`, and never extracts any file
+/// onto disk (even when the tampered archive carries traversal entries).
+#[tokio::test]
+async fn a_mismatched_sha256_archive_is_never_extracted_before_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(dir.path());
+    let home = Path::new(&env["KUMI_HOME"]);
+    put(home.join("app/package.json"), json!({"version":KUMI_VERSION}).to_string());
+    put(home.join("app").join(executable_name("kumi")), "earlier");
+    let tampered = crafted_tar_gz(&[("kumi", b'0', "", b"tampered"), ("../escaped.txt", b'0', "", b"pwn")]);
+    let wrong = manifest("99.0.0");
+    let app_new_midway = Rc::new(RefCell::new(None));
+    let (mut updated, out) = io(&env);
+    updated.fetcher = Some(Rc::new(Halves {
+        manifest: wrong.clone(),
+        bytes: tampered.clone(),
+        fresh: home.join("app.new"),
+        app_new_midway: app_new_midway.clone(),
+    }));
+    assert_eq!(update_installed(updated).await.unwrap(), 1);
+    assert_eq!(*app_new_midway.borrow(), Some(false), "nothing unpacked during download");
+    assert!(out.0.borrow().contains("The download didn't match its checksum, so nothing was changed."), "{}", out.0.borrow());
+    assert_eq!(fs::read_to_string(home.join("app").join(executable_name("kumi"))).unwrap(), "earlier");
+    assert!(!home.join("app.new").exists());
+    assert!(!home.join("escaped.txt").exists());
+    assert!(!home.join("app.previous").exists());
+    assert!(!home.join("downloads/kumi.tar.gz").exists());
+
+    // Also confirm `tar` is never invoked at all when the checksum mismatches.
+    let (mut checked, _) = io(&env);
+    checked.fetcher = Some(Rc::new(Serve { manifest: wrong, bytes: tampered, status: 200, offline: false, calls: RefCell::new(vec![]) }));
+    checked.run = Some(Rc::new(|cmd, _, _| async move { panic!("must not run {cmd} before SHA-256 matches") }.boxed_local()));
+    assert_eq!(update_installed(checked).await.unwrap(), 1);
+}
+
+/// Even when a bundle matches its manifest SHA-256, malicious archive members (`../`, absolute paths, symlinks,
+/// hardlinks, Windows drive prefixes) are rejected before `tar` runs or `app.new` is created.
+#[tokio::test]
+async fn malicious_archive_members_are_rejected_before_extraction() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = env(dir.path());
+    let home = Path::new(&env["KUMI_HOME"]);
+    put(home.join("app/package.json"), json!({"version":KUMI_VERSION}).to_string());
+    put(home.join("app").join(executable_name("kumi")), "earlier");
+    let cases: [(&str, Vec<u8>); 5] = [
+        ("parent traversal", crafted_tar_gz(&[("../escaped.txt", b'0', "", b"bad")])),
+        ("absolute path", crafted_tar_gz(&[("/tmp/kumi-escaped.txt", b'0', "", b"bad")])),
+        ("symlink", crafted_tar_gz(&[("kumi", b'0', "", b"ok"), ("evil", b'2', "/etc/passwd", b"")])),
+        ("hardlink", crafted_tar_gz(&[("kumi", b'0', "", b"ok"), ("evil", b'1', "kumi", b"")])),
+        ("windows drive prefix", crafted_tar_gz(&[("C:/escaped.txt", b'0', "", b"bad")])),
+    ];
+    for (label, bytes) in cases {
+        let mut good = manifest("99.0.0");
+        good["sha256"] = json!(hex::encode(Sha256::digest(&bytes)));
+        let (mut updated, out) = io(&env);
+        updated.fetcher = Some(Rc::new(Serve { manifest: good, bytes, status: 200, offline: false, calls: RefCell::new(vec![]) }));
+        updated.run = Some(Rc::new(move |cmd, _, _| async move { panic!("{label}: must not run {cmd}") }.boxed_local()));
+        assert_eq!(update_installed(updated).await.unwrap(), 1, "{label}: {}", out.0.borrow());
+        assert!(out.0.borrow().contains("Unpacking it failed:"), "{label}: {}", out.0.borrow());
+        assert!(!home.join("app.new").exists(), "{label}: app.new must not be created");
+        assert!(!home.join("escaped.txt").exists(), "{label}: traversal must not escape");
+        assert!(!home.join("downloads/kumi.tar.gz").exists(), "{label}: bundle cleaned up");
+        assert_eq!(fs::read_to_string(home.join("app").join(executable_name("kumi"))).unwrap(), "earlier");
+    }
+}
+
+/// A gzipped bundle named `.tar.xz` still passes SHA-256 verification, gzip magic member inspection, and unpacks
+/// cleanly from the verified file on systems whose tar auto-detects compression.
 #[cfg(not(windows))]
 #[tokio::test]
-async fn a_bundle_tar_cant_read_as_it_streams_is_unpacked_from_the_file() {
+async fn a_gzipped_bundle_named_xz_still_verifies_and_unpacks_from_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut env = env(dir.path());
     env.insert("KUMI_BUNDLE_XZ".into(), "1".into());
@@ -2967,10 +3043,6 @@ async fn a_bundle_tar_cant_read_as_it_streams_is_unpacked_from_the_file() {
     named_xz["sha256_xz"] = json!(hex::encode(Sha256::digest(&gz)));
     let (mut updated, out) = io(&env);
     updated.fetcher = Some(Rc::new(Serve { manifest: named_xz, bytes: gz, status: 200, offline: false, calls: RefCell::new(vec![]) }));
-    let from_file = unpacks_from_file();
     assert_eq!(update_installed(updated).await.unwrap(), 0, "{}", out.0.borrow());
     assert_eq!(version_of(home.join("app")), "99.0.0");
-    // GNU tar takes -J at its word and fails on gzip, so the file's unpacking took over; bsdtar looks, and read it.
-    let expected = if cfg!(target_os = "linux") { 1 } else { 0 };
-    assert_eq!(unpacks_from_file() - from_file, expected, "unpacked from the file this many times");
 }
