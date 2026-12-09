@@ -548,6 +548,38 @@ class Client(unittest.TestCase):
             runtime.Client([str(broken), "serve"], {"PATH": ""})
         self.assertEqual(needed.exception.code, "setup_needed")
 
+    def test_a_reply_arriving_between_answered_and_lock_never_wedges_unsettled(self):
+        client, _ = self.spawn()
+        self.initialize(client)
+        for ended in ("timeout", "interrupted"):
+            with self.subTest(ended=ended):
+                def race(done, timeout, interrupted, outcome=ended):
+                    # Let the reader thread deliver the reply via `_receive` before returning as if the wait
+                    # ended right before `_receive` ran.
+                    self.assertTrue(done.wait(10), "the fixture runtime answered")
+                    return outcome
+
+                with mock.patch.object(runtime, "_answered", side_effect=race):
+                    answer = client.request("tools/call", {"name": "status", "arguments": {}}, timeout=10)
+                self.assertFalse(client.unsettled, "an already-received reply must not stay in _abandoned")
+                self.assertEqual(answer["structuredContent"]["runtime"]["protocol"], runtime.RUNTIME_PROTOCOL)
+        cancelled = [m for m in support.requests(self.state) if m.get("method") == "notifications/cancelled"]
+        self.assertEqual(cancelled, [], "no cancellation is sent for a request whose reply already arrived")
+
+    def test_a_runtime_exit_between_answered_and_lock_never_wedges_unsettled(self):
+        client, _ = self.spawn("--exit-on", "change")
+        self.initialize(client)
+
+        def race(done, timeout, interrupted):
+            self.assertTrue(done.wait(10), "the runtime exited and woke the waiter")
+            return "timeout"
+
+        with mock.patch.object(runtime, "_answered", side_effect=race):
+            with self.assertRaises(runtime.Unavailable) as stopped:
+                client.request("tools/call", {"name": "change", "arguments": {"title": "x", "steps": []}}, timeout=10)
+        self.assertEqual(stopped.exception.code, "stopped")
+        self.assertFalse(client.unsettled)
+
 
 class Installed(unittest.TestCase):
     def setUp(self):

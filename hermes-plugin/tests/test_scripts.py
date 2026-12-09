@@ -4,9 +4,12 @@ runtime's refusals before anyone is asked, the approval's words on each surface,
 events."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -245,6 +248,200 @@ class Scripts(unittest.TestCase):
                               result="Denied by the user.", status="error", session_id="s1")
         settled = [payload["outcome"] for event, payload in self.events if event == "script.settled"]
         self.assertEqual(settled[-2:], ["ran", "denied"])
+
+    def test_concurrent_processes_preserve_taint_and_subagent_monotonically(self):
+        trust_path = self.data / scripts.TRUST_FILE
+        script_file = Path(scripts.__file__).resolve()
+        worker = (
+            "import importlib.util, os, sys\n"
+            "from pathlib import Path\n"
+            "spec = importlib.util.spec_from_file_location('kumi_scripts', sys.argv[1])\n"
+            "mod = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(mod)\n"
+            "trust = mod.Trust(Path(sys.argv[2]))\n"
+            "role = sys.argv[3]\n"
+            "count = int(sys.argv[4])\n"
+            "print('ready', flush=True)\n"
+            "sys.stdin.readline()\n"
+            "for i in range(count):\n"
+            "    if role == 'clean':\n"
+            "        trust.first_turn(f'clean-{i}', surface='tui')\n"
+            "        trust.first_turn(f'race-taint-{i}', surface='tui')\n"
+            "        trust.first_turn(f'race-sub-{i}', surface='tui')\n"
+            "        trust.first_turn(f'uniq-{role}-{i}', surface='tui')\n"
+            "    elif role == 'clean2':\n"
+            "        trust.first_turn(f'race-taint-{i}', surface='tui')\n"
+            "        trust.first_turn(f'race-sub-{i}', surface='tui')\n"
+            "        trust.first_turn(f'uniq-{role}-{i}', surface='tui')\n"
+            "    elif role == 'taint':\n"
+            "        trust.taint(f'race-taint-{i}', 'web_search')\n"
+            "        trust.taint(f'race-sub-{i}', 'terminal')\n"
+            "        trust.taint(f'uniq-{role}-{i}', 'web_extract')\n"
+            "    elif role == 'subagent':\n"
+            "        trust.subagent(f'race-sub-{i}')\n"
+            "        trust.subagent(f'uniq-{role}-{i}')\n"
+            "        trust.taint(f'race-taint-{i}', 'browser_exec')\n"
+        )
+        count = 25
+        roles = ("clean", "clean2", "taint", "subagent")
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        children = []
+        def cleanup(proc):
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=5)
+
+        for role in roles:
+            child = subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", worker, str(script_file), str(trust_path), role, str(count)],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            )
+            self.addCleanup(cleanup, child)
+            children.append(child)
+        for child in children:
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+        for child in children:
+            child.stdin.write("go\n")
+            child.stdin.flush()
+        for child in children:
+            _, stderr = child.communicate(timeout=30)
+            self.assertEqual(child.returncode, 0, stderr)
+        fresh = scripts.Trust(trust_path)
+        for i in range(count):
+            self.assertEqual(fresh.state(f"clean-{i}"), (scripts.CLEAN, ""))
+            self.assertEqual(fresh.state(f"race-taint-{i}")[0], scripts.TAINTED,
+                             f"race-taint-{i} must never revert to clean under concurrent writes")
+            self.assertEqual(fresh.state(f"race-sub-{i}"), (scripts.SUBAGENT, "it's a delegated subagent"),
+                             f"race-sub-{i} must never downgrade from subagent")
+            self.assertEqual(fresh.state(f"uniq-clean-{i}"), (scripts.CLEAN, ""))
+            self.assertEqual(fresh.state(f"uniq-clean2-{i}"), (scripts.CLEAN, ""))
+            self.assertEqual(fresh.state(f"uniq-taint-{i}"), (scripts.TAINTED, "web_extract"))
+            self.assertEqual(fresh.state(f"uniq-subagent-{i}"), (scripts.SUBAGENT, "it's a delegated subagent"))
+        saved = json.loads(trust_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["version"], 1)
+
+        # While another process holds the OS lock, a writer that times out fails closed: clean isn't cached,
+        # taint stays enforced in memory, and disk isn't overwritten.
+        holder = (
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "with open(Path(sys.argv[1]), 'a+b') as handle:\n"
+            "    if os.name == 'nt':\n"
+            "        import msvcrt\n"
+            "        handle.seek(0)\n"
+            "        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)\n"
+            "    else:\n"
+            "        import fcntl\n"
+            "        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "    print('locked', flush=True)\n"
+            "    sys.stdin.readline()\n"
+        )
+        lock_path = trust_path.with_suffix(".lock")
+        locker = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", holder, str(lock_path)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        )
+        self.addCleanup(cleanup, locker)
+        self.assertEqual(locker.stdout.readline().strip(), "locked")
+        contended = scripts.Trust(trust_path, lock_wait=0.05)
+        with self.assertLogs(scripts.log, "WARNING"):
+            contended.first_turn("blocked-clean", surface="tui")
+            contended.taint("blocked-taint", "terminal")
+        self.assertEqual(contended.state("blocked-clean"), (scripts.TAINTED, scripts.NO_RECORD),
+                         "a failed clean write must fail closed")
+        self.assertEqual(contended.state("blocked-taint"), (scripts.TAINTED, "terminal"),
+                         "a failed taint write stays enforced in memory")
+        _, stderr = locker.communicate("release\n", timeout=10)
+        self.assertEqual(locker.returncode, 0, stderr)
+        contended.first_turn("after-lock", surface="tui")
+        reloaded = scripts.Trust(trust_path)
+        self.assertEqual(reloaded.state("blocked-taint"), (scripts.TAINTED, "terminal"),
+                         "unsaved taint flushes to disk once the lock clears")
+        self.assertEqual(reloaded.state("after-lock"), (scripts.CLEAN, ""))
+
+    def test_corrupt_or_unreadable_trust_file_is_never_wiped_and_fails_closed(self):
+        trust_path = self.data / scripts.TRUST_FILE
+        for bad in ("{not json", "[]", json.dumps({"version": 1, "sessions": "bad"}),
+                    json.dumps({"version": 99, "sessions": {}}),
+                    json.dumps({"version": 1, "sessions": {"s1": {"state": "unknown"}}})):
+            with self.subTest(bad=bad):
+                trust_path.write_text(bad, encoding="utf-8")
+                trust = scripts.Trust(trust_path)
+                with self.assertLogs(scripts.log, "WARNING"):
+                    self.assertEqual(trust.state("s1"), (scripts.TAINTED, scripts.UNREADABLE))
+                    trust.first_turn("s1", surface="tui")
+                    trust.taint("s2", "web_search")
+                    trust.subagent("child")
+                self.assertEqual(trust_path.read_text(encoding="utf-8"), bad, "corrupt trust file is never overwritten")
+                with self.assertLogs(scripts.log, "WARNING"):
+                    self.assertEqual(trust.state("s1"), (scripts.TAINTED, scripts.UNREADABLE),
+                                     "first_turn never turns a chat clean while the file is unreadable")
+                    self.assertEqual(trust.state("s2"), (scripts.TAINTED, "web_search"))
+                    self.assertEqual(trust.state("child"), (scripts.SUBAGENT, "it's a delegated subagent"))
+
+        # End-to-end under YOLO: corrupt trust file blocks scripts rather than resetting taint.
+        trust_path.write_text("{corrupt", encoding="utf-8")
+        self.bypassed = True
+        with self.assertLogs(scripts.log, "WARNING"):
+            self.start("corrupt-chat")
+            refused = self.hook(script(), session="corrupt-chat")
+        self.assertEqual(refused["action"], "block")
+        self.assertIn(scripts.UNREADABLE, refused["message"])
+        self.assertEqual(trust_path.read_text(encoding="utf-8"), "{corrupt")
+        self.assertEqual(scripts.asked_because(scripts.UNREADABLE),
+                         f"{scripts.UNREADABLE}, so it counts as having read outside content.")
+        self.assertEqual(scripts.refused_because(scripts.UNREADABLE), scripts.UNREADABLE)
+
+        # Transient OSError preserves existing taint on disk and never lets cached clean survive unreadable disk.
+        trust_path.unlink()
+        trust = scripts.Trust(trust_path)
+        trust.first_turn("kept-clean", surface="tui")
+        trust.first_turn("kept-tainted", surface="tui")
+        trust.taint("kept-tainted", "web_extract")
+        trust.subagent("kept-sub")
+        original = trust_path.read_text(encoding="utf-8")
+
+        real_open = open
+
+        def fail_trust_read(file, mode="r", *args, **kwargs):
+            if Path(file) == trust_path and "r" in mode:
+                raise PermissionError("simulated transient read failure")
+            return real_open(file, mode, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=fail_trust_read), self.assertLogs(scripts.log, "WARNING"):
+            trust._read_at = scripts._UNLOADED  # force re-read across the simulated transient outage
+            self.assertEqual(trust.state("kept-clean"), (scripts.TAINTED, scripts.UNREADABLE),
+                             "cached clean fails closed when the file can't be read")
+            self.assertEqual(trust.state("kept-tainted"), (scripts.TAINTED, "web_extract"))
+            self.assertEqual(trust.state("kept-sub"), (scripts.SUBAGENT, "it's a delegated subagent"))
+            trust.first_turn("kept-tainted", surface="tui")
+            trust.first_turn("during-outage-clean", surface="tui")
+            trust.taint("during-outage-taint", "terminal")
+            self.assertEqual(trust.state("during-outage-clean"), (scripts.TAINTED, scripts.UNREADABLE))
+            self.assertEqual(trust.state("during-outage-taint"), (scripts.TAINTED, "terminal"))
+        self.assertEqual(trust_path.read_text(encoding="utf-8"), original,
+                         "transient read error never overwrites prior taint records")
+        # Once readable again, prior taint on disk and strict in-memory updates both stand.
+        self.assertEqual(trust.state("kept-tainted"), (scripts.TAINTED, "web_extract"))
+        self.assertEqual(trust.state("kept-sub"), (scripts.SUBAGENT, "it's a delegated subagent"))
+        self.assertEqual(trust.state("during-outage-taint"), (scripts.TAINTED, "terminal"))
+        trust.first_turn("after-outage", surface="tui")
+        fresh = scripts.Trust(trust_path)
+        self.assertEqual(fresh.state("kept-tainted"), (scripts.TAINTED, "web_extract"))
+        self.assertEqual(fresh.state("kept-sub"), (scripts.SUBAGENT, "it's a delegated subagent"))
+        self.assertEqual(fresh.state("during-outage-taint"), (scripts.TAINTED, "terminal"))
+        self.assertEqual(fresh.state("after-outage"), (scripts.CLEAN, ""))
+
+        if os.name == "posix" and os.geteuid() != 0:
+            trust_path.chmod(0o000)
+            self.addCleanup(lambda: trust_path.chmod(0o600) if trust_path.exists() else None)
+            with self.assertLogs(scripts.log, "WARNING"):
+                self.assertEqual(trust.state("kept-clean"), (scripts.TAINTED, scripts.UNREADABLE),
+                                 "chmod 000 invalidates cached clean via st_mode")
+                trust.first_turn("chmod-chat", surface="tui")
+                self.assertEqual(trust.state("chmod-chat"), (scripts.TAINTED, scripts.UNREADABLE))
+            trust_path.chmod(0o600)
+            self.assertEqual(scripts.Trust(trust_path).state("kept-tainted"), (scripts.TAINTED, "web_extract"))
 
 
 if __name__ == "__main__":

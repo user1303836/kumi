@@ -26,6 +26,8 @@ device's canonical spec is kept the same way, as `<sha256>.device.json` (CC-22, 
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -34,7 +36,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Iterator
 
 log = logging.getLogger(__name__)
 
@@ -61,10 +63,20 @@ LOCAL_TOOLS = frozenset({"write_file", "patch", "todo_list", "clarify", "skills_
 LOCAL_SURFACES = frozenset({"cli", "tui", "desktop", "acp"})
 
 CLEAN, TAINTED, SUBAGENT = "clean", "tainted", "subagent"
+_RANK = {CLEAN: 0, TAINTED: 1, SUBAGENT: 2}
 NO_RECORD = "Kumi didn't see this chat start"
 UNNAMED = "Hermes didn't name this chat"
 MESSAGING = "it's a messaging chat"
+UNREADABLE = "Kumi couldn't read its record of this chat"
 KEPT = 4000  # sessions remembered; the oldest go first, and a forgotten chat counts as tainted (fail-closed)
+LOCK_WAIT_S = 2.0
+_LOCK_POLL_S = 0.02
+_LOCK_CONTENDED = frozenset({
+    errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EINTR,
+    getattr(errno, "EWOULDBLOCK", errno.EAGAIN),
+    getattr(errno, "EDEADLOCK", errno.EDEADLK),
+})
+_UNLOADED = object()
 # In the plugin's data: the record of which chats read outside content (outside `state/`, whose top-level JSON files are
 # the runtime's snapshots), and the code each approval names, which Desktop's pane reads.
 TRUST_FILE = "script-trust.json"
@@ -76,14 +88,14 @@ def asked_because(why: str) -> str:
     a device never runs while Hermes's approvals are off."""
     if why == MESSAGING:
         return "This is a messaging chat."
-    if why in (NO_RECORD, UNNAMED):
+    if why in (NO_RECORD, UNNAMED, UNREADABLE):
         return f"{why}, so it counts as having read outside content."
     return f"This chat read outside content ({why})."
 
 
 def refused_because(why: str) -> str:
     """Why a chat counts as having read outside content, inside a refusal's parentheses."""
-    return why if why in (MESSAGING, NO_RECORD, UNNAMED) else f"it read outside content: {why}"
+    return why if why in (MESSAGING, NO_RECORD, UNNAMED, UNREADABLE) else f"it read outside content: {why}"
 
 
 def sha256(code: str) -> str:
@@ -104,49 +116,151 @@ def taints(tool: str) -> str | None:
     return tool
 
 
+def _rank(entry: dict | None) -> int:
+    return _RANK[entry["state"]] if entry is not None else -1
+
+
+def _stricter(current: dict | None, incoming: dict | None) -> dict | None:
+    """The stricter of two records for one chat (`subagent > tainted > clean`); equal rank keeps `current`."""
+    if current is None:
+        return dict(incoming) if incoming is not None else None
+    if incoming is None:
+        return dict(current)
+    return dict(incoming) if _RANK[incoming["state"]] > _RANK[current["state"]] else dict(current)
+
+
+def _merge(base: dict[str, dict], extra: dict[str, dict]) -> dict[str, dict]:
+    merged = {key: dict(value) for key, value in base.items()}
+    for key, value in extra.items():
+        merged[key] = _stricter(merged.get(key), value)
+    return merged
+
+
+def _at(entry: dict) -> int | float:
+    at = entry.get("at")
+    return at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0
+
+
+def _prune(sessions: dict[str, dict]) -> None:
+    if len(sessions) > KEPT:
+        order = sorted(sessions, key=lambda key: (1 if sessions[key]["state"] == SUBAGENT else 0, _at(sessions[key])))
+        for key in order[:len(sessions) - KEPT]:
+            del sessions[key]
+
+
+def _parse_sessions(text: str) -> dict[str, dict]:
+    data = json.loads(text)
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+        raise ValueError("unrecognized script trust version")
+    sessions = data.get("sessions")
+    if not isinstance(sessions, dict):
+        raise ValueError("unrecognized script trust sessions")
+    parsed: dict[str, dict] = {}
+    for key, value in sessions.items():
+        if not isinstance(key, str) or not key or not isinstance(value, dict) or value.get("state") not in _RANK:
+            raise ValueError("unrecognized script trust entry")
+        parsed[key] = dict(value)
+    return parsed
+
+
 class Trust:
     """Each chat's provenance (CC-19 19a–19c, r1), kept in the plugin's data so a restart doesn't clean a chat. One
-    lock for the file; a failure to write leaves the chat as the stricter of what was known. Another Hermes process
-    (the gateway, a terminal resuming the same chat) may write it too, so it's read again whenever it changed."""
+    thread lock and one OS lock (`script-trust.lock`) serialize writes across Hermes processes (the gateway, a
+    terminal resuming the same chat), reloading and monotonically merging (`subagent > tainted > clean`) before an
+    atomic replace. An unreadable or corrupt file is never overwritten, and every chat fails closed."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, lock_wait: float = LOCK_WAIT_S):
         self._path = path
+        self._lock_path = path.with_suffix(".lock") if path.suffix != ".lock" else path.with_name(f"{path.name}.lock")
+        self._lock_wait = lock_wait
         self._lock = threading.Lock()
-        self._sessions: dict[str, dict] | None = None
-        self._read_at: tuple[int, ...] | None = None  # the file as it was when it was last read: see `_stamp`
+        self._sessions: dict[str, dict] = {}
+        self._unsaved: dict[str, dict] = {}  # stricter-than-clean records not yet persisted after a read/write failure
+        self._read_at: tuple[int, ...] | None | object = _UNLOADED  # the file as it was when last read: see `_stamp`
+        self._unreadable = False
 
-    def _stamp(self) -> tuple[int, ...] | None:
-        """Which file is there, and its size and time. Windows stamps a file's time by its clock's tick, so two writes
-        can share one; each write replaces the file with a new one (`_save`), which the file's id tells apart."""
+    def _stamp(self) -> tuple[int, ...] | None | object:
+        """Which file is there, and its size, time and mode. Windows stamps a file's time by its clock's tick, so two
+        writes can share one; each write replaces the file with a new one (`_write_disk`), which the file's id tells
+        apart."""
         try:
-            stat = self._path.stat()
-        except OSError:
+            info = self._path.stat()
+        except FileNotFoundError:
             return None
-        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+        except OSError:
+            return _UNLOADED
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode
 
-    def _load(self) -> dict[str, dict]:
+    def _read_disk(self) -> tuple[dict[str, dict], tuple[int, ...] | None, bool]:
+        try:
+            with open(self._path, "r", encoding="utf-8") as file:
+                info = os.fstat(file.fileno())
+                text = file.read()
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
+            return _parse_sessions(text), stamp, False
+        except FileNotFoundError:
+            return {}, None, False
+        except (OSError, ValueError, RecursionError):
+            log.warning("Kumi couldn't read its record of which chats read outside content: every chat counts as "
+                        "having read some", exc_info=True)
+            return {}, None, True
+
+    def _mark_unreadable(self) -> None:
+        self._sessions = {key: value for key, value in self._sessions.items() if value["state"] != CLEAN}
+        self._read_at = _UNLOADED
+        self._unreadable = True
+
+    def _remember_strict(self, session: str, entry: dict) -> None:
+        self._unsaved[session] = _stricter(self._unsaved.get(session), entry)
+        _prune(self._unsaved)
+
+    def _refresh(self) -> None:
         changed = self._stamp()
-        if self._sessions is None or changed != self._read_at:
-            try:
-                data = json.loads(self._path.read_text(encoding="utf-8"))
-                sessions = data.get("sessions") if isinstance(data, dict) else None
-                self._sessions = {key: value for key, value in (sessions or {}).items()
-                                  if isinstance(key, str) and isinstance(value, dict)
-                                  and value.get("state") in (CLEAN, TAINTED, SUBAGENT)}
-            except FileNotFoundError:
-                self._sessions = {}
-            except (OSError, ValueError):
-                log.warning("Kumi couldn't read its record of which chats read outside content: every chat counts as "
-                            "having read some", exc_info=True)
-                self._sessions = {}
-            self._read_at = changed
-        return self._sessions
+        if (not self._unreadable and self._read_at is not _UNLOADED
+                and changed is not _UNLOADED and changed == self._read_at):
+            return
+        disk, stamp, unreadable = self._read_disk()
+        if unreadable:
+            self._mark_unreadable()
+            return
+        self._sessions = disk
+        self._read_at = stamp
+        self._unreadable = False
 
-    def _save(self) -> None:
-        sessions = self._load()
-        if len(sessions) > KEPT:
-            for key in sorted(sessions, key=lambda key: sessions[key].get("at", 0))[:len(sessions) - KEPT]:
-                del sessions[key]
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """An exclusive OS lock beside `self._path` (flock, or msvcrt on Windows), released by the OS if the process
+        dies. Waits up to `self._lock_wait` for another write."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._lock_path, "a+b") as handle:
+            deadline = time.monotonic() + self._lock_wait
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as failure:
+                    if failure.errno not in _LOCK_CONTENDED:
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Kumi's script trust record is busy with another change") from None
+                    time.sleep(_LOCK_POLL_S)
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _write_disk(self, sessions: dict[str, dict]) -> None:
+        _prune(sessions)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix=".script-trust-", dir=self._path.parent)
         try:
@@ -157,48 +271,70 @@ class Trust:
             Path(temporary).unlink(missing_ok=True)
             raise
 
-    def _set(self, session: str, state: str, why: str) -> None:
-        self._load()[session] = {"state": state, "why": why, "at": int(time.time() * 1000)}
-        try:
-            self._save()
-        except OSError:
-            log.warning("Kumi couldn't keep its record that a chat read outside content", exc_info=True)
+    def _update(self, session: str, state: str, why: str) -> None:
+        entry = {"state": state, "why": why, "at": int(time.time() * 1000)}
+        with self._lock:
+            if (not self._unsaved and not self._unreadable
+                    and self._read_at is not _UNLOADED and self._read_at == self._stamp()
+                    and _rank(self._sessions.get(session)) >= _RANK[state]):
+                return
+            try:
+                with self._locked():
+                    disk, stamp, unreadable = self._read_disk()
+                    if unreadable:
+                        self._mark_unreadable()
+                        if state != CLEAN:
+                            self._remember_strict(session, entry)
+                        return
+                    merged = _merge(disk, self._unsaved)
+                    merged[session] = _stricter(merged.get(session), entry)
+                    if merged == disk:
+                        self._sessions = disk
+                        self._read_at = stamp
+                        self._unreadable = False
+                        self._unsaved.clear()
+                        return
+                    self._write_disk(merged)
+                    self._sessions = merged
+                    self._read_at = self._stamp()
+                    self._unreadable = False
+                    self._unsaved.clear()
+            except OSError:
+                if state != CLEAN:
+                    self._remember_strict(session, entry)
+                log.warning("Kumi couldn't keep its record that a chat read outside content", exc_info=True)
 
     def first_turn(self, session: Any, *, surface: str) -> None:
         """A chat's first turn (Hermes's `pre_llm_call` with `is_first_turn`): clean, unless it's a messaging chat.
         A chat Kumi already knows keeps what it has."""
         if not isinstance(session, str) or not session:
             return
-        with self._lock:
-            if session in self._load():
-                return
-            if surface in LOCAL_SURFACES:
-                self._set(session, CLEAN, "")
-            else:
-                self._set(session, TAINTED, MESSAGING)
+        if surface in LOCAL_SURFACES:
+            self._update(session, CLEAN, "")
+        else:
+            self._update(session, TAINTED, MESSAGING)
 
     def taint(self, session: Any, why: str) -> None:
         if not isinstance(session, str) or not session:
             return
-        with self._lock:
-            known = self._load().get(session)
-            if known is not None and known["state"] != CLEAN:
-                return
-            self._set(session, TAINTED, why)
+        self._update(session, TAINTED, why)
 
     def subagent(self, session: Any) -> None:
         if isinstance(session, str) and session:
-            with self._lock:
-                self._set(session, SUBAGENT, "it's a delegated subagent")
+            self._update(session, SUBAGENT, "it's a delegated subagent")
 
     def state(self, session: Any) -> tuple[str, str]:
         """(clean, tainted or subagent; why). A chat Kumi has no record of counts as tainted (r1)."""
         if not isinstance(session, str) or not session:
             return TAINTED, UNNAMED
         with self._lock:
-            known = self._load().get(session)
+            self._refresh()
+            known = _stricter(self._sessions.get(session), self._unsaved.get(session))
+            unreadable = self._unreadable
         if known is None:
-            return TAINTED, NO_RECORD
+            return TAINTED, UNREADABLE if unreadable else NO_RECORD
+        if unreadable and known["state"] == CLEAN:
+            return TAINTED, UNREADABLE
         return known["state"], str(known.get("why") or "")
 
 

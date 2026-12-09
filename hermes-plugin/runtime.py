@@ -442,15 +442,19 @@ class Client:
             ended = _answered(pending.done, timeout, interrupted)
             if ended is not None:
                 with self._lock:
-                    self._abandoned.add(ident)
-                stopped = ended == "interrupted"
-                self.notify("notifications/cancelled", {"requestId": ident, "reason": "The producer stopped the turn"
-                                                        if stopped else "Hermes stopped waiting"})
-                if stopped:
-                    raise Unavailable("interrupted", f"The producer stopped Kumi's {method}; it was cancelled, and "
-                                                     "what it did is unknown.")
-                raise Unavailable("timeout", f"Kumi didn't answer {method} within {timeout:g} s; it was cancelled, and "
-                                             "what it did is unknown.")
+                    settled = pending.done.is_set() or self._gone is not None
+                    if not settled:
+                        self._pending.pop(ident, None)
+                        self._abandoned.add(ident)
+                if not settled:
+                    stopped = ended == "interrupted"
+                    self.notify("notifications/cancelled", {"requestId": ident, "reason": "The producer stopped the turn"
+                                                            if stopped else "Hermes stopped waiting"})
+                    if stopped:
+                        raise Unavailable("interrupted", f"The producer stopped Kumi's {method}; it was cancelled, and "
+                                                         "what it did is unknown.")
+                    raise Unavailable("timeout", f"Kumi didn't answer {method} within {timeout:g} s; it was cancelled, and "
+                                                 "what it did is unknown.")
         finally:
             with self._lock:
                 self._pending.pop(ident, None)
@@ -528,12 +532,13 @@ class Client:
     def _receive(self, message: dict) -> None:
         method = message.get("method")
         if method is None:
+            ident = message.get("id")
             with self._lock:
-                pending = self._pending.get(message.get("id"))
-                self._abandoned.discard(message.get("id"))
-            if pending is not None:
-                pending.result, pending.error = message.get("result"), message.get("error")
-                pending.done.set()
+                pending = self._pending.pop(ident, None)
+                self._abandoned.discard(ident)
+                if pending is not None and not pending.done.is_set():
+                    pending.result, pending.error = message.get("result"), message.get("error")
+                    pending.done.set()
         elif "id" in message:
             # A request from the runtime: Hermes's plugin offers no client features beyond answering a ping.
             if method == "ping":
@@ -556,12 +561,13 @@ class Client:
         with self._lock:
             self._gone = reason
             waiting = list(self._pending.values())
+            self._pending.clear()
             self._abandoned.clear()
             self._outbox.put(None)
-        for pending in waiting:
-            if not pending.done.is_set():  # an answer read before the end stands
-                pending.gone = reason
-                pending.done.set()
+            for pending in waiting:
+                if not pending.done.is_set():  # an answer read before the end stands
+                    pending.gone = reason
+                    pending.done.set()
         try:
             self._process.wait(self._exit_wait)
         except subprocess.TimeoutExpired:
