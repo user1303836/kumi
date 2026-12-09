@@ -14,6 +14,8 @@ pub mod guard;
 pub mod limits;
 pub mod live;
 
+use limits::MOST_DEPTH;
+
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Number(f64),
@@ -110,9 +112,20 @@ enum Statement {
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
+    depth: usize,
 }
 
 impl Parser {
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.depth >= MOST_DEPTH {
+            return Err(limits::too_deep());
+        }
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.at)
     }
@@ -155,104 +168,141 @@ impl Parser {
     }
 
     fn statement(&mut self) -> Result<Statement, String> {
-        if self.word("if") {
-            self.next()?;
-            self.expect("(")?;
-            let test = self.expression()?;
-            self.expect(")")?;
-            let then = self.block()?;
-            let otherwise = if self.word("else") {
-                self.next()?;
-                self.block()?
-            } else {
-                Vec::new()
-            };
-            return Ok(Statement::If(test, then, otherwise));
-        }
-        let target = self.name()?;
-        if target == "poke" {
-            self.expect("(")?;
-            let buffer = self.name()?;
-            self.expect(",")?;
-            let value = self.expression()?;
-            self.expect(",")?;
-            let index = self.expression()?;
-            // A channel (and more) may follow; the building blocks write channel 0.
-            while self.symbol(",") {
-                self.next()?;
-                self.expression()?;
+        self.deeper(|p| {
+            if p.word("if") {
+                p.next()?;
+                p.expect("(")?;
+                let test = p.expression()?;
+                p.expect(")")?;
+                let then = p.block()?;
+                let otherwise = if p.word("else") {
+                    p.next()?;
+                    p.block()?
+                } else {
+                    Vec::new()
+                };
+                return Ok(Statement::If(test, then, otherwise));
             }
-            self.expect(")")?;
-            self.expect(";")?;
-            return Ok(Statement::Poke(buffer, value, index));
-        }
-        let operator = match self.next()? {
-            Token::Symbol(symbol) if ["=", "+=", "-=", "*=", "/="].contains(&symbol.as_str()) => symbol,
-            other => return Err(format!("expected an assignment to {target}, not {other:?}")),
-        };
-        let value = self.expression()?;
-        self.expect(";")?;
-        Ok(Statement::Assign(target, operator, value))
+            let target = p.name()?;
+            if target == "poke" {
+                p.expect("(")?;
+                let buffer = p.name()?;
+                p.expect(",")?;
+                let value = p.expression()?;
+                p.expect(",")?;
+                let index = p.expression()?;
+                // A channel (and more) may follow; the building blocks write channel 0.
+                while p.symbol(",") {
+                    p.next()?;
+                    p.expression()?;
+                }
+                p.expect(")")?;
+                p.expect(";")?;
+                return Ok(Statement::Poke(buffer, value, index));
+            }
+            let operator = match p.next()? {
+                Token::Symbol(symbol) if ["=", "+=", "-=", "*=", "/="].contains(&symbol.as_str()) => symbol,
+                other => return Err(format!("expected an assignment to {target}, not {other:?}")),
+            };
+            let value = p.expression()?;
+            p.expect(";")?;
+            Ok(Statement::Assign(target, operator, value))
+        })
     }
 
     fn expression(&mut self) -> Result<Expr, String> {
-        let test = self.binary(0)?;
-        if self.symbol("?") {
-            self.next()?;
-            let yes = self.expression()?;
-            self.expect(":")?;
-            let no = self.expression()?;
-            return Ok(Expr::Choose(Box::new(test), Box::new(yes), Box::new(no)));
-        }
-        Ok(test)
+        self.expression_measured().map(|(expr, _)| expr)
     }
 
-    fn binary(&mut self, level: usize) -> Result<Expr, String> {
+    fn expression_measured(&mut self) -> Result<(Expr, usize), String> {
+        let (test, test_height) = self.binary(0)?;
+        if self.symbol("?") {
+            return self.deeper(|p| {
+                p.next()?;
+                let (yes, yes_height) = p.expression_measured()?;
+                p.expect(":")?;
+                let (no, no_height) = p.expression_measured()?;
+                let height = test_height.max(yes_height).max(no_height) + 1;
+                if p.depth - 1 + height > MOST_DEPTH {
+                    return Err(limits::too_deep());
+                }
+                Ok((Expr::Choose(Box::new(test), Box::new(yes), Box::new(no)), height))
+            });
+        }
+        Ok((test, test_height))
+    }
+
+    fn binary(&mut self, level: usize) -> Result<(Expr, usize), String> {
         const LEVELS: [&[&str]; 5] = [&["||"], &["&&"], &["<", "<=", ">", ">=", "==", "!="], &["+", "-"], &["*", "/", "%"]];
         if level == LEVELS.len() {
             return self.unary();
         }
-        let mut left = self.binary(level + 1)?;
+        let (mut left, mut height) = self.binary(level + 1)?;
         while let Some(Token::Symbol(symbol)) = self.peek().cloned() {
             if !LEVELS[level].contains(&symbol.as_str()) {
                 break;
             }
             self.next()?;
-            let right = self.binary(level + 1)?;
+            let (right, right_height) = self.binary(level + 1)?;
+            height = height.max(right_height) + 1;
+            if self.depth + height > MOST_DEPTH {
+                return Err(limits::too_deep());
+            }
             left = Expr::Binary(symbol, Box::new(left), Box::new(right));
         }
-        Ok(left)
+        Ok((left, height))
     }
 
-    fn unary(&mut self) -> Result<Expr, String> {
+    fn unary(&mut self) -> Result<(Expr, usize), String> {
         if self.symbol("-") {
-            self.next()?;
-            return Ok(Expr::Negate(Box::new(self.unary()?)));
+            return self.deeper(|p| {
+                p.next()?;
+                let (inner, height) = p.unary()?;
+                let height = height + 1;
+                if p.depth - 1 + height > MOST_DEPTH {
+                    return Err(limits::too_deep());
+                }
+                Ok((Expr::Negate(Box::new(inner)), height))
+            });
         }
         if self.symbol("!") {
-            self.next()?;
-            return Ok(Expr::Not(Box::new(self.unary()?)));
+            return self.deeper(|p| {
+                p.next()?;
+                let (inner, height) = p.unary()?;
+                let height = height + 1;
+                if p.depth - 1 + height > MOST_DEPTH {
+                    return Err(limits::too_deep());
+                }
+                Ok((Expr::Not(Box::new(inner)), height))
+            });
         }
         match self.next()? {
-            Token::Number(number) => Ok(Expr::Number(number)),
-            Token::Symbol(symbol) if symbol == "(" => {
-                let inner = self.expression()?;
-                self.expect(")")?;
-                Ok(inner)
-            }
-            Token::Word(word) if self.symbol("(") => {
-                self.next()?;
+            Token::Number(number) => Ok((Expr::Number(number), 1)),
+            Token::Symbol(symbol) if symbol == "(" => self.deeper(|p| {
+                let (inner, height) = p.expression_measured()?;
+                p.expect(")")?;
+                Ok((inner, height))
+            }),
+            Token::Word(word) if self.symbol("(") => self.deeper(|p| {
+                p.next()?;
                 let mut arguments = Vec::new();
-                while !self.symbol(")") {
-                    arguments.push(self.expression()?);
-                    if self.symbol(",") {
-                        self.next()?;
+                let mut max_arg = 0usize;
+                while !p.symbol(")") {
+                    let (arg, arg_height) = p.expression_measured()?;
+                    max_arg = max_arg.max(arg_height);
+                    arguments.push(arg);
+                    if p.symbol(",") {
+                        p.next()?;
                     }
                 }
-                self.expect(")")?;
-                Ok(Expr::Call(word, arguments))
-            }
-            Token::Word(word) => Ok(Expr::Name(word)),
+                p.expect(")")?;
+                let height = max_arg + 1;
+                if p.depth - 1 + height > MOST_DEPTH {
+                    return Err(limits::too_deep());
+                }
+                Ok((Expr::Call(word, arguments), height))
+            }),
+            Token::Word(word) => Ok((Expr::Name(word), 1)),
             other => Err(format!("unexpected {other:?}")),
         }
     }
@@ -359,7 +409,7 @@ impl Gen {
     /// The code's Params and Histories with their first values, and its statements. `delayed`: a History's new value
     /// lands at the next sample. Err says why the code can't run here.
     pub fn new(code: &str, delayed: bool) -> Result<Gen, String> {
-        let mut parser = Parser { tokens: tokens(code)?, at: 0 };
+        let mut parser = Parser { tokens: tokens(code)?, at: 0, depth: 0 };
         let mut gen = Gen {
             buffers: Vec::new(),
             names: Vec::new(),
@@ -386,7 +436,7 @@ impl Gen {
                 loop {
                     let name = parser.name()?;
                     parser.expect("(")?;
-                    let first = eval_constant(&parser.expression()?)?;
+                    let first = eval_constant(&parser.expression()?, 0)?;
                     // A Param's settings (min=…, max=…) aren't used here.
                     while parser.symbol(",") {
                         parser.next()?;
@@ -412,7 +462,7 @@ impl Gen {
                 statements.push(parser.statement()?);
             }
         }
-        gen.body = statements.iter().map(|statement| gen.step(statement)).collect::<Result<_, _>>()?;
+        gen.body = statements.iter().map(|statement| gen.step(statement, 0)).collect::<Result<_, _>>()?;
         Ok(gen)
     }
 
@@ -444,10 +494,13 @@ impl Gen {
         }
     }
 
-    fn step(&mut self, statement: &Statement) -> Result<Step, String> {
+    fn step(&mut self, statement: &Statement, depth: usize) -> Result<Step, String> {
+        if depth > MOST_DEPTH {
+            return Err(limits::too_deep());
+        }
         Ok(match statement {
             Statement::Assign(target, operator, value) => {
-                let value = self.op(value)?;
+                let value = self.op(value, depth + 1)?;
                 let code = match operator.as_str() {
                     "=" => 0,
                     "+=" => 1,
@@ -462,38 +515,43 @@ impl Gen {
                 Step::Assign(target, code, value)
             }
             Statement::If(test, then, otherwise) => {
-                let test = self.op(test)?;
-                let then = then.iter().map(|statement| self.step(statement)).collect::<Result<_, _>>()?;
-                let otherwise = otherwise.iter().map(|statement| self.step(statement)).collect::<Result<_, _>>()?;
+                let test = self.op(test, depth + 1)?;
+                let then = then.iter().map(|statement| self.step(statement, depth + 1)).collect::<Result<_, _>>()?;
+                let otherwise = otherwise.iter().map(|statement| self.step(statement, depth + 1)).collect::<Result<_, _>>()?;
                 Step::If(test, then, otherwise)
             }
             Statement::Poke(buffer, value, index) => {
                 let at = self.buffers.iter().position(|(name, _)| name == buffer).ok_or_else(|| format!("no Buffer {buffer}"))?;
-                Step::Poke(at, self.op(value)?, self.op(index)?)
+                Step::Poke(at, self.op(value, depth + 1)?, self.op(index, depth + 1)?)
             }
         })
     }
 
-    fn op(&mut self, expr: &Expr) -> Result<Op, String> {
+    fn op(&mut self, expr: &Expr, depth: usize) -> Result<Op, String> {
+        if depth > MOST_DEPTH {
+            return Err(limits::too_deep());
+        }
         Ok(match expr {
             Expr::Number(number) => Op::Number(*number),
             Expr::Name(name) => Op::Read(self.name(name, false)?),
-            Expr::Not(inner) => Op::Not(Box::new(self.op(inner)?)),
-            Expr::Negate(inner) => Op::Negate(Box::new(self.op(inner)?)),
-            Expr::Choose(test, yes, no) => Op::Choose(Box::new(self.op(test)?), Box::new(self.op(yes)?), Box::new(self.op(no)?)),
+            Expr::Not(inner) => Op::Not(Box::new(self.op(inner, depth + 1)?)),
+            Expr::Negate(inner) => Op::Negate(Box::new(self.op(inner, depth + 1)?)),
+            Expr::Choose(test, yes, no) => {
+                Op::Choose(Box::new(self.op(test, depth + 1)?), Box::new(self.op(yes, depth + 1)?), Box::new(self.op(no, depth + 1)?))
+            }
             Expr::Binary(operator, left, right) => {
                 const OPERATORS: [&str; 13] = ["+", "-", "*", "/", "%", "<", "<=", ">", ">=", "==", "!=", "&&", "||"];
                 let code = OPERATORS.iter().position(|known| known == operator).ok_or_else(|| format!("no operator {operator}"))? as u8;
-                Op::Binary(code, Box::new(self.op(left)?), Box::new(self.op(right)?))
+                Op::Binary(code, Box::new(self.op(left, depth + 1)?), Box::new(self.op(right, depth + 1)?))
             }
             Expr::Call(name, arguments) if name == "dcblock" && arguments.len() == 1 => {
                 self.dcblocks.push(DcBlock::default());
-                Op::DcBlock(self.dcblocks.len() - 1, Box::new(self.op(&arguments[0])?))
+                Op::DcBlock(self.dcblocks.len() - 1, Box::new(self.op(&arguments[0], depth + 1)?))
             }
             Expr::Call(name, arguments) => {
                 let function = Function::of(name, arguments.len())
                     .ok_or_else(|| format!("{name} with {} arguments isn't an operator Kumi's interpreter runs", arguments.len()))?;
-                Op::Call(function, arguments.iter().map(|argument| self.op(argument)).collect::<Result<_, _>>()?)
+                Op::Call(function, arguments.iter().map(|argument| self.op(argument, depth + 1)).collect::<Result<_, _>>()?)
             }
         })
     }
@@ -513,7 +571,7 @@ impl Gen {
         }
         let mut run = Run { inputs, outputs: vec![0.0; outputs], set: vec![false; self.names.len()], pending: Vec::new() };
         let body = std::mem::take(&mut self.body);
-        let ran = self.steps(&body, &mut run);
+        let ran = self.steps(&body, &mut run, 0);
         self.body = body;
         ran?;
         for (at, value) in run.pending {
@@ -522,18 +580,21 @@ impl Gen {
         Ok(run.outputs)
     }
 
-    fn steps(&mut self, body: &[Step], run: &mut Run) -> Result<(), String> {
+    fn steps(&mut self, body: &[Step], run: &mut Run, depth: usize) -> Result<(), String> {
+        if depth > MOST_DEPTH {
+            return Err(limits::too_deep());
+        }
         for step in body {
             match step {
                 Step::If(test, then, otherwise) => {
-                    if self.eval(test, run)? != 0.0 {
-                        self.steps(then, run)?;
+                    if self.eval(test, run, depth + 1)? != 0.0 {
+                        self.steps(then, run, depth + 1)?;
                     } else {
-                        self.steps(otherwise, run)?;
+                        self.steps(otherwise, run, depth + 1)?;
                     }
                 }
                 Step::Poke(at, value, index) => {
-                    let (value, index) = (self.eval(value, run)?, self.eval(index, run)?.floor());
+                    let (value, index) = (self.eval(value, run, depth + 1)?, self.eval(index, run, depth + 1)?.floor());
                     let buffer = &mut self.buffers[*at].1;
                     if !(index >= 0.0 && (index as usize) < buffer.len()) {
                         return Err(format!("poke past the buffer: {index}"));
@@ -541,7 +602,7 @@ impl Gen {
                     buffer[index as usize] = value;
                 }
                 Step::Assign(target, operator, value) => {
-                    let value = self.eval(value, run)?;
+                    let value = self.eval(value, run, depth + 1)?;
                     let value = match operator {
                         0 => value,
                         _ => {
@@ -583,22 +644,25 @@ impl Gen {
         }
     }
 
-    fn eval(&mut self, op: &Op, run: &Run) -> Result<f64, String> {
+    fn eval(&mut self, op: &Op, run: &Run, depth: usize) -> Result<f64, String> {
+        if depth > MOST_DEPTH {
+            return Err(limits::too_deep());
+        }
         let truth = |value: bool| if value { 1.0 } else { 0.0 };
         Ok(match op {
             Op::Number(number) => *number,
             Op::Read(name) => self.read(*name, run)?,
-            Op::Negate(inner) => -self.eval(inner, run)?,
-            Op::Not(inner) => truth(self.eval(inner, run)? == 0.0),
+            Op::Negate(inner) => -self.eval(inner, run, depth + 1)?,
+            Op::Not(inner) => truth(self.eval(inner, run, depth + 1)? == 0.0),
             Op::Choose(test, yes, no) => {
-                if self.eval(test, run)? != 0.0 {
-                    self.eval(yes, run)?
+                if self.eval(test, run, depth + 1)? != 0.0 {
+                    self.eval(yes, run, depth + 1)?
                 } else {
-                    self.eval(no, run)?
+                    self.eval(no, run, depth + 1)?
                 }
             }
             Op::Binary(operator, left, right) => {
-                let (a, b) = (self.eval(left, run)?, self.eval(right, run)?);
+                let (a, b) = (self.eval(left, run, depth + 1)?, self.eval(right, run, depth + 1)?);
                 match operator {
                     0 => a + b,
                     1 => a - b,
@@ -618,7 +682,7 @@ impl Gen {
             }
             Op::DcBlock(at, inner) => {
                 // genlib's dcblock: y = x - x1 + 0.9997·y1.
-                let x = self.eval(inner, run)?;
+                let x = self.eval(inner, run, depth + 1)?;
                 let state = &mut self.dcblocks[*at];
                 let y = x - state.x1 + state.y1 * 0.9997;
                 *state = DcBlock { x1: x, y1: y };
@@ -627,7 +691,7 @@ impl Gen {
             Op::Call(function, arguments) => {
                 let mut values = [0.0; 3];
                 for (value, argument) in values.iter_mut().zip(arguments) {
-                    *value = self.eval(argument, run)?;
+                    *value = self.eval(argument, run, depth + 1)?;
                 }
                 let [a, b, c] = values;
                 match function {
@@ -680,10 +744,13 @@ fn maximum(x: f64, y: f64) -> f64 {
     }
 }
 
-fn eval_constant(expr: &Expr) -> Result<f64, String> {
+fn eval_constant(expr: &Expr, depth: usize) -> Result<f64, String> {
+    if depth > MOST_DEPTH {
+        return Err(limits::too_deep());
+    }
     match expr {
         Expr::Number(number) => Ok(*number),
-        Expr::Negate(inner) => Ok(-eval_constant(inner)?),
+        Expr::Negate(inner) => Ok(-eval_constant(inner, depth + 1)?),
         other => Err(format!("a declaration's value is a number, not {other:?}")),
     }
 }
@@ -758,5 +825,40 @@ mod tests {
         }
         assert!(Gen::new("Param p(1);\nout1 = p;\n", false).unwrap().set("q", 1.0).is_err());
         assert!(Gen::new("out2 = 1;\n", false).unwrap().tick(&[], 1).is_err(), "fewer outlets than the code sends");
+    }
+
+    #[test]
+    fn deeply_nested_code_returns_an_error_never_a_stack_overflow() {
+        let expected = format!("nests past the {MOST_DEPTH} levels");
+        let combined = format!("out1 = {}1{};\n", "(".repeat(32), ") + 1 + 1 + 1".repeat(32));
+        for code in [
+            format!("{}out1 = in1;{}", "if (1) { ".repeat(4000), " }".repeat(4000)),
+            format!("{}out1 = in1;\n", "if (1) ".repeat(4000)),
+            format!("if (in1) out1 = 1; {}else out1 = 0;\n", "else if (in1) out1 = 1; ".repeat(4000)),
+            format!("out1 = {}in1{};\n", "(".repeat(4000), ")".repeat(4000)),
+            format!("out1 = {}", "(".repeat(4000)),
+            format!("out1 = {}in1;\n", "-".repeat(4000)),
+            format!("out1 = {}in1;\n", "!".repeat(4000)),
+            format!("Param p({}1);\nout1 = p;\n", "-".repeat(4000)),
+            format!("out1 = {}in1{};\n", "abs(".repeat(4000), ")".repeat(4000)),
+            format!("out1 = {}0;\n", "in1 ? 1 : ".repeat(4000)),
+            format!("out1 = {};\n", vec!["1"; 4000].join(" + ")),
+            combined,
+        ] {
+            let err = Gen::new(&code, false).err().unwrap_or_else(|| panic!("expected Err for len {}", code.len()));
+            assert!(err.contains(&expected), "{err:?}");
+        }
+        // Bare braces are already rejected as syntax errors without recursing.
+        let bare_braces = format!("{}out1 = in1;{}", "{".repeat(4000), "}".repeat(4000));
+        assert!(Gen::new(&bare_braces, false).is_err());
+
+        // Legitimate nesting within MOST_DEPTH still parses and ticks cleanly.
+        let mut branches = String::from("if (in1 < 0) { out1 = 0; }\n");
+        for i in 1..16 {
+            branches.push_str(&format!("else if (in1 < {i}) {{ out1 = {i}; }}\n"));
+        }
+        branches.push_str("else { out1 = 16; }\n");
+        let mut gen = Gen::new(&branches, false).unwrap();
+        assert_eq!(gen.tick(&[5.5], 1).unwrap(), vec![6.0]);
     }
 }
