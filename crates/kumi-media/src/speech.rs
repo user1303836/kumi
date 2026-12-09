@@ -1,5 +1,8 @@
 //! whisper.cpp speech transcription on this computer.
-use crate::{captions::Cue, programs::VideoFailure};
+use crate::{
+    captions::Cue,
+    programs::{strip_windows_verbatim_prefix, VideoFailure},
+};
 use kumi_common::{
     abort::{Signal, SignalExt},
     js::{
@@ -93,11 +96,18 @@ pub async fn transcribe(whisper: &str, model: &str, wav: &str, options: Transcri
     } else {
         "auto"
     };
+    let whisper = strip_windows_verbatim_prefix(whisper);
+    let model = strip_windows_verbatim_prefix(model);
+    let wav_arg = strip_windows_verbatim_prefix(wav);
+    let out_arg = strip_windows_verbatim_prefix(&out);
     // One guess at each step (`-bs 1`) rather than whisper.cpp's beam of five: a tutorial's words come
     // out the same, in about two-thirds of the time. A stretch it's unsure of is still tried five ways.
     // Its threads stay its own default (up to 4), leaving Live the rest.
     let mut args: Vec<String> =
-        ["-m", model, "-f", wav, "-oj", "-of", &out, "-pp", "-sns", "-bs", "1", "-l", language].into_iter().map(str::to_string).collect();
+        ["-m", model.as_ref(), "-f", wav_arg.as_ref(), "-oj", "-of", out_arg.as_ref(), "-pp", "-sns", "-bs", "1", "-l", language]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
     if let Some(prompt) = options.prompt.as_deref().filter(|s| !s.is_empty()) {
         args.extend(["--prompt".into(), head(prompt, 600)]);
     }
@@ -105,12 +115,12 @@ pub async fn transcribe(whisper: &str, model: &str, wav: &str, options: Transcri
         args.extend(["-ac".into(), to_string(round(context).max(64.0))]);
     }
     if let Some(vad) = options.vad.filter(|s| !s.is_empty()) {
-        args.extend(["--vad".into(), "-vm".into(), vad]);
+        args.extend(["--vad".into(), "-vm".into(), strip_windows_verbatim_prefix(&vad).into_owned()]);
     }
     if let Some(signal) = &options.signal {
         signal.check()?;
     }
-    let mut command = tokio::process::Command::new(whisper);
+    let mut command = tokio::process::Command::new(whisper.as_ref());
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);

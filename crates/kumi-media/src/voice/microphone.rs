@@ -83,7 +83,8 @@ pub async fn list_microphones(ffmpeg: &str, platform: Option<&str>) -> Vec<Strin
         "win32" => vec!["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
         _ => return Vec::new(),
     };
-    let mut command = tokio::process::Command::new(ffmpeg);
+    let ffmpeg = crate::programs::strip_windows_verbatim_prefix(ffmpeg);
+    let mut command = tokio::process::Command::new(ffmpeg.as_ref());
     command.args(args).kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
@@ -295,7 +296,8 @@ pub fn start_capture(ffmpeg: &str, input: &[String]) -> Capture {
         changed: Arc::new(Notify::new()),
         stop_signal: Signal::new(),
     };
-    let mut command = tokio::process::Command::new(ffmpeg);
+    let ffmpeg = crate::programs::strip_windows_verbatim_prefix(ffmpeg);
+    let mut command = tokio::process::Command::new(ffmpeg.as_ref());
     command
         .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
         .args(input)

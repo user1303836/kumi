@@ -28,6 +28,9 @@ use tokio::process::Command;
 use kumi_types::disk::{low_disk, low_disk_with, MB};
 use kumi_types::system::{platform, process_env, system_program_default, Env, SystemProgram};
 
+mod path;
+pub(crate) use path::{ffmpeg_input_arg, strip_windows_verbatim_prefix, subprocess_path, subprocess_path_buf};
+
 /// A failure watching a video, said so the producer knows what to do.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -223,17 +226,19 @@ fn spawn_message(command: &str, error: &std::io::Error) -> String {
 pub async fn run<S: AsRef<OsStr>>(command: &str, args: &[S], options: RunOptions) -> Result<RunOutput, VideoFailure> {
     let timeout = Duration::from_millis(options.timeout_ms.unwrap_or(120_000));
     let max_buffer = options.max_buffer.unwrap_or(64 * 1024 * 1024);
+    let command = strip_windows_verbatim_prefix(command);
     let mut shown = command.to_string();
     for arg in args {
         shown.push(' ');
         shown.push_str(&arg.as_ref().to_string_lossy());
     }
-    let mut spawning = Command::new(command);
+    let mut spawning = Command::new(command.as_ref());
     spawning.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     if let Some(dir) = &options.isolated_dir {
-        spawning.current_dir(dir).env_clear().env("LC_ALL", "C");
+        let dir = subprocess_path_buf(dir);
+        spawning.current_dir(dir.as_ref()).env_clear().env("LC_ALL", "C");
         for name in ["HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP"] {
-            spawning.env(name, dir);
+            spawning.env(name, dir.as_ref());
         }
         #[cfg(windows)]
         for name in ["SystemRoot", "WINDIR"] {
@@ -247,7 +252,7 @@ pub async fn run<S: AsRef<OsStr>>(command: &str, args: &[S], options: RunOptions
         // windowsHide: no console window flashes up for the program.
         spawning.creation_flags(0x0800_0000);
     }
-    let mut child = spawning.spawn().map_err(|error| VideoFailure::other(spawn_message(command, &error)))?;
+    let mut child = spawning.spawn().map_err(|error| VideoFailure::other(spawn_message(&command, &error)))?;
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
     let mut out = Vec::new();
@@ -567,9 +572,11 @@ async fn fetch_yt_dlp(asset: &str, folder: &str, options: &ProgramOptions) -> Re
         mkdir_700(&unpacked).await?;
         // tar reads zip archives too (Windows has had it since 2018).
         if asset.ends_with(".zip") {
+            let fetched_arg = strip_windows_verbatim_prefix(&fetched);
+            let unpacked_arg = strip_windows_verbatim_prefix(&unpacked);
             run(
                 &system_program_default(SystemProgram::Tar),
-                &["-xf", &fetched, "-C", &unpacked],
+                &["-xf", fetched_arg.as_ref(), "-C", unpacked_arg.as_ref()],
                 RunOptions { timeout_ms: Some(120_000), signal: options.signal.clone(), ..Default::default() },
             )
             .await?;
@@ -659,7 +666,7 @@ async fn probe_runtimes(ytdlp: String) -> Option<Vec<String>> {
     }
     // Preserve the old installed app’s process.execPath before considering a system runtime.
     Some(match node_runtime::find_node(&process_env(), &home::home_dir().unwrap_or_default(), platform()) {
-        Some(node) => vec!["--js-runtimes".to_string(), format!("node:{node}")],
+        Some(node) => vec!["--js-runtimes".to_string(), format!("node:{}", strip_windows_verbatim_prefix(&node))],
         None => Vec::new(),
     })
 }
@@ -991,9 +998,11 @@ pub async fn find_ffmpeg(options: FfmpegOptions) -> Result<Option<String>, Video
         }
         mkdir_700(&unpacked).await?;
         // tar reads zip archives too (Windows has had it since 2018), and xz ones.
+        let archive_arg = strip_windows_verbatim_prefix(&archive);
+        let unpacked_arg = strip_windows_verbatim_prefix(&unpacked);
         run(
             &system_program_default(SystemProgram::Tar),
-            &["-xf", &archive, "-C", &unpacked],
+            &["-xf", archive_arg.as_ref(), "-C", unpacked_arg.as_ref()],
             RunOptions { timeout_ms: Some(300_000), signal: options.signal.clone(), ..Default::default() },
         )
         .await?;
@@ -1208,9 +1217,11 @@ pub async fn find_whisper(options: &ProgramOptions) -> Result<Option<String>, Vi
         }
         mkdir_700(&unpacked).await?;
         // tar reads zip archives too (Windows has had it since 2018).
+        let archive_arg = strip_windows_verbatim_prefix(&archive);
+        let unpacked_arg = strip_windows_verbatim_prefix(&unpacked);
         run(
             &system_program_default(SystemProgram::Tar),
-            &["-xf", &archive, "-C", &unpacked],
+            &["-xf", archive_arg.as_ref(), "-C", unpacked_arg.as_ref()],
             RunOptions { timeout_ms: Some(120_000), signal: options.signal.clone(), ..Default::default() },
         )
         .await?;
