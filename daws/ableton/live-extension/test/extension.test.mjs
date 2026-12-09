@@ -109,6 +109,26 @@ test("until its first signed request a connection's lines stay small, and there 
   const closed = new Promise((resolve) => stranger.socket.once("close", resolve));
   stranger.socket.write(`${"x".repeat(70 * 1024)}\n`);
   await closed;
+  // Unsigned, a leading newline followed by >64 KiB of trailing bytes in one chunk also closes the connection.
+  const trailing = await connect();
+  const trailingClosed = new Promise((resolve) => trailing.socket.once("close", resolve));
+  trailing.socket.write(`\n${"x".repeat(70 * 1024)}`);
+  await trailingClosed;
+  // Unsigned, a valid-sized invalid line plus an oversized tail across chunks also closes the connection.
+  const split = await connect();
+  const splitClosed = new Promise((resolve) => split.socket.once("close", resolve));
+  split.socket.write(`{}\n${"x".repeat(40 * 1024)}`);
+  await waitFor(() => split.frames.some((frame) => frame.id === "invalid"));
+  split.socket.write("x".repeat(30 * 1024));
+  await splitClosed;
+  // Signed in (even pipelined in the same chunk), a big line is read (and here answered as malformed), and the connection carries on.
+  const pipelined = await connect();
+  const signIn = { version: "ableton-loopback/v1", id: "p1", method: "status", nonce: randomBytes(18).toString("base64url"), sequence: 1, bridgeEpoch: pipelined.hello.bridgeEpoch, connectionChallenge: pipelined.hello.connectionChallenge, deadlineMs: Date.now() + 30_000 };
+  pipelined.socket.write(`${JSON.stringify({ ...signIn, mac: pipelined.mac(signIn) })}\n${"x".repeat(100 * 1024)}`);
+  assert.equal((await waitFor(() => pipelined.frames.find((frame) => frame.id === "p1"))).ok, true);
+  pipelined.socket.write("\n");
+  await waitFor(() => pipelined.frames.some((frame) => frame.id === "invalid" && frame.error === "malformed request"));
+  pipelined.close();
   // Signed in, a big line is read (and here answered as malformed), and the connection carries on.
   const client = await connect();
   assert.equal((await client.send({ method: "status" })).ok, true);
@@ -183,10 +203,12 @@ test("a device is copied straight after itself; a Drum Rack pad gets a sample wi
   client.close();
 });
 
-test("right-click 'Ask Kumi about this' tells every connected host where the producer pointed", async () => {
+test("right-click 'Ask Kumi about this' tells every signed-in host where the producer pointed", async () => {
   assert.equal(live.menu.filter((item) => item.title === "Ask Kumi about this").length, 9);
   assert.deepEqual(live.menu.filter((item) => item.title === "Ask Kumi about this selection").map((item) => item.scope), ["ClipSlotSelection", "AudioTrack.ArrangementSelection", "MidiTrack.ArrangementSelection"]);
+  const stranger = await connect();
   const client = await connect();
+  assert.equal((await client.send({ method: "status" })).ok, true);
   live.commands.get("kumi.point")(live.handle(live.kick));
   const pointed = await waitFor(() => client.events.at(-1));
   assert.equal(pointed.result.event.type, "pointed");
@@ -199,6 +221,16 @@ test("right-click 'Ask Kumi about this' tells every connected host where the pro
   live.commands.get("kumi.point")(live.handle(live.keys.clipSlots[1].clip));
   const clip = await waitFor(() => client.events.length === 3 && client.events[2]);
   assert.deepEqual([clip.result.event.payload.kind, clip.result.event.payload.path], ["clip", [0, 1]]);
+  // Flush the unsigned socket with a failed request so any leaked broadcast frames would have arrived before its reply.
+  assert.equal((await stranger.send({ method: "status" }, { sign: false })).error, "authentication or replay check failed");
+  assert.deepEqual(stranger.events, [], "unsigned socket must not receive broadcast events");
+  // Once signed in, it receives subsequent events starting at sequence 1.
+  assert.equal((await stranger.send({ method: "status" })).ok, true);
+  live.commands.get("kumi.point")(live.handle(live.kick));
+  const afterSignIn = await waitFor(() => stranger.events.at(-1));
+  assert.equal(afterSignIn.result.event.type, "pointed");
+  assert.equal(afterSignIn.result.event.sequence, 1);
+  stranger.close();
   client.close();
 });
 
