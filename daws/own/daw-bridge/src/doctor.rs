@@ -9,7 +9,7 @@ use crate::paths::BridgePaths;
 use crate::probe::{listening, probe};
 use serde::Serialize;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -167,10 +167,10 @@ fn renoise_target(inputs: &Inputs, checks: &mut Vec<Check>) -> Option<(Target, V
 fn bridge_checks(daw: Daw, target: &Target, app_archs: &[detect::Arch], inputs: &Inputs, checks: &mut Vec<Check>) {
     let lifecycle = Lifecycle::new(inputs.kumi_home, target.clone());
     let paths = BridgePaths::new(inputs.kumi_home, daw);
-    let installed_version = match lifecycle.status() {
+    let (installed_version, active_target) = match lifecycle.status() {
         Err(error) => {
             checks.push(check("bridge", Level::Fail, format!("Kumi's {daw} bridge receipt can't be read: {error}")));
-            None
+            (None, target.path())
         }
         Ok(status) => match &status.receipt {
             None => {
@@ -184,7 +184,7 @@ fn bridge_checks(daw: Daw, target: &Target, app_archs: &[detect::Arch], inputs: 
                     format!("Kumi's {daw} bridge isn't installed")
                 };
                 checks.push(check("bridge", level, message));
-                None
+                (None, target.path())
             }
             Some(receipt) if !status.present => {
                 checks.push(check(
@@ -192,7 +192,7 @@ fn bridge_checks(daw: Daw, target: &Target, app_archs: &[detect::Arch], inputs: 
                     Level::Fail,
                     format!("Kumi's {daw} bridge was removed from {}: set it up again", receipt.target),
                 ));
-                None
+                (None, PathBuf::from(&receipt.target))
             }
             Some(receipt) => {
                 let version = receipt.version.clone().unwrap_or_default();
@@ -220,13 +220,9 @@ fn bridge_checks(daw: Daw, target: &Target, app_archs: &[detect::Arch], inputs: 
                     }
                 }
                 if !status.reference {
-                    checks.push(check(
-                        "reference",
-                        Level::Fail,
-                        format!("the bridge's reference file is missing: {}", target.reference.display()),
-                    ));
+                    checks.push(check("reference", Level::Fail, format!("the bridge's reference file is missing: {}", receipt.reference)));
                 }
-                Some(version)
+                (Some(version), PathBuf::from(&receipt.target))
             }
         },
     };
@@ -237,21 +233,23 @@ fn bridge_checks(daw: Daw, target: &Target, app_archs: &[detect::Arch], inputs: 
         Ok(_) => {}
         Err(error) => checks.push(check("secret", Level::Fail, format!("the bridge's secret: {error}"))),
     }
-    let file = target.path();
-    if file.exists() {
+    if active_target.exists() {
         let quarantined = if target.folder {
-            detect::quarantined(&file.join("main.lua")) || detect::quarantined(&file)
+            detect::quarantined(&active_target.join("main.lua")) || detect::quarantined(&active_target)
         } else {
-            detect::quarantined(&file)
+            detect::quarantined(&active_target)
         };
         if quarantined {
             checks.push(check(
                 "quarantine",
                 Level::Fail,
-                format!("macOS marked {} as downloaded, so {daw} won't load it: set up the bridge again to clear it", file.display()),
+                format!(
+                    "macOS marked {} as downloaded, so {daw} won't load it: set up the bridge again to clear it",
+                    active_target.display()
+                ),
             ));
         }
-        if !target.folder && !install::arch_fits(&file, app_archs) {
+        if !target.folder && !install::arch_fits(&active_target, app_archs) {
             checks.push(check("arch", Level::Fail, format!("the extension's architecture doesn't match {daw}'s ({app_archs:?})")));
         }
     }
@@ -598,6 +596,159 @@ mod tests {
             let env = Env { os, home: root.path().join("home"), var: &named, root: Some(root.path().join("sys")) };
             let receipt = portable.join("UserPlugins").join(install::reaper_extension_name(os));
             assert_eq!(detect::with_placed(&env, detect::detect_reaper(&env), Some(&receipt)).len(), 1);
+        }
+    }
+
+    #[test]
+    fn reaper_arm64ec_accepts_x64_extension_and_rejects_pure_arm64() {
+        let root = tempfile::tempdir().unwrap();
+        let kumi = root.path().join("kumi");
+        let pe = |machine: u16| {
+            let mut pe = vec![0u8; 0x200];
+            pe[..2].copy_from_slice(b"MZ");
+            pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+            pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+            pe[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+            pe
+        };
+        let pf = root.path().join("pf");
+        let appdata = root.path().join("appdata");
+        std::fs::create_dir_all(pf.join("REAPER (ARM64)")).unwrap();
+        std::fs::write(pf.join("REAPER (ARM64)/reaper.exe"), pe(0xa641)).unwrap();
+        let resource = appdata.join("REAPER");
+        std::fs::create_dir_all(resource.join("UserPlugins")).unwrap();
+        std::fs::write(resource.join("reaper.ini"), "").unwrap();
+        let pf_str = pf.to_string_lossy().into_owned();
+        let appdata_str = appdata.to_string_lossy().into_owned();
+        let vars = move |name: &str| match name {
+            "ProgramFiles" => Some(pf_str.clone()),
+            "APPDATA" => Some(appdata_str.clone()),
+            _ => None,
+        };
+        let inputs = Inputs {
+            env: Env { os: Os::Windows, home: root.path().join("home"), var: &vars, root: Some(root.path().join("sys")) },
+            kumi_home: &kumi,
+            bundled: None,
+            running: &no_processes,
+            probe_timeout: Duration::from_secs(1),
+        };
+        let target = install::reaper_target(&detect::detect_reaper(&inputs.env)[0], Os::Windows).unwrap();
+        let source = root.path().join("reaper_kumi.dll");
+        std::fs::write(&source, pe(0x8664)).unwrap();
+        Lifecycle::new(&kumi, target.clone()).install(&source, "0.1.0").unwrap();
+        let checks = doctor(Daw::Reaper, &inputs);
+        assert!(ids(&checks).contains(&("bridge", Level::Ok)), "{checks:?}");
+        assert!(!ids(&checks).iter().any(|(id, _)| *id == "arch"), "ARM64EC REAPER loads x64 DLLs: {checks:?}");
+
+        // Pure ARM64 DLL cannot load into ARM64EC REAPER.
+        std::fs::write(&source, pe(0xaa64)).unwrap();
+        Lifecycle::new(&kumi, target).install(&source, "0.2.0").unwrap();
+        let checks = doctor(Daw::Reaper, &inputs);
+        assert!(ids(&checks).contains(&("arch", Level::Fail)), "{checks:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mark_quarantined(path: &Path) {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let value = b"0083;00000000;Safari;";
+        let set = unsafe { libc::setxattr(path.as_ptr(), c"com.apple.quarantine".as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+        assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+    }
+
+    #[test]
+    fn renoise_checks_the_receipts_target_after_a_minor_version_upgrade() {
+        let root = tempfile::tempdir().unwrap();
+        let kumi = root.path().join("kumi");
+        let none = |_: &str| None;
+        let inputs = Inputs {
+            env: Env { os: Os::Mac, home: root.path().join("home"), var: &none, root: Some(root.path().join("sys")) },
+            kumi_home: &kumi,
+            bundled: None,
+            running: &no_processes,
+            probe_timeout: Duration::from_secs(1),
+        };
+        let old_prefs = root.path().join("home/Library/Preferences/Renoise/V3.5.4");
+        std::fs::create_dir_all(&old_prefs).unwrap();
+        let old_target = install::renoise_target(&detect::detect_renoise(&inputs.env)).unwrap();
+        let source = root.path().join("src").join("com.kumi.Bridge.xrnx");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("main.lua"), "-- tool\n").unwrap();
+        let receipt = Lifecycle::new(&kumi, old_target.clone()).install(&source, "0.1.0").unwrap();
+
+        // Renoise 3.5.5 creates a newer preferences folder, so detection targets V3.5.5 while the receipt stays in V3.5.4.
+        std::fs::create_dir_all(root.path().join("home/Library/Preferences/Renoise/V3.5.5")).unwrap();
+        let checks = doctor(Daw::Renoise, &inputs);
+        assert!(ids(&checks).contains(&("bridge", Level::Ok)), "{checks:?}");
+        assert!(!ids(&checks).iter().any(|(id, _)| *id == "reference"), "{checks:?}");
+
+        // Removing V3.5.4's reference fails and names V3.5.4's reference path, not V3.5.5's.
+        std::fs::remove_file(&receipt.reference).unwrap();
+        let checks = doctor(Daw::Renoise, &inputs);
+        let reference = checks.iter().find(|c| c.id == "reference" && c.level == Level::Fail).expect("missing reference");
+        assert!(reference.message.contains("V3.5.4") && !reference.message.contains("V3.5.5"), "{reference:?}");
+
+        #[cfg(target_os = "macos")]
+        {
+            mark_quarantined(&old_target.path().join("main.lua"));
+            let checks = doctor(Daw::Renoise, &inputs);
+            let quarantine = checks.iter().find(|c| c.id == "quarantine" && c.level == Level::Fail).expect("quarantined V3.5.4 tool");
+            assert!(quarantine.message.contains("V3.5.4") && !quarantine.message.contains("V3.5.5"), "{quarantine:?}");
+        }
+    }
+
+    #[test]
+    fn reaper_checks_reference_arch_and_quarantine_on_the_receipts_target_when_target_differs() {
+        let root = tempfile::tempdir().unwrap();
+        let kumi = root.path().join("kumi");
+        let app = root.path().join("sys/Applications/REAPER.app/Contents/MacOS");
+        std::fs::create_dir_all(&app).unwrap();
+        // ARM64 REAPER app.
+        std::fs::write(app.join("REAPER"), [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 0x01]).unwrap();
+        let portable_a = root.path().join("portable-a");
+        let portable_b = root.path().join("portable-b");
+        for dir in [&portable_a, &portable_b] {
+            std::fs::create_dir_all(dir.join("UserPlugins")).unwrap();
+            std::fs::write(dir.join("reaper.ini"), "").unwrap();
+        }
+        // Install an x86_64 extension into portable-a.
+        let target_a = Target {
+            daw: Daw::Reaper,
+            dir: portable_a.join("UserPlugins"),
+            name: install::reaper_extension_name(Os::Mac).into(),
+            folder: false,
+            reference: portable_a.join("UserPlugins").join(install::REAPER_REFERENCE),
+        };
+        let source = root.path().join("reaper_kumi.dylib");
+        std::fs::write(&source, [0xcf, 0xfa, 0xed, 0xfe, 0x07, 0, 0, 0x01]).unwrap();
+        let receipt = Lifecycle::new(&kumi, target_a.clone()).install(&source, "0.1.0").unwrap();
+
+        // Override points detection at portable-b (empty), while receipt still points at portable-a.
+        let b_str = portable_b.to_string_lossy().into_owned();
+        let vars = move |name: &str| (name == "KUMI_REAPER_RESOURCE_DIR").then(|| b_str.clone());
+        let inputs = Inputs {
+            env: Env { os: Os::Mac, home: root.path().join("home"), var: &vars, root: Some(root.path().join("sys")) },
+            kumi_home: &kumi,
+            bundled: None,
+            running: &no_processes,
+            probe_timeout: Duration::from_secs(1),
+        };
+        let checks = doctor(Daw::Reaper, &inputs);
+        assert!(ids(&checks).contains(&("bridge", Level::Ok)), "{checks:?}");
+        assert!(!ids(&checks).iter().any(|(id, _)| *id == "reference"), "{checks:?}");
+        assert!(ids(&checks).contains(&("arch", Level::Fail)), "arch checked on portable-a: {checks:?}");
+
+        std::fs::remove_file(&receipt.reference).unwrap();
+        let checks = doctor(Daw::Reaper, &inputs);
+        let reference = checks.iter().find(|c| c.id == "reference" && c.level == Level::Fail).expect("missing reference");
+        assert!(reference.message.contains("portable-a") && !reference.message.contains("portable-b"), "{reference:?}");
+
+        #[cfg(target_os = "macos")]
+        {
+            mark_quarantined(&target_a.path());
+            let checks = doctor(Daw::Reaper, &inputs);
+            let quarantine = checks.iter().find(|c| c.id == "quarantine" && c.level == Level::Fail).expect("quarantined portable-a");
+            assert!(quarantine.message.contains("portable-a") && !quarantine.message.contains("portable-b"), "{quarantine:?}");
         }
     }
 }

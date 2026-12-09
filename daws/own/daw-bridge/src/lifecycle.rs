@@ -422,7 +422,10 @@ impl Lifecycle {
         let target = receipt.as_ref().map(|receipt| PathBuf::from(&receipt.target)).unwrap_or_else(|| self.target.path());
         let present = target.exists();
         let matches = present && receipt.as_ref().and_then(|r| r.sha256.clone()) == tree_sha256(&target).ok();
-        let reference = Reference::read(&self.target.reference).is_ok_and(|reference| reference.daw == self.target.daw.id());
+        let reference = {
+            let path = receipt.as_ref().map(|receipt| Path::new(&receipt.reference)).unwrap_or(self.target.reference.as_path());
+            Reference::read(path).is_ok_and(|reference| reference.daw == self.target.daw.id())
+        };
         let secret = crate::files::read_secret(&self.paths.secret()).is_ok();
         Ok(Status { receipt, present, matches, reference, secret })
     }
@@ -928,6 +931,7 @@ impl Lifecycle {
         receipt.generation = Some(earlier);
         receipt.sha256 = Some(sha);
         receipt.target = self.target.path().to_string_lossy().into_owned();
+        receipt.reference = self.target.reference.to_string_lossy().into_owned();
         self.record(receipt, "rollback", kept, None)
     }
 
@@ -1544,6 +1548,44 @@ mod tests {
         std::os::unix::fs::symlink("/etc/hosts", source.join("lib").join("hosts")).unwrap();
         let refused = life.install(&source, "3.0").unwrap_err().to_string();
         assert!(refused.contains(&source.join("lib").join("hosts").display().to_string()) && refused.contains("is a link"), "{refused}");
+    }
+
+    #[test]
+    fn status_checks_the_receipts_reference_when_target_moves_to_a_newer_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let old = renoise(root.path());
+        old.install(&bridge_folder(root.path(), "1.0"), "1.0").unwrap();
+        old.install(&bridge_folder(root.path(), "2.0"), "2.0").unwrap();
+        // Renoise 3.5.5 has its own folder, while the receipt still points to 3.5.4.
+        let tools = root.path().join("prefs").join("V3.5.5").join("Scripts").join("Tools");
+        let newer = Target {
+            dir: tools.clone(),
+            reference: tools.join("com.kumi.Bridge.xrnx").join("bridge-reference.json"),
+            ..old.target.clone()
+        };
+        let life = Lifecycle::new(&root.path().join("kumi"), newer.clone());
+        let status = life.status().unwrap();
+        assert!(status.present && status.matches && status.reference && status.secret, "{status:?}");
+
+        // Removing the receipt's reference fails status even if a valid reference exists at self.target.
+        std::fs::create_dir_all(newer.reference.parent().unwrap()).unwrap();
+        std::fs::copy(&old.target.reference, &newer.reference).unwrap();
+        std::fs::remove_file(&old.target.reference).unwrap();
+        assert!(!life.status().unwrap().reference, "status reads the receipt's reference, not self.target's");
+
+        // Rolling back into the newer folder updates receipt.reference to match receipt.target.
+        let rolled = life.rollback().unwrap();
+        assert_eq!(rolled.target, newer.path().to_string_lossy());
+        assert_eq!(rolled.reference, newer.reference.to_string_lossy());
+        assert!(life.status().unwrap().reference);
+
+        // Without an installed receipt, status still falls back to self.target.
+        life.uninstall(false).unwrap();
+        let status = life.status().unwrap();
+        assert!(status.receipt.is_none() && !status.present && !status.matches && !status.reference, "{status:?}");
+        std::fs::create_dir_all(newer.reference.parent().unwrap()).unwrap();
+        std::fs::write(&newer.reference, Reference::new(Daw::Renoise, &life.paths).to_json()).unwrap();
+        assert!(life.status().unwrap().reference);
     }
 
     fn life_version_rejected(root: &Path) -> bool {
