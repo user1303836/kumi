@@ -7,7 +7,7 @@
 //!   function the code defines counted where it's called (a function that calls itself, however indirectly, is refused);
 //! - every `Delay` and `Data` sized by a literal, at most 2^21 samples each and 2^23 for the device;
 //! - `Data` only, never `Buffer`, which reads a `buffer~` anything in the Set can fill;
-//! - at most 400 lines and 32 KB of code.
+//! - at most 400 lines, 32 KB of code, and 64 levels of nesting.
 //!
 //! Each refusal is a finding the model can act on.
 
@@ -18,12 +18,14 @@ pub const MOST_LINES: usize = 400;
 pub const MOST_BYTES: usize = 32 * 1024;
 pub const MOST_ITERATIONS: u64 = 64;
 pub const MOST_NESTING: usize = 2;
+pub const MOST_DEPTH: usize = 64;
 pub const MOST_OPERATIONS: u64 = 4096;
 pub const MOST_SAMPLES: u64 = 1 << 21;
 pub const MOST_DEVICE_SAMPLES: u64 = 1 << 23;
 
-/// How far a `for` is simulated to say how many times it runs; past this it's said never to end.
-const SIMULATED: u64 = 1 << 20;
+pub(crate) fn too_deep() -> String {
+    format!("it nests past the {MOST_DEPTH} levels Kumi reads")
+}
 
 /// The symbols that are operations, each counted once where it's written.
 const OPERATORS: [&str; 22] =
@@ -64,7 +66,14 @@ pub fn check(code: &str) -> Vec<String> {
     if !found.is_empty() {
         return found;
     }
-    let mut reader = Reader { tokens: &tokens, at: 0, found: Vec::new(), memory: 0, loops: Vec::new() };
+    let closing = match match_brackets(&tokens) {
+        Ok(closing) => closing,
+        Err(why) => {
+            found.push(format!("code: Kumi can't read it: {why}."));
+            return found;
+        }
+    };
+    let mut reader = Reader { tokens: &tokens, closing, at: 0, depth: 0, found: Vec::new(), memory: 0, loops: Vec::new() };
     let program = match reader.program() {
         Ok(program) => program,
         Err(why) => {
@@ -80,7 +89,7 @@ pub fn check(code: &str) -> Vec<String> {
             reader.memory
         ));
     }
-    let mut costs = Costs { functions: &program.functions, known: HashMap::new(), visiting: Vec::new() };
+    let mut costs = Costs { functions: &program.functions, known: HashMap::new(), visiting: Vec::new(), depth: 0 };
     match costs.nodes(&program.main) {
         Err(why) => found.push(format!("code: {why}.")),
         Ok(cost) => {
@@ -130,7 +139,10 @@ struct Program {
 
 struct Reader<'a> {
     tokens: &'a [Token],
+    /// Precomputed matching closing bracket index for each `(` and `{`.
+    closing: Vec<Option<usize>>,
     at: usize,
+    depth: usize,
     /// Refusals found while reading: loops and sizes.
     found: Vec<String>,
     /// Samples the Delays and Datas hold together.
@@ -143,30 +155,74 @@ fn is(token: Option<&Token>, symbol: &str) -> bool {
     matches!(token, Some(Token::Symbol(s)) if s == symbol)
 }
 
+/// Pairs each `(` with its `)` and each `{` with its `}` in one linear pass, refusing nesting past [`MOST_DEPTH`].
+fn match_brackets(tokens: &[Token]) -> Result<Vec<Option<usize>>, String> {
+    let mut pairs = vec![None; tokens.len()];
+    let mut parens = Vec::new();
+    let mut braces = Vec::new();
+    let mut unary = 0usize;
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Symbol(s) if s == "-" || s == "!" => {
+                unary += 1;
+                if unary > MOST_DEPTH {
+                    return Err(too_deep());
+                }
+            }
+            _ => unary = 0,
+        }
+        match token {
+            Token::Symbol(s) if s == "(" => {
+                parens.push(at);
+                if parens.len() + braces.len() > MOST_DEPTH {
+                    return Err(too_deep());
+                }
+            }
+            Token::Symbol(s) if s == ")" => {
+                if let Some(open) = parens.pop() {
+                    pairs[open] = Some(at);
+                }
+            }
+            Token::Symbol(s) if s == "{" => {
+                braces.push(at);
+                if parens.len() + braces.len() > MOST_DEPTH {
+                    return Err(too_deep());
+                }
+            }
+            Token::Symbol(s) if s == "}" => {
+                if let Some(open) = braces.pop() {
+                    pairs[open] = Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(pairs)
+}
+
 impl Reader<'_> {
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.at)
     }
 
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.depth >= MOST_DEPTH {
+            return Err(too_deep());
+        }
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
     /// The index of the bracket that closes the one at `open`.
     fn closing(&self, open: usize) -> Result<usize, String> {
-        let (left, right) = match &self.tokens[open] {
-            Token::Symbol(s) if s == "(" => ("(", ")"),
-            Token::Symbol(s) if s == "{" => ("{", "}"),
+        let left = match self.tokens.get(open) {
+            Some(Token::Symbol(s)) if s == "(" => "(",
+            Some(Token::Symbol(s)) if s == "{" => "{",
             other => return Err(format!("expected a bracket, not {other:?}")),
         };
-        let mut depth = 0usize;
-        for at in open..self.tokens.len() {
-            if is(self.tokens.get(at), left) {
-                depth += 1;
-            } else if is(self.tokens.get(at), right) {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok(at);
-                }
-            }
-        }
-        Err(format!("a {left} that never closes"))
+        self.closing.get(open).copied().flatten().ok_or_else(|| format!("a {left} that never closes"))
     }
 
     fn program(&mut self) -> Result<Program, String> {
@@ -194,49 +250,51 @@ impl Reader<'_> {
     }
 
     fn statement(&mut self) -> Result<Node, String> {
-        match self.peek() {
+        self.deeper(|reader| match reader.peek() {
             None => Err("the code ends too soon".into()),
             Some(Token::Symbol(s)) if s == "{" => {
-                let close = self.closing(self.at)?;
-                self.at += 1;
+                let close = reader.closing(reader.at)?;
+                reader.at += 1;
                 let mut body = Vec::new();
-                while self.at < close {
-                    body.push(self.statement()?);
+                while reader.at < close {
+                    body.push(reader.statement()?);
                 }
-                self.at = close + 1;
+                reader.at = close + 1;
                 Ok(Node::Block(body))
             }
             Some(Token::Symbol(s)) if s == ";" => {
-                self.at += 1;
+                reader.at += 1;
                 Ok(Node::Block(Vec::new()))
             }
             Some(Token::Word(w)) if w == "if" => {
-                let open = self.at + 1;
-                if !is(self.tokens.get(open), "(") {
+                let open = reader.at + 1;
+                if !is(reader.tokens.get(open), "(") {
                     return Err("an if without its test in parentheses".into());
                 }
-                let close = self.closing(open)?;
-                let test = plain(&self.tokens[open + 1..close]);
-                self.at = close + 1;
-                let then = self.statement()?;
-                let otherwise = if matches!(self.peek(), Some(Token::Word(w)) if w == "else") {
-                    self.at += 1;
-                    Some(Box::new(self.statement()?))
+                let close = reader.closing(open)?;
+                let test = plain(&reader.tokens[open + 1..close]);
+                reader.at = close + 1;
+                let then = reader.statement()?;
+                let otherwise = if matches!(reader.peek(), Some(Token::Word(w)) if w == "else") {
+                    reader.at += 1;
+                    Some(Box::new(reader.statement()?))
                 } else {
                     None
                 };
                 Ok(Node::If { test: Box::new(test), then: Box::new(then), otherwise })
             }
-            Some(Token::Word(w)) if w == "for" => self.for_loop(),
-            Some(Token::Word(w)) if DECLARATIONS.contains(&w.as_str()) && matches!(self.tokens.get(self.at + 1), Some(Token::Word(_))) => {
+            Some(Token::Word(w)) if w == "for" => reader.for_loop(),
+            Some(Token::Word(w))
+                if DECLARATIONS.contains(&w.as_str()) && matches!(reader.tokens.get(reader.at + 1), Some(Token::Word(_))) =>
+            {
                 let word = w.clone();
-                self.declaration(&word)
+                reader.declaration(&word)
             }
             Some(_) => {
-                let start = self.at;
+                let start = reader.at;
                 let mut depth = 0i64;
                 loop {
-                    match self.tokens.get(self.at) {
+                    match reader.tokens.get(reader.at) {
                         None => return Err("a statement without its ;".into()),
                         Some(Token::Symbol(s)) if s == "(" => depth += 1,
                         Some(Token::Symbol(s)) if s == ")" => depth -= 1,
@@ -244,13 +302,13 @@ impl Reader<'_> {
                         Some(Token::Symbol(s)) if (s == "{" || s == "}") && depth == 0 => return Err("a statement without its ;".into()),
                         _ => {}
                     }
-                    self.at += 1;
+                    reader.at += 1;
                 }
-                let node = plain(&self.tokens[start..self.at]);
-                self.at += 1;
+                let node = plain(&reader.tokens[start..reader.at]);
+                reader.at += 1;
                 Ok(node)
             }
-        }
+        })
     }
 
     /// `Param a(0), b(1, min=0);`, `Delay d(48000);`, `Data d(512, 2);`: what a Delay or a Data holds is counted.
@@ -333,19 +391,32 @@ impl Reader<'_> {
             [init, test, step] => bounds(init, test, step),
             _ => None,
         };
-        let Some((counter, times)) = bounds else {
+        let Some((counter, runs)) = bounds else {
             self.found.push("code: a for loop without literal bounds: Kumi builds a for only as for (i = 0; i < 16; i += 1), with numbers for its start, end and step, so it's known to end.".into());
             return Ok(Node::For { times: 1, body: Box::new(body) });
         };
         self.loops.push((counter.clone(), body_start, self.at));
-        match times {
-            None => self.found.push("code: a for loop never ends (its step never reaches its end): Live's audio thread would stop.".into()),
-            Some(times) if times > MOST_ITERATIONS => self.found.push(format!(
-                "code: a for loop runs {times} times each sample, past the {MOST_ITERATIONS} Kumi allows on Live's audio thread."
-            )),
-            Some(_) => {}
-        }
-        Ok(Node::For { times: times.unwrap_or(1), body: Box::new(body) })
+        let times = match runs {
+            Runs::NeverEnds => {
+                self.found.push("code: a for loop never ends (its step never reaches its end): Live's audio thread would stop.".into());
+                1
+            }
+            Runs::PastLimit => {
+                self.found.push(format!(
+                    "code: a for loop runs more than {MOST_ITERATIONS} times each sample, past the {MOST_ITERATIONS} Kumi allows on Live's audio thread."
+                ));
+                MOST_ITERATIONS + 1
+            }
+            Runs::Exact(times) => {
+                if times > MOST_ITERATIONS {
+                    self.found.push(format!(
+                        "code: a for loop runs {times} times each sample, past the {MOST_ITERATIONS} Kumi allows on Live's audio thread."
+                    ));
+                }
+                times
+            }
+        };
+        Ok(Node::For { times, body: Box::new(body) })
     }
 }
 
@@ -405,8 +476,15 @@ fn number(tokens: &[Token]) -> Option<f64> {
     }
 }
 
-/// A for's counter and how many times it runs (None: never ends), when its header is `i = A; i <op> B; i += C`.
-fn bounds(init: &[Token], test: &[Token], step: &[Token]) -> Option<(String, Option<u64>)> {
+/// How many times a `for` with literal bounds runs, simulated no further than `MOST_ITERATIONS + 1`.
+enum Runs {
+    Exact(u64),
+    PastLimit,
+    NeverEnds,
+}
+
+/// A for's counter and how many times it runs, when its header is `i = A; i <op> B; i += C`.
+fn bounds(init: &[Token], test: &[Token], step: &[Token]) -> Option<(String, Runs)> {
     let (counter, start) = match init {
         [Token::Word(counter), Token::Symbol(eq), rest @ ..] if eq == "=" => (counter.clone(), number(rest)?),
         _ => return None,
@@ -442,13 +520,25 @@ fn bounds(init: &[Token], test: &[Token], step: &[Token]) -> Option<(String, Opt
     }
     let (mut i, mut times) = (start, 0u64);
     while holds(i) {
-        times += 1;
-        if times > SIMULATED {
-            return Some((counter, None));
+        let next = i + by;
+        let stuck = next == i
+            || (next.is_nan() && holds(next))
+            || match compare.as_str() {
+                "<" | "<=" => by <= 0.0,
+                ">" | ">=" => by >= 0.0,
+                "!=" => (i < end && by <= 0.0) || (i > end && by >= 0.0),
+                _ => true,
+            };
+        if stuck {
+            return Some((counter, Runs::NeverEnds));
         }
-        i += by;
+        times += 1;
+        i = next;
+        if times > MOST_ITERATIONS {
+            return Some((counter, if !holds(i) { Runs::Exact(times) } else { Runs::PastLimit }));
+        }
     }
-    Some((counter, Some(times)))
+    Some((counter, Runs::Exact(times)))
 }
 
 /// A statement's own operations and what it calls.
@@ -483,9 +573,20 @@ struct Costs<'a> {
     functions: &'a HashMap<String, Node>,
     known: HashMap<String, Cost>,
     visiting: Vec<String>,
+    depth: usize,
 }
 
 impl Costs<'_> {
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.depth >= MOST_DEPTH {
+            return Err(too_deep());
+        }
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
     fn nodes(&mut self, nodes: &[Node]) -> Result<Cost, String> {
         let mut total = Cost::default();
         for node in nodes {
@@ -496,31 +597,33 @@ impl Costs<'_> {
     }
 
     fn node(&mut self, node: &Node) -> Result<Cost, String> {
-        Ok(match node {
-            Node::Plain { operations, calls } => {
-                let mut cost = Cost { operations: *operations, depth: 0 };
-                for name in calls {
-                    let called = self.function(name)?;
-                    cost = Cost { operations: cost.operations.saturating_add(called.operations), depth: cost.depth.max(called.depth) };
+        self.deeper(|costs| {
+            Ok(match node {
+                Node::Plain { operations, calls } => {
+                    let mut cost = Cost { operations: *operations, depth: 0 };
+                    for name in calls {
+                        let called = costs.function(name)?;
+                        cost = Cost { operations: cost.operations.saturating_add(called.operations), depth: cost.depth.max(called.depth) };
+                    }
+                    cost
                 }
-                cost
-            }
-            Node::Block(nodes) => self.nodes(nodes)?,
-            Node::If { test, then, otherwise } => {
-                let (test, then) = (self.node(test)?, self.node(then)?);
-                let otherwise = match otherwise {
-                    Some(otherwise) => self.node(otherwise)?,
-                    None => Cost::default(),
-                };
-                Cost {
-                    operations: test.operations.saturating_add(then.operations.max(otherwise.operations)),
-                    depth: test.depth.max(then.depth).max(otherwise.depth),
+                Node::Block(nodes) => costs.nodes(nodes)?,
+                Node::If { test, then, otherwise } => {
+                    let (test, then) = (costs.node(test)?, costs.node(then)?);
+                    let otherwise = match otherwise {
+                        Some(otherwise) => costs.node(otherwise)?,
+                        None => Cost::default(),
+                    };
+                    Cost {
+                        operations: test.operations.saturating_add(then.operations.max(otherwise.operations)),
+                        depth: test.depth.max(then.depth).max(otherwise.depth),
+                    }
                 }
-            }
-            Node::For { times, body } => {
-                let body = self.node(body)?;
-                Cost { operations: body.operations.saturating_mul(*times), depth: 1 + body.depth }
-            }
+                Node::For { times, body } => {
+                    let body = costs.node(body)?;
+                    Cost { operations: body.operations.saturating_mul(*times), depth: 1 + body.depth }
+                }
+            })
         })
     }
 
@@ -634,5 +737,60 @@ mod tests {
     fn code_past_the_one_cap_is_refused() {
         refused(&"out1 = in1;\n".repeat(401), "401 lines");
         refused(&format!("// {}\nout1 = in1;\n", "x".repeat(33_000)), "past the 400 lines or 32 KB");
+    }
+
+    #[test]
+    fn deeply_nested_syntax_and_call_chains_are_refused_without_overflow() {
+        let expected = format!("nests past the {MOST_DEPTH} levels");
+        // Non-cyclic call chain: each function is shallow on its own, so Reader accepts it and Costs::node must cap it.
+        let mut chain = String::new();
+        for i in 0..1000 {
+            chain.push_str(&format!("f{i}(){{return f{}();}}", i + 1));
+        }
+        chain.push_str("f1000(){return in1;}out1=f0();");
+
+        for code in [
+            format!("{}out1 = in1;{}\n", "{".repeat(4000), "}".repeat(4000)),
+            "(".repeat(4000),
+            format!("out1 = {}in1{};\n", "(".repeat(4000), ")".repeat(4000)),
+            format!("out1 = {}in1;\n", "-".repeat(4000)),
+            format!("out1 = {}in1;\n", "!".repeat(4000)),
+            format!("{}out1 = in1;\n", "if (1) ".repeat(4000)),
+            format!("if (in1 > 0) out1 = 1; {}else out1 = 0;\n", "else if (in1 > 0) out1 = 1; ".repeat(1000)),
+            format!("{}out1 = in1;\n", "for (i = 0; i < 1; i += 1) ".repeat(1000)),
+            chain,
+        ] {
+            assert!(code.len() <= MOST_BYTES && code.lines().count() <= MOST_LINES, "test case must pass size cap");
+            refused(&code, &expected);
+        }
+        // Legitimate nesting well under MOST_DEPTH still passes.
+        let mut branches = String::from("if (in1 < 0) out1 = 0;\n");
+        for i in 1..16 {
+            branches.push_str(&format!("else if (in1 < {i}) out1 = {i};\n"));
+        }
+        branches.push_str("else out1 = 16;\n");
+        assert_eq!(check(&branches), Vec::<String>::new());
+    }
+
+    #[test]
+    fn many_stalled_or_overlong_loops_are_refused_without_long_simulation() {
+        let zero_step = format!("{}out1 = in1;\n", "for (i = 0; i < 1; i += 0) {}\n".repeat(200));
+        let found = check(&zero_step);
+        assert_eq!(found.len(), 200);
+        assert!(found.iter().all(|said| said.contains("never ends")), "{found:?}");
+
+        let huge_bound = format!("{}out1 = in1;\n", "for (i = 0; i < 1000000; i += 1) {}\n".repeat(200));
+        let found = check(&huge_bound);
+        assert_eq!(found.len(), 200);
+        assert!(found.iter().all(|said| said.contains("more than 64 times")), "{found:?}");
+
+        refused("for (i = 0; i != 5; i += 2) { out1 = i; }\n", "never ends");
+        refused("for (i = 1e20; i < 1e21; i += 1) { out1 = i; }\n", "never ends");
+        refused("for (i = 0; i <= 64; i += 1) { out1 = i; }\n", "runs 65 times");
+        refused("for (i = 0; i < 66; i += 1) { out1 = i; }\n", "more than 64 times");
+
+        assert_eq!(check("for (i = 0; i < 64; i += 1) { out1 = i; }\n"), Vec::<String>::new(), "64 times passes");
+        assert_eq!(check("for (i = 0; i <= 63; i += 1) { out1 = i; }\n"), Vec::<String>::new(), "inclusive 64 times passes");
+        assert_eq!(check("for (i = 0; i < 0; i += 0) { out1 = i; }\n"), Vec::<String>::new(), "0-iteration loop passes");
     }
 }
