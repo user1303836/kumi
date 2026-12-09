@@ -222,9 +222,11 @@ const PRIVATE_V4: [(Ipv4Addr, u32); 15] = [
     (Ipv4Addr::new(224, 0, 0, 0), 4),
     (Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
-// ::/96 holds :: and ::1; an IPv4 address written as IPv6 (::ffff:10.0.0.1) is checked as IPv4.
-const PRIVATE_V6: [(Ipv6Addr, u32); 10] = [
+// ::/96 holds :: and ::1; ::ffff:0:0:0/96 is SIIT IPv4-translated (RFC 2765); IPv4-mapped (::ffff:0:0/96) and
+// well-known NAT64 (64:ff9b::/96) are checked by their embedded IPv4 address in `blocked`.
+const PRIVATE_V6: [(Ipv6Addr, u32); 11] = [
     (Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 0), 96),
+    (Ipv6Addr::new(0, 0, 0, 0, 0xffff, 0, 0, 0), 96),
     (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64),
     (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 32),
     (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
@@ -244,8 +246,18 @@ fn in_v6(address: Ipv6Addr, net: Ipv6Addr, prefix: u32) -> bool {
     (u128::from(address) ^ u128::from(net)).checked_shr(128 - prefix).unwrap_or(0) == 0
 }
 
-/// `PRIVATE.check(address, family)`: Node's BlockList checks an IPv4-mapped IPv6 address against the
-/// IPv4 rules too, and an IPv4 address, as its mapped form, against the IPv6 rules.
+/// The embedded IPv4 address of a well-known NAT64 address (`64:ff9b::/96`, RFC 6052).
+fn nat64_ipv4(address: Ipv6Addr) -> Option<Ipv4Addr> {
+    let [a, b, c, d, e, f, hi, lo] = address.segments();
+    if [a, b, c, d, e, f] == [0x0064, 0xff9b, 0, 0, 0, 0] {
+        Some(Ipv4Addr::from(((hi as u32) << 16) | (lo as u32)))
+    } else {
+        None
+    }
+}
+
+/// Whether `address` falls in a non-public range: checks IPv4-mapped (`::ffff:0:0/96`) and well-known NAT64
+/// (`64:ff9b::/96`) addresses against the IPv4 rules too.
 fn blocked(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => {
@@ -255,6 +267,7 @@ fn blocked(address: IpAddr) -> bool {
         IpAddr::V6(v6) => {
             PRIVATE_V6.iter().any(|&(net, prefix)| in_v6(v6, net, prefix))
                 || v6.to_ipv4_mapped().is_some_and(|v4| PRIVATE_V4.iter().any(|&(net, prefix)| in_v4(v4, net, prefix)))
+                || nat64_ipv4(v6).is_some_and(|v4| PRIVATE_V4.iter().any(|&(net, prefix)| in_v4(v4, net, prefix)))
         }
     }
 }
@@ -281,39 +294,13 @@ fn is_ip(text: &str) -> u8 {
     }
 }
 
-/// JavaScript's ToInt32, for `>>` and `&` on a parsed number (NaN is 0).
-fn to_int32(value: f64) -> i32 {
-    if !value.is_finite() {
-        return 0;
-    }
-    (value.trunc().rem_euclid(4_294_967_296.0) as u32) as i32
-}
-
 /// Whether an IP address is this computer, a private network, or otherwise not somewhere public.
 pub fn private_address(address: &str) -> bool {
-    let bare = unzoned(unbracketed(address)).to_lowercase();
-    let family = is_ip(&bare);
-    if family == 4 {
-        return blocked(IpAddr::V4(bare.parse().expect("an IPv4 address")));
+    let bare = unzoned(unbracketed(address));
+    match bare.parse::<IpAddr>() {
+        Ok(ip) => blocked(ip),
+        Err(_) => true,
     }
-    if family != 6 {
-        return true;
-    }
-    // NAT64 carries an IPv4 address in its last 32 bits: that address decides.
-    if let Some(nat64) = bare.strip_prefix("64:ff9b::").filter(|rest| !rest.is_empty()) {
-        if nat64.contains('.') {
-            return private_address(nat64);
-        }
-        let words: Vec<f64> = nat64
-            .split(':')
-            .map(|word| u32::from_str_radix(if word.is_empty() { "0" } else { word }, 16).map(f64::from).unwrap_or(f64::NAN))
-            .collect();
-        let (high, low) =
-            if words.len() >= 2 { (words[words.len() - 2], words[words.len() - 1]) } else { (0.0, words.first().copied().unwrap_or(0.0)) };
-        let (high, low) = (to_int32(high), to_int32(low));
-        return private_address(&format!("{}.{}.{}.{}", high >> 8, high & 255, low >> 8, low & 255));
-    }
-    blocked(IpAddr::V6(bare.parse().expect("an IPv6 address")))
 }
 
 /// Whether a host name is somewhere public by its name alone (an IP address, by `allow`).
@@ -628,6 +615,20 @@ fn headers_map(headers: &HeaderMap) -> BTreeMap<String, String> {
     map
 }
 
+/// Request headers carrying credentials that must not cross origins or downgrade from https to http on redirect.
+const SENSITIVE_HEADERS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
+
+fn same_origin(from: &Url, to: &Url) -> bool {
+    from.scheme() == to.scheme()
+        && from.host().is_some()
+        && from.host() == to.host()
+        && from.port_or_known_default() == to.port_or_known_default()
+}
+
+fn strip_sensitive_headers(headers: &mut BTreeMap<String, String>) {
+    headers.retain(|name, _| !SENSITIVE_HEADERS.iter().any(|sensitive| name.eq_ignore_ascii_case(sensitive)));
+}
+
 impl NetClient {
     async fn once(&self, url: &Url, request: &WebRequest, method: Method, payload: Option<&str>) -> Result<reqwest::Response, Hop> {
         let mut headers = HeaderMap::new();
@@ -670,7 +671,7 @@ impl NetClient {
     }
 
     /// The hops of one fetch; `current` is the address being read, for the error's words.
-    async fn hops(&self, current: Rc<RefCell<Url>>, request: WebRequest, max_bytes: usize) -> Result<WebResponse, Hop> {
+    async fn hops(&self, current: Rc<RefCell<Url>>, mut request: WebRequest, max_bytes: usize) -> Result<WebResponse, Hop> {
         let mut method = request.method;
         let mut payload = request.body.clone();
         let mut hop = 0;
@@ -685,7 +686,11 @@ impl NetClient {
                     return Err(Hop::Web(WebError::new(format!("{} sent Kumi through too many redirects.", url.host_str().unwrap_or("")))));
                 }
                 let next = url.join(&location).map_err(|_| Hop::Other("Invalid URL".to_string()))?;
-                *current.borrow_mut() = checked_url(next.as_str(), Some(&*self.allow)).map_err(Hop::Web)?;
+                let next = checked_url(next.as_str(), Some(&*self.allow)).map_err(Hop::Web)?;
+                if !same_origin(&url, &next) {
+                    strip_sensitive_headers(&mut request.headers);
+                }
+                *current.borrow_mut() = next;
                 // As browsers do: a 303, or a 301/302 after a POST, fetches the new address plainly.
                 if status == 303 || ((status == 301 || status == 302) && method == Method::Post) {
                     method = Method::Get;
@@ -906,5 +911,321 @@ pub fn js_string(value: &Value) -> String {
             items.iter().map(|item| if item.is_null() { String::new() } else { js_string(item) }).collect::<Vec<_>>().join(",")
         }
         Value::Object(_) => "[object Object]".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    use super::*;
+
+    #[test]
+    fn nat64_siit_and_embedded_ipv4_addresses_are_checked_by_segments() {
+        for blocked_ip in [
+            "64:ff9b::",
+            "[64:ff9b::]",
+            "64:ff9b::0.0.0.0",
+            "64:ff9b::0:1",
+            "64:ff9b:0:0:0:0:7f00:1",
+            "0064:ff9b::7f00:1",
+            "0064:ff9b:0000:0000:0000:0000:a9fe:a9fe",
+            "64:ff9b::169.254.169.254",
+            "64:FF9B::7F00:1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::192.168.1.1",
+            "64:ff9b:1::8.8.8.8",
+            "::ffff:0:127.0.0.1",
+            "::ffff:0:7f00:1",
+            "::ffff:0:0:0",
+            "::ffff:0:8.8.8.8",
+            "::ffff:0:0",
+            "::ffff:127.0.0.1",
+            "::127.0.0.1",
+            "::8.8.8.8",
+            "2002:7f00:0001::1",
+            "2002:0808:0808::1",
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+        ] {
+            assert!(private_address(blocked_ip), "{blocked_ip} should be blocked");
+        }
+
+        for public_ip in
+            ["8.8.8.8", "2001:4860:4860::8888", "::ffff:8.8.8.8", "64:ff9b::808:808", "64:ff9b:0:0:0:0:808:808", "64:ff9b::8.8.8.8"]
+        {
+            assert!(!private_address(public_ip), "{public_ip} should be allowed");
+        }
+
+        for bad_url in [
+            "http://[64:ff9b::]/",
+            "http://[64:ff9b:0:0:0:0:7f00:1]/",
+            "http://[0064:ff9b::7f00:1]/",
+            "http://[::ffff:0:127.0.0.1]/",
+            "http://[64:ff9b::169.254.169.254]/latest/meta-data/",
+        ] {
+            assert!(checked_url(bad_url, None).is_err(), "{bad_url} should be refused");
+        }
+
+        assert!(checked_url("http://[64:ff9b::808:808]/", None).is_ok());
+        assert!(checked_url("http://[2001:4860:4860::8888]/", None).is_ok());
+    }
+
+    #[test]
+    fn same_origin_normalizes_default_ports_and_rejects_scheme_host_or_port_changes() {
+        let same = |a: &str, b: &str| same_origin(&Url::parse(a).unwrap(), &Url::parse(b).unwrap());
+        assert!(same("http://example.com/a", "http://example.com:80/b"));
+        assert!(same("https://example.com/a", "https://EXAMPLE.COM:443/b"));
+        assert!(same("http://127.0.0.1:8080/a", "http://127.0.0.1:8080/b"));
+        assert!(!same("https://example.com/a", "http://example.com/b"));
+        assert!(!same("https://example.com/a", "http://example.com:443/b"));
+        assert!(!same("http://example.com/a", "https://example.com/b"));
+        assert!(!same("http://a.example.com/x", "http://b.example.com/x"));
+        assert!(!same("http://example.com:8080/a", "http://example.com:8081/a"));
+    }
+
+    fn read_http_head(stream: &mut impl Read) -> Option<String> {
+        let mut head = Vec::new();
+        let mut byte = [0u8];
+        while !head.ends_with(b"\r\n\r\n") {
+            if stream.read(&mut byte).ok()? == 0 {
+                return None;
+            }
+            head.push(byte[0]);
+        }
+        Some(String::from_utf8_lossy(&head).into_owned())
+    }
+
+    /// Parses request path and lowercased headers from an HTTP/1.1 request head.
+    fn parse_head(raw: &str) -> (String, BTreeMap<String, String>) {
+        let mut lines = raw.split("\r\n");
+        let path = lines.next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("").to_string();
+        let mut headers = BTreeMap::new();
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+            }
+        }
+        (path, headers)
+    }
+
+    fn spawn_http(
+        handle: impl Fn(&str, &BTreeMap<String, String>) -> String + Send + Sync + 'static,
+    ) -> (u16, Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&seen);
+        let handle = Arc::new(handle);
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let recorded = Arc::clone(&recorded);
+                let handle = Arc::clone(&handle);
+                std::thread::spawn(move || {
+                    if let Some(raw) = read_http_head(&mut stream) {
+                        let (path, headers) = parse_head(&raw);
+                        let reply = handle(&path, &headers);
+                        recorded.lock().unwrap().push((path, headers));
+                        let _ = stream.write_all(reply.as_bytes());
+                        let _ = stream.flush();
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn tls_for(host: &str) -> (rustls::RootCertStore, Arc<rustls::ServerConfig>) {
+        let mut authority = CertificateParams::default();
+        authority.distinguished_name.push(DnType::CommonName, "Kumi redirect test CA");
+        authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        authority.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+        let key = KeyPair::generate().unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(authority.self_signed(&key).unwrap().der().clone()).unwrap();
+        let issuer = Issuer::new(authority, key);
+        let mut leaf = CertificateParams::new(vec![host.to_string()]).unwrap();
+        leaf.distinguished_name.push(DnType::CommonName, host);
+        leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        leaf.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        let leaf_key = KeyPair::generate().unwrap();
+        let certificate = leaf.signed_by(&leaf_key, &issuer).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(rustls::ALL_VERSIONS)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.der().clone()], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())))
+            .unwrap();
+        (roots, Arc::new(server))
+    }
+
+    fn request_with_secrets() -> WebRequest {
+        WebRequest {
+            headers: BTreeMap::from([
+                ("Authorization".to_string(), "Bearer top-secret".to_string()),
+                ("proxy-authorization".to_string(), "Basic c2VjcmV0".to_string()),
+                ("COOKIE".to_string(), "session=secret123".to_string()),
+                ("X-Keep".to_string(), "trace-1".to_string()),
+            ]),
+            ..Default::default()
+        }
+    }
+
+    fn redirect(location: &str) -> String {
+        format!("HTTP/1.1 302 Found\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+    }
+
+    fn ok_reply() -> String {
+        "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok".to_string()
+    }
+
+    #[tokio::test]
+    async fn redirects_strip_sensitive_headers_across_origins_and_https_downgrades_but_keep_them_same_origin() {
+        let (port_b, seen_b) = spawn_http(|_, _| ok_reply());
+        let listener_a = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port_a = listener_a.local_addr().unwrap().port();
+        let seen_a = Arc::new(Mutex::new(Vec::new()));
+        {
+            let recorded = Arc::clone(&seen_a);
+            std::thread::spawn(move || {
+                for mut stream in listener_a.incoming().flatten() {
+                    let recorded = Arc::clone(&recorded);
+                    std::thread::spawn(move || {
+                        if let Some(raw) = read_http_head(&mut stream) {
+                            let (path, headers) = parse_head(&raw);
+                            let reply = match path.as_str() {
+                                "/same" => redirect(&format!("http://ORIGIN-A.TEST:{port_a}/done")),
+                                "/cross-port" => redirect(&format!("http://127.0.0.1:{port_b}/done")),
+                                "/cross-host" => redirect(&format!("http://origin-b.test:{port_a}/done-cross-host")),
+                                _ => ok_reply(),
+                            };
+                            recorded.lock().unwrap().push((path, headers));
+                            let _ = stream.write_all(reply.as_bytes());
+                            let _ = stream.flush();
+                        }
+                    });
+                }
+            });
+        }
+        let (port_bounce_b, seen_bounce_b) = spawn_http(move |_, _| redirect(&format!("http://origin-a.test:{port_a}/done-bounce")));
+        let (port_bounce_a, _) = spawn_http(move |_, _| redirect(&format!("http://origin-b.test:{port_bounce_b}/back")));
+
+        let allow: Allow = Arc::new(|_| true);
+        let lookup: Lookup = Arc::new(|_| Box::pin(async { Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]) }));
+        let client = create_web_client(WebClientOptions { allow: Some(Arc::clone(&allow)), lookup: Some(Arc::clone(&lookup)) });
+
+        // 1. Same-origin redirect (including case-only host difference) preserves sensitive and non-sensitive headers.
+        let res = client.fetch(&format!("http://origin-a.test:{port_a}/same"), request_with_secrets()).await.unwrap();
+        assert_eq!(res.status, 200);
+        {
+            let recorded = seen_a.lock().unwrap();
+            let (_, final_headers) = recorded.iter().find(|(path, _)| path == "/done").expect("final same-origin hop");
+            assert_eq!(final_headers.get("authorization").map(String::as_str), Some("Bearer top-secret"));
+            assert_eq!(final_headers.get("proxy-authorization").map(String::as_str), Some("Basic c2VjcmV0"));
+            assert_eq!(final_headers.get("cookie").map(String::as_str), Some("session=secret123"));
+            assert_eq!(final_headers.get("x-keep").map(String::as_str), Some("trace-1"));
+        }
+
+        // 2. Cross-port redirect (same host, different port) strips sensitive headers while keeping non-sensitive headers.
+        seen_b.lock().unwrap().clear();
+        let res = client.fetch(&format!("http://127.0.0.1:{port_a}/cross-port"), request_with_secrets()).await.unwrap();
+        assert_eq!(res.status, 200);
+        {
+            let recorded = seen_b.lock().unwrap();
+            let (_, final_headers) = recorded.last().expect("cross-port hop");
+            assert!(!final_headers.contains_key("authorization"));
+            assert!(!final_headers.contains_key("proxy-authorization"));
+            assert!(!final_headers.contains_key("cookie"));
+            assert_eq!(final_headers.get("x-keep").map(String::as_str), Some("trace-1"));
+        }
+
+        // 3. Cross-host redirect (same port, different host) strips sensitive headers while keeping non-sensitive headers.
+        let res = client.fetch(&format!("http://origin-a.test:{port_a}/cross-host"), request_with_secrets()).await.unwrap();
+        assert_eq!(res.status, 200);
+        {
+            let recorded = seen_a.lock().unwrap();
+            let (_, final_headers) = recorded.iter().find(|(path, _)| path == "/done-cross-host").expect("cross-host hop");
+            assert!(!final_headers.contains_key("authorization"));
+            assert!(!final_headers.contains_key("proxy-authorization"));
+            assert!(!final_headers.contains_key("cookie"));
+            assert_eq!(final_headers.get("x-keep").map(String::as_str), Some("trace-1"));
+        }
+
+        // 4. Cross-origin bounce (A -> B -> A) keeps sensitive headers stripped on B and after returning to A.
+        let res = client.fetch(&format!("http://origin-a.test:{port_bounce_a}/start"), request_with_secrets()).await.unwrap();
+        assert_eq!(res.status, 200);
+        {
+            let b_recorded = seen_bounce_b.lock().unwrap();
+            let (_, b_headers) = b_recorded.last().expect("bounce B hop");
+            assert!(!b_headers.contains_key("authorization"));
+            assert!(!b_headers.contains_key("proxy-authorization"));
+            assert!(!b_headers.contains_key("cookie"));
+
+            let a_recorded = seen_a.lock().unwrap();
+            let (_, a_headers) = a_recorded.iter().find(|(path, _)| path == "/done-bounce").expect("bounce back to A");
+            assert!(!a_headers.contains_key("authorization"));
+            assert!(!a_headers.contains_key("proxy-authorization"));
+            assert!(!a_headers.contains_key("cookie"));
+            assert_eq!(a_headers.get("x-keep").map(String::as_str), Some("trace-1"));
+        }
+
+        // 5. HTTPS -> HTTP downgrade redirect on the exact same host and port strips sensitive headers.
+        let (roots, server_tls) = tls_for("origin-a.test");
+        let dual_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dual_port = dual_listener.local_addr().unwrap().port();
+        let dual_seen = Arc::new(Mutex::new(Vec::new()));
+        {
+            let recorded = Arc::clone(&dual_seen);
+            std::thread::spawn(move || {
+                for mut stream in dual_listener.incoming().flatten() {
+                    let server_tls = Arc::clone(&server_tls);
+                    let recorded = Arc::clone(&recorded);
+                    std::thread::spawn(move || {
+                        let mut first = [0u8; 1];
+                        if stream.peek(&mut first).is_err() {
+                            return;
+                        }
+                        if first[0] == 0x16 {
+                            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(server_tls).unwrap(), stream);
+                            if read_http_head(&mut tls).is_some() {
+                                let reply = redirect(&format!("http://origin-a.test:{dual_port}/downgraded"));
+                                let _ = tls.write_all(reply.as_bytes());
+                                let _ = tls.flush();
+                            }
+                        } else if let Some(raw) = read_http_head(&mut stream) {
+                            let (path, headers) = parse_head(&raw);
+                            recorded.lock().unwrap().push((path, headers));
+                            let reply = ok_reply();
+                            let _ = stream.write_all(reply.as_bytes());
+                            let _ = stream.flush();
+                        }
+                    });
+                }
+            });
+        }
+        let tls_http = reqwest::Client::builder()
+            .no_proxy()
+            .http1_only()
+            .use_preconfigured_tls(crate::trust::trusting(roots))
+            .dns_resolver(Arc::new(GuardedLookup { resolve: Arc::clone(&lookup), allow: Arc::clone(&allow) }))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let tls_client = NetClient { http: tls_http, allow, language: "en-US".to_string() };
+        let res = tls_client.fetch(&format!("https://origin-a.test:{dual_port}/start"), request_with_secrets()).await.unwrap();
+        assert_eq!(res.status, 200);
+        {
+            let recorded = dual_seen.lock().unwrap();
+            let (_, downgraded_headers) = recorded.iter().find(|(path, _)| path == "/downgraded").expect("downgraded hop");
+            assert!(!downgraded_headers.contains_key("authorization"));
+            assert!(!downgraded_headers.contains_key("proxy-authorization"));
+            assert!(!downgraded_headers.contains_key("cookie"));
+            assert_eq!(downgraded_headers.get("x-keep").map(String::as_str), Some("trace-1"));
+        }
     }
 }
