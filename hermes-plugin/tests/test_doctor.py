@@ -205,6 +205,22 @@ class Doctor(unittest.TestCase):
         host, _, _ = self.ready(settings={"library_folders": []})
         self.assertEqual(self.item(doctor.checks(host), "Sound map")["state"], doctor.CHECK, "a map is optional")
 
+    def test_doctor_counts_sounds_without_pinning_a_cold_map_in_the_cache(self):
+        snapshots = support.module("snapshots")
+        host, _, data = self.ready(scan="done", sounds=3)
+        snapshots._clear_map_cache()
+        found = self.item(doctor.checks(host), "Sound map")
+        self.assertEqual(found["state"], doctor.OK)
+        self.assertIn("3 sounds on the map", found["detail"])
+        self.assertIsNone(snapshots._MAP_CACHE.parsed, "counting sounds in doctor must not pin a parsed map")
+        # When a map is already resident (e.g. opened by the dashboard), doctor reuses it without parsing again.
+        cached = snapshots.map_revision(data / "state")
+        self.assertIsNotNone(cached)
+        with mock.patch.object(snapshots, "_load", wraps=snapshots._load) as load:
+            again = self.item(doctor.checks(host), "Sound map")
+        self.assertIn("3 sounds on the map", again["detail"])
+        self.assertFalse([call for call in load.call_args_list if call.args[0].parent.name == "map"])
+
     def recorded(self, data: Path, *, parts: list | None = None, adopted: bool = False, daw: str = "ableton") -> None:
         """Setup's record of Kumi's part in `daw`: its sub-parts' states, or adopted from a standalone Kumi here."""
         path = data / "setup" / "receipt.json"

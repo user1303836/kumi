@@ -266,7 +266,7 @@ def _library(host: tools.Host, state: Path, *, live: bool) -> dict:
                      "Add one with `hermes kumi samples add <folder>`, or ask Hermes to, then ask Hermes to scan it.")
     scan = _last_scan(state)
     progress = scan.get("progress") if isinstance(scan.get("progress"), dict) else {}
-    sounds = (snapshots.map_revision(state) or {}).get("sounds")
+    sounds = (snapshots.map_revision(state, cache=False) or {}).get("sounds")
     count = len(sounds) if isinstance(sounds, dict) else 0
     approved = f"{len(folders)} approved folder{'s' if len(folders) != 1 else ''}"
     if scan.get("state") == "running" and not live:

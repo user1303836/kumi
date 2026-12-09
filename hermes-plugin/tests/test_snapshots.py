@@ -157,13 +157,21 @@ class Files(StateTest):
 class MapReads(StateTest):
     def setUp(self) -> None:
         super().setUp()
-        snapshots._MAP_PARSED = None
+        snapshots._clear_map_cache()
         self.path = self.state / "map" / "r7.json"
         self.whole = json.loads(self.path.read_text(encoding="utf-8"))
 
     def _class(self) -> str | None:
         current = snapshots.map_revision(self.state)
         return None if current is None else current["sounds"]["s-r7-0091"]["class"]
+
+    def _write_revision(self, name: str, body: dict | str) -> Path:
+        target = self.state / "map" / f"{name}.json"
+        text = body if isinstance(body, str) else json.dumps(body)
+        temp = target.with_name(f"{name}.json.tmp")
+        temp.write_text(text, encoding="utf-8")
+        os.replace(temp, target)
+        return target
 
     def test_a_map_revision_read_again_is_not_parsed_again(self) -> None:
         with mock.patch.object(snapshots, "_load", wraps=snapshots._load) as load:
@@ -215,6 +223,217 @@ class MapReads(StateTest):
         with mock.patch.object(snapshots, "SNAPSHOT_MAX_BYTES", 64):
             self.assertIsNone(self._class())
         self.assertEqual(self._class(), "kick")
+
+    def test_two_loaded_copies_of_snapshots_share_one_map_cache_and_lock(self) -> None:
+        other = _load("kumi_test_snapshots_copy", HERE.parent / "snapshots.py")
+        self.addCleanup(sys.modules.pop, "kumi_test_snapshots_copy", None)
+        self.assertIsNot(other, snapshots)
+        self.assertIs(other._MAP_CACHE, snapshots._MAP_CACHE)
+        first = snapshots.map_revision(self.state)
+        with mock.patch.object(other, "_load", wraps=other._load) as other_load:
+            second = other.map_revision(self.state)
+        self.assertIs(second, first)
+        self.assertEqual(other_load.call_count, 0, "dashboard and tools share one parsed map")
+        # Concurrent cold-cache reads across both copies share the same lock and parse once.
+        snapshots._clear_map_cache()
+        entered = threading.Event()
+        release = threading.Event()
+        real_lock = snapshots._MAP_CACHE.lock
+        waiting = 0
+        waiting_lock = threading.Lock()
+        all_waiting = threading.Event()
+
+        class CountingLock:
+            def __enter__(self_lock):
+                nonlocal waiting
+                if entered.is_set():
+                    with waiting_lock:
+                        waiting += 1
+                        if waiting == 7:
+                            all_waiting.set()
+                real_lock.acquire()
+
+            def __exit__(self_lock, *exc):
+                real_lock.release()
+
+        parses: list[str] = []
+        results: list[dict | None] = []
+        results_lock = threading.Lock()
+
+        def gated_load(real_fn, tag: str):
+            def call(path: Path):
+                parses.append(tag)
+                entered.set()
+                self.assertTrue(release.wait(5), "test timed out waiting to release first parse")
+                return real_fn(path)
+            return call
+
+        def run(mod) -> None:
+            got = mod.map_revision(self.state)
+            with results_lock:
+                results.append(got)
+
+        snapshots._MAP_CACHE.lock = CountingLock()
+        try:
+            with mock.patch.object(snapshots, "_load", side_effect=gated_load(snapshots._load, "a")), \
+                    mock.patch.object(other, "_load", side_effect=gated_load(other._load, "b")):
+                threads = [threading.Thread(target=run, args=(snapshots if i % 2 == 0 else other,)) for i in range(8)]
+                threads[0].start()
+                self.assertTrue(entered.wait(5))
+                for thread in threads[1:]:
+                    thread.start()
+                self.assertTrue(all_waiting.wait(5))
+                release.set()
+                for thread in threads:
+                    thread.join(5)
+                    self.assertFalse(thread.is_alive())
+        finally:
+            release.set()
+            snapshots._MAP_CACHE.lock = real_lock
+        self.assertEqual(len(parses), 1, parses)
+        self.assertEqual(len(results), 8)
+        self.assertTrue(all(item is results[0] for item in results))
+
+    def test_uncached_map_read_reuses_resident_map_but_never_pins_a_cold_one(self) -> None:
+        cold = snapshots.map_revision(self.state, cache=False)
+        self.assertEqual(cold["revision"], "r7")
+        self.assertIsNone(snapshots._MAP_CACHE.parsed, "one-off reads like doctor must not keep a map resident")
+        warm = snapshots.map_revision(self.state)
+        self.assertIsNotNone(snapshots._MAP_CACHE.parsed)
+        with mock.patch.object(snapshots, "_load", wraps=snapshots._load) as load:
+            reused = snapshots.map_revision(self.state, cache=False)
+        self.assertIs(reused, warm)
+        self.assertEqual(load.call_count, 0)
+        self.assertIsNotNone(snapshots._MAP_CACHE.parsed)
+
+    def test_kept_map_is_dropped_before_next_parse_and_cleared_on_failure_or_prune(self) -> None:
+        first = snapshots.map_revision(self.state)
+        self.assertEqual(first["revision"], "r7")
+        self.assertIsNotNone(snapshots._MAP_CACHE.parsed)
+        # Asking for a nonexistent old revision does not evict a valid resident map.
+        self.assertIsNone(snapshots.map_revision(self.state, "r999"))
+        self.assertIsNotNone(snapshots._MAP_CACHE.parsed)
+        # Switching to a new revision drops the old kept map BEFORE parsing the new one (never two maps resident).
+        r8 = {**self.whole, "revision": "r8"}
+        r8_path = self._write_revision("r8", r8)
+        (self.state / "map" / "current").write_text("r8\n", encoding="utf-8")
+        seen_during_parse: list[object] = []
+        real_load = snapshots._load
+
+        def spy_load(path: Path):
+            seen_during_parse.append(snapshots._MAP_CACHE.parsed)
+            return real_load(path)
+
+        with mock.patch.object(snapshots, "_load", side_effect=spy_load):
+            loaded = snapshots.map_revision(self.state)
+        self.assertEqual(loaded["revision"], "r8")
+        self.assertEqual(seen_during_parse, [None], "old map must be dropped before parsing the next revision")
+        # A new revision over the cap clears the old kept map rather than leaving it resident.
+        self._write_revision("r9", {**self.whole, "revision": "r9"})
+        (self.state / "map" / "current").write_text("r9\n", encoding="utf-8")
+        with mock.patch.object(snapshots, "SNAPSHOT_MAX_BYTES", 64):
+            self.assertIsNone(snapshots.map_revision(self.state))
+        self.assertIsNone(snapshots._MAP_CACHE.parsed)
+        # A truncated (unparseable) new revision clears the old kept map.
+        (self.state / "map" / "current").write_text("r8\n", encoding="utf-8")
+        self.assertEqual(snapshots.map_revision(self.state)["revision"], "r8")
+        self.assertIsNotNone(snapshots._MAP_CACHE.parsed)
+        raw = json.dumps(r8)
+        self._write_revision("r10", raw[: len(raw) // 2])
+        (self.state / "map" / "current").write_text("r10\n", encoding="utf-8")
+        self.assertIsNone(snapshots.map_revision(self.state))
+        self.assertIsNone(snapshots._MAP_CACHE.parsed)
+        # A wrong-schema new revision clears the old kept map.
+        (self.state / "map" / "current").write_text("r8\n", encoding="utf-8")
+        self.assertEqual(snapshots.map_revision(self.state)["revision"], "r8")
+        self._write_revision("r11", {**self.whole, "schema": 2, "revision": "r11"})
+        (self.state / "map" / "current").write_text("r11\n", encoding="utf-8")
+        self.assertIsNone(snapshots.map_revision(self.state))
+        self.assertIsNone(snapshots._MAP_CACHE.parsed)
+        # A pruned revision file clears the kept map when read or when map/current disappears.
+        (self.state / "map" / "current").write_text("r8\n", encoding="utf-8")
+        self.assertEqual(snapshots.map_revision(self.state)["revision"], "r8")
+        r8_path.unlink()
+        self.assertIsNone(snapshots.map_revision(self.state))
+        self.assertIsNone(snapshots._MAP_CACHE.parsed)
+        (self.state / "map" / "current").write_text("r7\n", encoding="utf-8")
+        self.assertEqual(snapshots.map_revision(self.state)["revision"], "r7")
+        self.path.unlink()
+        (self.state / "map" / "current").unlink()
+        self.assertIsNone(snapshots.map_revision(self.state))
+        self.assertIsNone(snapshots._MAP_CACHE.parsed)
+
+    def test_identity_taken_inside_lock_avoids_wasted_parse_when_file_changes_while_waiting(self) -> None:
+        # Reader B reaches the cache lock before the file is replaced; reader A parses the replacement first.
+        # Because identity is taken inside the lock, B sees the new identity and reuses A's parse instead of
+        # re-parsing with a stale pre-lock identity.
+        real_lock = snapshots._MAP_CACHE.lock
+        b_tid: list[int] = []
+        b_at_lock = threading.Event()
+        let_b_acquire = threading.Event()
+        b_result: list[dict | None] = []
+
+        class GatedLock:
+            def __enter__(self_lock):
+                if b_tid and threading.get_ident() == b_tid[0]:
+                    b_at_lock.set()
+                    self.assertTrue(let_b_acquire.wait(5), "timed out waiting to release reader B")
+                real_lock.acquire()
+
+            def __exit__(self_lock, *exc):
+                real_lock.release()
+
+        def reader_b() -> None:
+            b_tid.append(threading.get_ident())
+            b_result.append(snapshots.map_revision(self.state))
+
+        snapshots._MAP_CACHE.lock = GatedLock()
+        try:
+            with mock.patch.object(snapshots, "_load", wraps=snapshots._load) as load:
+                thread = threading.Thread(target=reader_b)
+                thread.start()
+                self.assertTrue(b_at_lock.wait(5))
+                updated = json.loads(json.dumps(self.whole))
+                updated["sounds"]["s-r7-0091"]["class"] = "clap"
+                self._write_revision("r7", updated)
+                a_result = snapshots.map_revision(self.state)
+                let_b_acquire.set()
+                thread.join(5)
+                self.assertFalse(thread.is_alive())
+        finally:
+            let_b_acquire.set()
+            snapshots._MAP_CACHE.lock = real_lock
+        self.assertEqual(load.call_count, 1, "waiting reader must share the replacement's parse")
+        self.assertIs(b_result[0], a_result)
+        self.assertEqual(b_result[0]["sounds"]["s-r7-0091"]["class"], "clap")
+
+    def test_a_map_whose_file_changed_during_parse_is_never_cached_even_if_identity_repeats(self) -> None:
+        # Defence in depth (#1291): if the file is replaced mid-parse, the parsed result is returned to this caller
+        # but never cached — even if a later stat reports the exact pre-parse identity again.
+        first_id = snapshots._identity(self.path)
+        self.assertIsNotNone(first_id)
+        real_load = snapshots._load
+        calls = 0
+
+        def replace_on_first_parse(path: Path):
+            nonlocal calls
+            calls += 1
+            data = real_load(path)
+            if calls == 1:
+                updated = json.loads(json.dumps(self.whole))
+                updated["sounds"]["s-r7-0091"]["class"] = "clap"
+                self._write_revision("r7", updated)
+            return data
+
+        with mock.patch.object(snapshots, "_load", side_effect=replace_on_first_parse):
+            first = snapshots.map_revision(self.state)
+            self.assertEqual(first["sounds"]["s-r7-0091"]["class"], "snare")
+            self.assertIsNone(snapshots._MAP_CACHE.parsed, "post-parse identity changed: nothing cached")
+            # Even if a later stat returned the pre-parse identity again, a second read must parse fresh.
+            with mock.patch.object(snapshots, "_identity", return_value=first_id):
+                second = snapshots.map_revision(self.state)
+        self.assertEqual(calls, 2)
+        self.assertEqual(second["sounds"]["s-r7-0091"]["class"], "clap")
 
 
 class Media(StateTest):
