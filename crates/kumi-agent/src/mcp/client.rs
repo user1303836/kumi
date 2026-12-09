@@ -486,10 +486,16 @@ impl Transport {
                 };
                 let appended = self.read_buffer.borrow_mut().append(&chunk[..read]);
                 match appended {
-                    Ok(()) => self.process_read_buffer(),
+                    Ok(()) => {
+                        if !self.process_read_buffer() {
+                            spawn_local(self.close());
+                            break;
+                        }
+                    }
                     Err(error) => {
                         self.on_error(&error.message());
                         spawn_local(self.close());
+                        break;
                     }
                 }
             }
@@ -497,7 +503,7 @@ impl Transport {
         self.one_closed();
     }
 
-    fn process_read_buffer(&self) {
+    fn process_read_buffer(&self) -> bool {
         loop {
             let next = self.read_buffer.borrow_mut().read_message();
             match next {
@@ -506,8 +512,11 @@ impl Transport {
                         owner.on_message(message);
                     }
                 }
-                Ok(None) => break,
-                Err(error) => self.on_error(&error.message()),
+                Ok(None) => return true,
+                Err(error) => {
+                    self.on_error(&error.message());
+                    return false;
+                }
             }
         }
     }
@@ -991,6 +1000,7 @@ impl Endpoint {
             return;
         }
         self.disconnected_once();
+        self.fail_pending();
         let close = self.close();
         spawn_local(async move {
             let _ = close.await;
@@ -999,9 +1009,13 @@ impl Endpoint {
 
     /// The child's `close` event (`Protocol._onclose`): the link is gone, and every pending request hears so.
     fn on_transport_close(&self) {
-        let handlers: Vec<_> = self.pending.borrow_mut().drain().map(|(_, handler)| handler).collect();
         *self.transport.borrow_mut() = None;
         self.disconnected_once();
+        self.fail_pending();
+    }
+
+    fn fail_pending(&self) {
+        let handlers: Vec<_> = self.pending.borrow_mut().drain().map(|(_, handler)| handler).collect();
         for handler in handlers {
             let _ = handler.send(Err(McpError::new(ErrorCode::CONNECTION_CLOSED, "Connection closed", None)));
         }
@@ -1195,5 +1209,30 @@ mod tests {
         // A full queue: what it dropped may have held a tools/list_changed.
         notify("notifications/live_event_overflow", r#"{"epoch":7,"dropped":3,"resnapshot":true}"#);
         assert_eq!(heard.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_fatal_transport_error_notifies_disconnect_and_fails_pending_requests_at_once() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let endpoint = Endpoint::new(1000, None, BridgeDescriptor::ABLETON);
+                let disconnected = Rc::new(Cell::new(false));
+                let seen = disconnected.clone();
+                let _unlisten = endpoint.on_disconnect(Rc::new(move || seen.set(true)));
+                let (answer, mut answered) = oneshot::channel();
+                endpoint.pending.borrow_mut().insert(1, answer);
+
+                // Ignored cross-talk errors leave the connection and pending request intact.
+                endpoint.on_error("Received a response for an unknown message ID: {}");
+                assert!(!disconnected.get());
+                assert!(matches!(answered.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+
+                // A fatal read-buffer / framing error synchronously notifies disconnect listeners and fails in-flight requests.
+                endpoint.on_error("ReadBuffer exceeded maximum size of 67108864 bytes");
+                assert!(disconnected.get());
+                let error = answered.try_recv().expect("pending request should fail at once").unwrap_err();
+                assert_eq!(error.code, ErrorCode::CONNECTION_CLOSED);
+            })
+            .await;
     }
 }
