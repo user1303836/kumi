@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -186,6 +187,12 @@ class Check(unittest.TestCase):
         self.assertFalse(any(step.startswith("cargo") or "test-isolated" in step for step in steps), steps)
         self.assertTrue(any("test_*release.py" in step for step in steps), "the release scripts' tests check the docs' links")
 
+    def test_installer_syntax_step_runs_with_allow_missing_locally(self):
+        steps = dev.check_steps(run("M\tdocs/en/TESTING.md"), "origin/main", windows=False)
+        installer = next(step for step in steps if step.what == "the installers' syntax")
+        self.assertEqual(installer.command, ["sh", "scripts/check-installers.sh", "--allow-missing", "."])
+        self.assertEqual(installer.needs, ())
+
     def test_each_area_runs_its_own_tests_when_asked(self):
         lua = "M\tdaws/renoise/tool/payload/notes.lua"
         self.assertTrue(any("daws/renoise/tests/run.sh" in step for step in self.steps(lua, tests=True)))
@@ -279,6 +286,16 @@ class ThisCheckout(unittest.TestCase):
     def test_every_area_feeds_packages_the_workspace_has(self):
         for area in self.areas:
             self.assertLessEqual(set(area.feeds) - {"*"}, set(self.workspace.folders), area.name)
+
+    def test_renoise_status_lua_builds_and_tests_rust_consumers(self):
+        status = dev.affected(dev.parse_name_status("M\tdaws/renoise/com.kumi.Bridge.xrnx/payload/status.lua"),
+                              self.workspace, self.areas)
+        self.assertEqual(status.jobs, {"rust_lint": True})
+        self.assertIn("renoise-tool-read", status.areas)
+        self.assertTrue({"kumi-daw-renoise", "kumi"} <= set(status.packages), status.packages)
+        unread = dev.affected(dev.parse_name_status("M\tdaws/renoise/com.kumi.Bridge.xrnx/payload/rows.lua"),
+                              self.workspace, self.areas)
+        self.assertEqual((unread.packages, unread.jobs, unread.areas), ([], {"rust_lint": False}, ["renoise-tool"]))
 
     def test_the_moves_map_names_paths_that_moved(self):
         rewrites = dev.load_moves((ROOT / dev.MOVES).read_text(encoding="utf-8"))
@@ -473,6 +490,71 @@ class RebaseMoves(unittest.TestCase):
         self.assertIn("1 file in conflict:\n  README.md", out)
         with self.assertRaises(dev.Refused):
             self.bring()
+
+
+@unittest.skipIf(os.name == "nt", "check-installers.sh is POSIX sh")
+class CheckInstallers(unittest.TestCase):
+    """scripts/check-installers.sh: strict by default (CI), and partial with --allow-missing when pwsh/shellcheck are absent."""
+
+    def run_check(self, folder: Path, *flags: str, stubs: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as tool_dir:
+            tools = Path(tool_dir)
+            for name in ("sh", "grep", "printf"):
+                target = shutil.which(name)
+                self.assertIsNotNone(target, name)
+                (tools / name).symlink_to(target)
+            for name, script in (stubs or {}).items():
+                stub = tools / name
+                stub.write_text("#!/bin/sh\n" + script, encoding="utf-8")
+                stub.chmod(0o755)
+            env = {**os.environ, "PATH": str(tools)}
+            return subprocess.run(["/bin/sh", str(ROOT / "scripts/check-installers.sh"), *flags, str(folder)],
+                                  env=env, capture_output=True, text=True, encoding="utf-8")
+
+    def write_installers(self, folder: Path, sh_text: str = "#!/bin/sh\necho ok\n", ps1_text: str = "Write-Host 'ok'\n"):
+        (folder / "install.sh").write_text(sh_text, encoding="utf-8")
+        (folder / "install.ps1").write_text(ps1_text, encoding="utf-8")
+
+    def test_strict_mode_fails_without_pwsh_or_shellcheck(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self.write_installers(folder)
+            done = self.run_check(folder)
+            self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("install.sh isn't POSIX sh", done.stdout + done.stderr)
+            self.assertIn("install.ps1 doesn't parse", done.stdout + done.stderr)
+
+    def test_allow_missing_still_checks_sh_syntax_shellcheck_and_ps1_ascii(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self.write_installers(folder)
+            ok = self.run_check(folder, "--allow-missing")
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("pwsh not on PATH", ok.stdout)
+            self.assertIn("shellcheck not on PATH", ok.stdout)
+
+            # Invalid sh syntax still fails when pwsh and shellcheck are missing.
+            self.write_installers(folder, sh_text="#!/bin/sh\nif true; then\n")
+            bad_sh = self.run_check(folder, "--allow-missing")
+            self.assertNotEqual(bad_sh.returncode, 0, bad_sh.stdout + bad_sh.stderr)
+            self.assertIn("install.sh isn't valid sh.", bad_sh.stdout + bad_sh.stderr)
+
+            # Non-ASCII install.ps1 still fails when pwsh is missing.
+            self.write_installers(folder, ps1_text="Write-Host '…'\n")
+            bad_ps1 = self.run_check(folder, "--allow-missing")
+            self.assertNotEqual(bad_ps1.returncode, 0, bad_ps1.stdout + bad_ps1.stderr)
+            self.assertIn("install.ps1 has non-ASCII characters", bad_ps1.stdout + bad_ps1.stderr)
+
+            # When shellcheck is installed (and pwsh is still missing), shellcheck still runs and can fail the check.
+            self.write_installers(folder)
+            bad_sc = self.run_check(folder, "--allow-missing", stubs={"shellcheck": "echo 'SC2000' >&2\nexit 1\n"})
+            self.assertNotEqual(bad_sc.returncode, 0, bad_sc.stdout + bad_sc.stderr)
+            self.assertIn("install.sh isn't POSIX sh", bad_sc.stdout + bad_sc.stderr)
+
+            # When pwsh is installed (and shellcheck is missing), pwsh still runs and can fail the check.
+            bad_pwsh = self.run_check(folder, "--allow-missing", stubs={"pwsh": "echo 'parse error' >&2\nexit 1\n"})
+            self.assertNotEqual(bad_pwsh.returncode, 0, bad_pwsh.stdout + bad_pwsh.stderr)
+            self.assertIn("install.ps1 doesn't parse", bad_pwsh.stdout + bad_pwsh.stderr)
 
 
 @unittest.skipIf(os.name == "nt", "the Renoise tool's test scripts are POSIX sh")
