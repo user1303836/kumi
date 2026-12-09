@@ -18741,9 +18741,10 @@ var ExtensionServer = class {
   get clients() {
     return this.connections.size;
   }
-  /** An event for every connected host, each numbered in its connection's own sequence. */
+  /** An event for every signed-in host, each numbered in its connection's own sequence. */
   broadcast(type, payload, ref) {
     for (const connection of this.connections) {
+      if (!connection.signedIn) continue;
       connection.eventSequence += 1;
       const event = { epoch: this.epoch, sequence: connection.eventSequence, type, ...ref ? { ref } : {}, payload };
       this.send(connection, { version: LOOPBACK_PROTOCOL, id: "event", ok: true, bridgeEpoch: this.bridgeEpoch, connectionChallenge: connection.challenge, result: { event } });
@@ -18777,20 +18778,32 @@ var ExtensionServer = class {
   onData(connection, chunk) {
     if (connection.socket.destroyed) return;
     const bound = () => connection.signedIn ? MAX_FRAME_BYTES : UNSIGNED_FRAME_BYTES;
-    connection.pieces.push(chunk);
-    connection.buffered += chunk.length;
-    if (chunk.indexOf(10) < 0) {
-      if (connection.buffered > bound()) connection.socket.destroy();
+    const drop = () => {
+      connection.pieces = [];
+      connection.buffered = 0;
+      connection.socket.destroy();
+    };
+    const newline = chunk.indexOf(10);
+    if (newline < 0) {
+      connection.pieces.push(chunk);
+      connection.buffered += chunk.length;
+      if (connection.buffered > bound()) drop();
       return;
     }
-    let buffer = Buffer.concat(connection.pieces);
+    if (connection.buffered + newline > bound()) {
+      drop();
+      return;
+    }
+    connection.pieces.push(chunk);
+    let buffer = connection.pieces.length === 1 ? chunk : Buffer.concat(connection.pieces);
     connection.pieces = [];
     connection.buffered = 0;
     for (let index = buffer.indexOf(10); index >= 0; index = buffer.indexOf(10)) {
+      if (connection.socket.destroyed) return;
       const line = buffer.subarray(0, index);
       buffer = buffer.subarray(index + 1);
       if (line.length > bound()) {
-        connection.socket.destroy();
+        drop();
         return;
       }
       if (line.length > 0) this.onFrame(connection, line.toString("utf8")).catch((error) => {
@@ -18799,7 +18812,11 @@ var ExtensionServer = class {
       });
     }
     if (buffer.length > 0) {
-      connection.pieces.push(buffer);
+      if (buffer.length > bound()) {
+        drop();
+        return;
+      }
+      connection.pieces.push(Buffer.from(buffer));
       connection.buffered = buffer.length;
     }
   }
