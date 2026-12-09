@@ -286,8 +286,9 @@ pub async fn listen(options: ListenOptions) -> Result<Listening, VoiceFailure> {
             return Err(trouble(VoiceTrouble::Device,"Kumi found no microphone on this computer. Plug one in, or check that Windows sees it (Settings › System › Sound › Input).").into());
         }
     }
-    let input =
-        file.map(|file| vec!["-re".into(), "-i".into(), file.clone()]).unwrap_or_else(|| microphone_input(platform, device.as_deref()));
+    let input = file
+        .map(|file| vec!["-re".into(), "-i".into(), programs::ffmpeg_input_arg(file).into_owned()])
+        .unwrap_or_else(|| microphone_input(platform, device.as_deref()));
     let (mut capture, mut failed) = open(&ffmpeg, &input, &options.voice.signal).await?;
     if failed.as_ref().is_some_and(|f| f.to_ascii_lowercase().contains("pulse")) && file.is_none() && platform == "linux" {
         (capture, failed) = open(

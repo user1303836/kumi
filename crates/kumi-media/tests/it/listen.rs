@@ -518,3 +518,130 @@ async fn installed_only_ignores_discovery_environment_and_scrubs_approved_proces
     assert!(!Path::new(directories[0]).exists(), "private cwd/home/temp disappears after analysis");
     assert!(!root.join("unapproved-ran").exists());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn frames_and_speech_strip_windows_verbatim_paths_for_external_tools() {
+    use kumi_media::{
+        frames::{duration_of, sound_between, thumb_of, Input},
+        speech::{transcribe, TranscribeOptions},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let ffmpeg = root.path().join("ffmpeg");
+    let ffprobe = root.path().join("ffprobe");
+    let whisper = root.path().join("whisper");
+    let ffmpeg_log = root.path().join("ffmpeg.log");
+    let ffprobe_log = root.path().join("ffprobe.log");
+    let whisper_log = root.path().join("whisper.log");
+
+    // Fake ffprobe logs its target path and prints a duration (or fails when instructed, to exercise ffmpeg fallback).
+    let fail_probe = root.path().join("fail-probe");
+    decoder_script(
+        &ffprobe,
+        &format!(
+            "for last; do :; done\n\
+             printf '%s\\n' \"$last\" >> '{}'\n\
+             [ -f '{}' ] && exit 1\n\
+             printf '12.5\\n'",
+            ffprobe_log.display(),
+            fail_probe.display()
+        ),
+    );
+    // Fake ffmpeg logs every -i input argument, emits a valid 32x2 PPM for image2pipe, a Duration line for null, or writes output.
+    decoder_script(
+        &ffmpeg,
+        &format!(
+            "prev=''\n\
+             mode='write'\n\
+             for arg in \"$@\"; do\n\
+               if [ \"$prev\" = -i ]; then printf '%s\\n' \"$arg\" >> '{}'; fi\n\
+               if [ \"$arg\" = image2pipe ]; then mode='ppm'; fi\n\
+               if [ \"$arg\" = null ]; then mode='null'; fi\n\
+               prev=\"$arg\"\n\
+               last=\"$arg\"\n\
+             done\n\
+             if [ \"$mode\" = ppm ]; then\n\
+               printf 'P6 32 2 255\\n'\n\
+               dd if=/dev/zero bs=192 count=1 2>/dev/null\n\
+             elif [ \"$mode\" = null ]; then\n\
+               printf '  Duration: 00:00:42.50, start: 0.0, bitrate: 128 kb/s\\n' >&2\n\
+             else\n\
+               printf 'RIFF' > \"$last\"\n\
+             fi",
+            ffmpeg_log.display()
+        ),
+    );
+    // Fake whisper logs -m, -f, -vm args and writes an empty JSON transcript beside -of.
+    decoder_script(
+        &whisper,
+        &format!(
+            "prev=''\n\
+             while [ \"$#\" -gt 0 ]; do\n\
+               case \"$1\" in\n\
+                 -m|-f|-vm) printf '%s=%s\\n' \"$1\" \"$2\" >> '{}'; shift;;\n\
+                 -of) out=\"$2\"; shift;;\n\
+               esac\n\
+               shift\n\
+             done\n\
+             printf '{{\"transcription\":[]}}' > \"$out.json\"",
+            whisper_log.display()
+        ),
+    );
+
+    let ffmpeg_s = ffmpeg.to_str().unwrap();
+    // 1. duration_of via ffprobe (plain verbatim disk + UNC + file:-prefixed verbatim disk)
+    assert_eq!(duration_of(ffmpeg_s, r"\\?\C:\Users\hex\Sample Packs\track.mp3", None).await, Some(12.5));
+    assert_eq!(duration_of(ffmpeg_s, r"\\?\UNC\nas\Samples\loop.flac", None).await, Some(12.5));
+    assert_eq!(duration_of(ffmpeg_s, r"file:\\?\C:\Users\音楽\song.mp3", None).await, Some(12.5));
+    // 2. duration_of fallback to ffmpeg when ffprobe fails
+    std::fs::write(&fail_probe, "").unwrap();
+    assert_eq!(duration_of(ffmpeg_s, r"\\?\C:\Users\hex\fallback.mp3", None).await, Some(42.5));
+    // 3. thumb_of with a Windows verbatim JPEG path
+    let thumb = thumb_of(ffmpeg_s, r"\\?\C:\Users\hex\cache\frame.jpg", None).await.unwrap();
+    assert_eq!((thumb.width, thumb.height), (32, 2));
+    // 4. sound_between with a Windows verbatim input path and normal output path
+    let out_wav = root.path().join("clip.wav");
+    sound_between(
+        ffmpeg_s,
+        &Input { url: r"\\?\C:\Users\hex\Videos\clip.mp4".into(), ..Default::default() },
+        0.0,
+        5.0,
+        out_wav.to_str().unwrap(),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    // 5. speech::transcribe with verbatim model / vad paths
+    let wav_file = root.path().join("voice.wav");
+    std::fs::write(&wav_file, b"RIFF").unwrap();
+    transcribe(
+        whisper.to_str().unwrap(),
+        r"\\?\C:\Users\hex\.kumi\tools\ggml-small.en-q5_1.bin",
+        wav_file.to_str().unwrap(),
+        TranscribeOptions { vad: Some(r"\\?\C:\Users\hex\.kumi\tools\ggml-silero.bin".into()), ..Default::default() },
+    )
+    .await
+    .unwrap();
+
+    let ffprobe_seen = std::fs::read_to_string(&ffprobe_log).unwrap();
+    assert_eq!(
+        ffprobe_seen.lines().collect::<Vec<_>>(),
+        [r"C:\Users\hex\Sample Packs\track.mp3", r"\\nas\Samples\loop.flac", r"file:C:\Users\音楽\song.mp3", r"C:\Users\hex\fallback.mp3",]
+    );
+    let ffmpeg_seen = std::fs::read_to_string(&ffmpeg_log).unwrap();
+    assert_eq!(
+        ffmpeg_seen.lines().collect::<Vec<_>>(),
+        [r"C:\Users\hex\fallback.mp3", r"C:\Users\hex\cache\frame.jpg", r"C:\Users\hex\Videos\clip.mp4",]
+    );
+    let whisper_seen = std::fs::read_to_string(&whisper_log).unwrap();
+    assert_eq!(
+        whisper_seen.lines().collect::<Vec<_>>(),
+        [
+            r"-m=C:\Users\hex\.kumi\tools\ggml-small.en-q5_1.bin",
+            &format!("-f={}", wav_file.display()),
+            r"-vm=C:\Users\hex\.kumi\tools\ggml-silero.bin",
+        ]
+    );
+}

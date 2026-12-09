@@ -1,6 +1,6 @@
 //! Reading audio files as blocks of samples, without loading a whole song into memory.
 
-use crate::programs::{find_ffmpeg, run, FfmpegOptions, RunOptions, VideoFailure};
+use crate::programs::{find_ffmpeg, run, strip_windows_verbatim_prefix, subprocess_path, FfmpegOptions, RunOptions, VideoFailure};
 use kumi_common::{
     abort::{Signal, SignalExt},
     js::number::to_fixed,
@@ -356,6 +356,11 @@ fn local_decoder_path(path: &Path, named: &str) -> bool {
         !named.starts_with('\\') && !named.starts_with("//")
     }
 }
+/// Build the explicit `file:` input argument for restricted decoding, stripping any
+/// Windows verbatim prefix (`\\?\`) so `ffmpeg` accepts the canonical local disk path.
+fn restricted_input_arg(canonical: &str) -> String {
+    format!("file:{}", strip_windows_verbatim_prefix(canonical))
+}
 /// The copy converted, the file's length when it was read (or `known`), where the copy begins in the file (`from`, when a
 /// converter could seek to it), and whether it holds the whole file whatever was asked (afconvert's).
 async fn convert(
@@ -378,7 +383,7 @@ async fn convert(
         if !path.is_file() {
             return Err(AudioError("The approved ffmpeg dependency is unavailable: select an existing absolute executable path at setup, or export as WAV/AIFF.".into()));
         }
-        named.to_owned()
+        strip_windows_verbatim_prefix(named).into_owned()
     } else if options.installed_only {
         return Err(AudioError(
             "The approved ffmpeg dependency is unavailable: approve a local decoder at setup, or export as WAV/AIFF.".into(),
@@ -402,11 +407,11 @@ async fn convert(
         if !local_decoder_path(&canonical, name) {
             return Err(AudioError("Restricted decoding needs a local absolute audio path.".into()));
         }
-        std::borrow::Cow::Owned(format!("file:{name}"))
+        std::borrow::Cow::Owned(restricted_input_arg(name))
     } else {
-        input.to_string_lossy()
+        subprocess_path(input)
     };
-    let output_s = output.to_string_lossy();
+    let output_s = subprocess_path(output);
     let folder = output.parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
     let isolated_dir = if options.installed_only {
         Some(output.parent().ok_or_else(|| AudioError("Decoded audio needs an owned scratch folder.".into()))?)
@@ -1358,6 +1363,112 @@ mod tests {
             assert!(tried.is_err());
             assert_eq!(runs(), ["convert"], "no probe for a copy that failed");
         }
+    }
+
+    #[test]
+    fn restricted_ffmpeg_argv_strips_windows_verbatim_prefix() {
+        let deep = (0..12).map(|i| format!("nested-sample-pack-{i:02}")).collect::<Vec<_>>().join(r"\");
+        let long_verbatim = format!(r"\\?\C:\Users\hex\{deep}\i-am-mclovin.mp3");
+        assert!(long_verbatim.len() > 260);
+        for (verbatim, expected) in [
+            (
+                r"\\?\C:\Users\hex\Sample Packs\GREENROOM\GRBB\052024\i-am-mclovin.mp3",
+                r"file:C:\Users\hex\Sample Packs\GREENROOM\GRBB\052024\i-am-mclovin.mp3",
+            ),
+            (r"\\?\C:\Users\音楽\Übung\café.flac", r"file:C:\Users\音楽\Übung\café.flac"),
+            (long_verbatim.as_str(), &format!(r"file:C:\Users\hex\{deep}\i-am-mclovin.mp3")),
+        ] {
+            let input = restricted_input_arg(verbatim);
+            assert_eq!(input, expected);
+            let planned = attempts(
+                false,
+                r"C:\tools\ffmpeg.exe",
+                &input,
+                r"C:\Temp\out.wav",
+                Some((30., "30.000")),
+                None,
+                None,
+                true,
+                Some("285212672"),
+            );
+            let args = &planned[0].args;
+            let i_pos = args.iter().position(|arg| *arg == "-i").unwrap();
+            let proto_pos = args.iter().position(|arg| *arg == "-protocol_whitelist").unwrap();
+            let fmt_pos = args.iter().position(|arg| *arg == "-format_whitelist").unwrap();
+            assert!(proto_pos < i_pos && fmt_pos < i_pos);
+            assert_eq!(args[i_pos + 1], expected);
+            assert!(!args[i_pos + 1].contains(r"\\?\"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn windows_verbatim_paths_are_stripped_before_reaching_ffmpeg_and_ffprobe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy.wav");
+        let ffmpeg_log = dir.path().join("ffmpeg-inputs");
+        let ffprobe_log = dir.path().join("ffprobe-inputs");
+        write_test_wav(&copy, &[0.25; 8_000], 8_000);
+        let ffmpeg = dir.path().join("ffmpeg");
+        let ffprobe = dir.path().join("ffprobe");
+        std::fs::write(
+            &ffmpeg,
+            format!(
+                "#!/bin/sh\n\
+                 prev=''\n\
+                 for arg in \"$@\"; do\n\
+                   if [ \"$prev\" = -i ]; then printf '%s\\n' \"$arg\" >> '{0}'; fi\n\
+                   prev=\"$arg\"\n\
+                   last=\"$arg\"\n\
+                 done\n\
+                 [ \"$last\" = - ] || /bin/cp '{1}' \"$last\"\n",
+                ffmpeg_log.display(),
+                copy.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &ffprobe,
+            format!(
+                "#!/bin/sh\n\
+                 for last; do :; done\n\
+                 printf '%s\\n' \"$last\" >> '{}'\n\
+                 printf '240.5\\n'\n",
+                ffprobe_log.display()
+            ),
+        )
+        .unwrap();
+        for bin in [&ffmpeg, &ffprobe] {
+            std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if cfg!(target_os = "macos") {
+            std::env::set_var("PATH", dir.path());
+        } else {
+            std::env::set_var("KUMI_FFMPEG", &ffmpeg);
+        }
+        let deep = (0..12).map(|i| format!("nested-sample-pack-{i:02}")).collect::<Vec<_>>().join(r"\");
+        let long_in = format!(r"\\?\C:\Users\hex\{deep}\i-am-mclovin.mp3");
+        let long_out = format!(r"C:\Users\hex\{deep}\i-am-mclovin.mp3");
+        let cases = [
+            (
+                r"\\?\C:\Users\hex\Sample Packs\GREENROOM\GRBB\052024\i-am-mclovin.mp3",
+                r"C:\Users\hex\Sample Packs\GREENROOM\GRBB\052024\i-am-mclovin.mp3",
+            ),
+            (r"\\?\C:\Users\音楽\Übung\café.flac", r"C:\Users\音楽\Übung\café.flac"),
+            (long_in.as_str(), long_out.as_str()),
+            (r"\\?\UNC\studio-nas\Samples\kick.ogg", r"\\studio-nas\Samples\kick.ogg"),
+        ];
+        for (verbatim, _) in cases {
+            let prepared = prepare_audio_to(verbatim, None, Some(30.0)).await.unwrap();
+            assert_eq!(prepared.seconds, Some(240.5));
+            prepared.cleanup().await;
+        }
+        let expected: Vec<&str> = cases.iter().map(|(_, plain)| *plain).collect();
+        let ffmpeg_seen = std::fs::read_to_string(&ffmpeg_log).unwrap();
+        let ffprobe_seen = std::fs::read_to_string(&ffprobe_log).unwrap();
+        assert_eq!(ffmpeg_seen.lines().collect::<Vec<_>>(), expected);
+        assert_eq!(ffprobe_seen.lines().collect::<Vec<_>>(), expected);
     }
 
     #[test]

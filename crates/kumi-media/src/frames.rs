@@ -1,5 +1,7 @@
 //! Frames and stretches of sound taken by ffmpeg, with atomic cache writes.
-use crate::programs::{ffmpeg_reads_in_pieces, run, RunOptions, VideoFailure};
+use crate::programs::{
+    ffmpeg_input_arg, ffmpeg_reads_in_pieces, run, strip_windows_verbatim_prefix, subprocess_path, RunOptions, VideoFailure,
+};
 use kumi_common::{abort::Signal, js::number::to_fixed};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -81,7 +83,7 @@ async fn source(ffmpeg: &str, input: &Input, at: f64, signal: &Option<Signal>) -
             }
         }
     }
-    args.extend(["-ss".into(), to_fixed(at, 2), "-i".into(), input.url.clone()]);
+    args.extend(["-ss".into(), to_fixed(at, 2), "-i".into(), ffmpeg_input_arg(&input.url).into_owned()]);
     Ok(args)
 }
 async fn into<F, Fut>(path: &str, write: F) -> Result<(), VideoFailure>
@@ -98,7 +100,7 @@ where
     let suffix = path.rfind('.').map_or_else(|| path.chars().last().map(|c| c.to_string()).unwrap_or_default(), |at| path[at..].into());
     let temporary = parent.join(format!(".{}{suffix}", uuid::Uuid::new_v4()));
     let result = async {
-        write(temporary.to_string_lossy().into()).await?;
+        write(subprocess_path(&temporary).into_owned()).await?;
         tokio::fs::rename(&temporary, path).await?;
         Ok(())
     }
@@ -166,6 +168,7 @@ pub async fn frame_at(
 pub async fn thumb_of(ffmpeg: &str, jpeg: &str, signal: Option<Signal>) -> Result<Thumb, VideoFailure> {
     // The longer side THUMB_SIZE and the other even, as before: a portrait frame's, or a side close-up's, is that high.
     let scale = format!("scale='if(gte(iw,ih),{THUMB_SIZE},-2)':'if(gte(iw,ih),-2,{THUMB_SIZE})'");
+    let jpeg = ffmpeg_input_arg(jpeg);
     let output = run(
         ffmpeg,
         &[
@@ -174,7 +177,7 @@ pub async fn thumb_of(ffmpeg: &str, jpeg: &str, signal: Option<Signal>) -> Resul
             "error",
             "-nostdin",
             "-i",
-            jpeg,
+            jpeg.as_ref(),
             "-vf",
             &scale,
             "-frames:v",
@@ -240,11 +243,14 @@ pub async fn duration_of(ffmpeg: &str, file: &str, signal: Option<Signal>) -> Op
 /// A restricted decoder probes only through its approved ffmpeg, in private scratch, with the same input fence as
 /// conversion. None keeps standalone discovery of a sibling ffprobe and the caller's environment.
 pub(crate) async fn duration_of_in(ffmpeg: &str, file: &str, signal: Option<Signal>, isolated_dir: Option<&Path>) -> Option<f64> {
+    let file = ffmpeg_input_arg(file);
+    let file = file.as_ref();
     if isolated_dir.is_none() {
         let probe = if ffmpeg == "ffmpeg" {
             "ffprobe".into()
         } else {
-            Path::new(ffmpeg)
+            let ffmpeg = strip_windows_verbatim_prefix(ffmpeg);
+            Path::new(ffmpeg.as_ref())
                 .parent()
                 .unwrap_or(Path::new("."))
                 .join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" })
