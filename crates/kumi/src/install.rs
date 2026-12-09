@@ -793,6 +793,9 @@ fn parse_pax_records(data: &[u8], global: bool, path: &mut Option<String>, size:
             return Err("the bundle has a malformed PAX header".into());
         };
         let len_str = std::str::from_utf8(&rest[..space]).map_err(|_| "the bundle has a malformed PAX header".to_string())?;
+        if len_str.is_empty() || !len_str.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("the bundle has a malformed PAX header".into());
+        }
         let record_len: usize = len_str.parse().map_err(|_| "the bundle has a malformed PAX header".to_string())?;
         if record_len <= space + 2 || record_len > rest.len() || rest[record_len - 1] != b'\n' {
             return Err("the bundle has a malformed PAX header".into());
@@ -812,11 +815,17 @@ fn parse_pax_records(data: &[u8], global: bool, path: &mut Option<String>, size:
             if global {
                 return Err("the bundle has an unsupported global PAX path header".into());
             }
+            if path.is_some() {
+                return Err("the bundle has duplicate PAX path headers".into());
+            }
             let text = std::str::from_utf8(val).map_err(|_| "the bundle contains a non-UTF-8 path".to_string())?;
             *path = Some(text.to_string());
         } else if key == b"size" {
             if global {
                 return Err("the bundle has an unsupported global PAX size header".into());
+            }
+            if size.is_some() {
+                return Err("the bundle has duplicate PAX size headers".into());
             }
             let text = std::str::from_utf8(val).map_err(|_| "the bundle has an invalid PAX size".to_string())?;
             if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
@@ -837,6 +846,9 @@ fn ustar_name(header: &[u8; 512]) -> Result<String, String> {
     if prefix.is_empty() {
         Ok(name.to_string())
     } else {
+        if name.starts_with(['/', '\\']) {
+            return Err(format!("the bundle contains an unsafe path ({name})"));
+        }
         Ok(format!("{prefix}/{name}"))
     }
 }
@@ -881,6 +893,9 @@ fn check_tar_stream_with_limits(reader: impl std::io::Read, max_unpacked: u64, m
                 parse_pax_records(&data, typeflag == b'g', &mut pax_path, &mut pax_size)?;
             }
             b'L' => {
+                if gnu_long_name.is_some() {
+                    return Err("the bundle has duplicate long filename headers".into());
+                }
                 if raw_size > MAX_EXTENDED_HEADER_BYTES as u64 {
                     return Err("the bundle has an oversized long filename header".into());
                 }
@@ -902,13 +917,27 @@ fn check_tar_stream_with_limits(reader: impl std::io::Read, max_unpacked: u64, m
                 if header[157..257].iter().any(|&b| b != 0) {
                     return Err("the bundle contains a link entry, which kumi update won't unpack".into());
                 }
+                let raw_name = ustar_name(&header)?;
                 let name = match (pax_path.take(), gnu_long_name.take()) {
-                    (Some(path), _) => path,
-                    (None, Some(path)) => path,
-                    (None, None) => ustar_name(&header)?,
+                    (Some(_), Some(_)) => return Err("the bundle has conflicting PAX and GNU path headers".into()),
+                    (Some(path), None) | (None, Some(path)) => {
+                        if !raw_name.is_empty() {
+                            check_member_path(&raw_name)?;
+                        }
+                        path
+                    }
+                    (None, None) => raw_name,
                 };
                 check_member_path(&name)?;
-                let size = pax_size.take().unwrap_or(raw_size);
+                let size = match pax_size.take() {
+                    Some(pax) => {
+                        if raw_size != 0 && raw_size != pax {
+                            return Err("the bundle has conflicting PAX and tar entry sizes".into());
+                        }
+                        pax
+                    }
+                    None => raw_size,
+                };
                 if typeflag == b'5' && size != 0 {
                     return Err("the bundle has a directory with data".into());
                 }
@@ -3170,6 +3199,70 @@ mod bundle_safety_tests {
         assert!(check_tar_stream_with_limits(std::io::Cursor::new(&bomb), 1024, 100).is_err());
         let many = tar_archive(&[("a", b'0', "", b"1"), ("b", b'0', "", b"2"), ("c", b'0', "", b"3")]);
         assert!(check_tar_stream_with_limits(std::io::Cursor::new(&many), 1024, 2).is_err());
+
+        // Parser-differential defenses: L+x polyglots (either order), duplicate L, duplicate PAX path/size,
+        // conflicting PAX/header sizes, USTAR prefix+absolute name, leading '+' PAX length, and unsafe USTAR fallback.
+        let pax_safe = pax_record(b"path=safe.txt");
+        let l_then_x = tar_archive(&[
+            ("././@LongLink", b'L', "", b"../evil.txt\0"),
+            ("PaxHeader/x", b'x', "", &pax_safe),
+            ("header.txt", b'0', "", b"x"),
+        ]);
+        let x_then_l = tar_archive(&[
+            ("PaxHeader/x", b'x', "", &pax_safe),
+            ("././@LongLink", b'L', "", b"../evil.txt\0"),
+            ("header.txt", b'0', "", b"x"),
+        ]);
+        let both_safe_l_and_x =
+            tar_archive(&[("././@LongLink", b'L', "", b"a.txt\0"), ("PaxHeader/x", b'x', "", &pax_safe), ("header.txt", b'0', "", b"x")]);
+        let dup_l = tar_archive(&[
+            ("././@LongLink", b'L', "", b"a.txt\0"),
+            ("././@LongLink", b'L', "", b"b.txt\0"),
+            ("header.txt", b'0', "", b"x"),
+        ]);
+        let mut dup_pax_one = pax_record(b"path=safe.txt");
+        dup_pax_one.extend(pax_record(b"path=other.txt"));
+        let dup_pax_single = tar_archive(&[("PaxHeader/x", b'x', "", &dup_pax_one), ("header.txt", b'0', "", b"x")]);
+        let dup_pax_two =
+            tar_archive(&[("PaxHeader/1", b'x', "", &pax_safe), ("PaxHeader/2", b'x', "", &pax_safe), ("header.txt", b'0', "", b"x")]);
+        let mut dup_size_pax = pax_record(b"size=1");
+        dup_size_pax.extend(pax_record(b"size=1"));
+        let dup_pax_size = tar_archive(&[("PaxHeader/x", b'x', "", &dup_size_pax), ("header.txt", b'0', "", b"x")]);
+        let mismatch_size_pax = tar_archive(&[("PaxHeader/x", b'x', "", &pax_record(b"size=5")), ("header.txt", b'0', "", b"abc")]);
+        let plus_len_pax = tar_archive(&[("PaxHeader/x", b'x', "", b"+11 path=a\n"), ("header.txt", b'0', "", b"x")]);
+        let unsafe_ustar_fallback = tar_archive(&[("PaxHeader/x", b'x', "", &pax_safe), ("../evil.txt", b'0', "", b"x")]);
+        let mut prefix_abs = tar_entry("/etc/passwd", b'0', "", b"x");
+        prefix_abs[345..348].copy_from_slice(b"dir");
+        prefix_abs[148..156].fill(b' ');
+        let sum: u64 = prefix_abs[..512].iter().map(|&b| b as u64).sum();
+        prefix_abs[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        prefix_abs.extend(std::iter::repeat_n(0u8, 1024));
+        for polyglot in [
+            l_then_x,
+            x_then_l,
+            both_safe_l_and_x,
+            dup_l,
+            dup_pax_single,
+            dup_pax_two,
+            dup_pax_size,
+            mismatch_size_pax,
+            plus_len_pax,
+            unsafe_ustar_fallback,
+            prefix_abs,
+        ] {
+            assert!(check_tar_stream(std::io::Cursor::new(&polyglot)).is_err());
+        }
+
+        // Valid PAX size matching raw_size (and raw_size == 0) still passes.
+        let pax_same_size = tar_archive(&[("PaxHeader/x", b'x', "", &pax_record(b"size=3")), ("kumi", b'0', "", b"abc")]);
+        assert!(check_tar_stream(std::io::Cursor::new(&pax_same_size)).is_ok());
+        let mut pax_zero_raw = tar_entry("PaxHeader/x", b'x', "", &pax_record(b"size=3"));
+        let mut zero_hdr = tar_entry("kumi", b'0', "", b"");
+        zero_hdr.extend_from_slice(b"abc");
+        zero_hdr.extend(std::iter::repeat_n(0u8, 509));
+        pax_zero_raw.extend(zero_hdr);
+        pax_zero_raw.extend(std::iter::repeat_n(0u8, 1024));
+        assert!(check_tar_stream(std::io::Cursor::new(&pax_zero_raw)).is_ok());
     }
 
     #[test]
