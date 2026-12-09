@@ -11,6 +11,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -81,14 +82,20 @@ const AUDIO: [&str; 7] = ["wav", "aif", "aiff", "flac", "mp3", "m4a", "ogg"];
 const CLEAR_LISTENERS: f64 = 100.;
 const CLEAR_RATIO: f64 = 10.;
 
+enum Clock {
+    Real(Instant),
+    Manual(Arc<Mutex<Duration>>),
+}
+
 pub struct Sources {
     client: reqwest::Client,
     musicbrainz: String,
     listenbrainz: String,
     spotify: String,
     /// When MusicBrainz was last asked: it takes one request a second.
-    last: Cell<Option<Instant>>,
+    last: Cell<Option<Duration>>,
     pace: Duration,
+    clock: Clock,
     /// MusicBrainz's genres, once they're read (a failed read isn't kept: the next asks again).
     genres: RefCell<Option<Vec<String>>>,
 }
@@ -117,6 +124,7 @@ impl Sources {
             spotify: spotify.trim_end_matches('/').into(),
             last: Cell::new(None),
             pace: Duration::from_millis(1100),
+            clock: Clock::Real(Instant::now()),
             genres: Default::default(),
         }
     }
@@ -128,6 +136,39 @@ impl Sources {
     /// Without waiting between requests (for a server that isn't MusicBrainz's).
     pub fn unpaced(self) -> Self {
         self.pace(Duration::ZERO)
+    }
+    /// With a manual clock (for tests): waits advance `clock` by the wait duration instead of sleeping on the real clock.
+    #[doc(hidden)]
+    pub fn with_clock(mut self, clock: Arc<Mutex<Duration>>) -> Self {
+        self.clock = Clock::Manual(clock);
+        self
+    }
+
+    fn now(&self) -> Duration {
+        match &self.clock {
+            Clock::Real(origin) => origin.elapsed(),
+            Clock::Manual(now) => *now.lock().unwrap(),
+        }
+    }
+
+    async fn sleep(&self, wait: Duration, signal: &Signal) -> Result<(), String> {
+        match &self.clock {
+            Clock::Real(_) => tokio::select! {
+                _ = tokio::time::sleep(wait) => Ok(()),
+                _ = signal.cancelled() => Err("stopped".into()),
+            },
+            Clock::Manual(now) => {
+                if signal.is_cancelled() {
+                    return Err("stopped".into());
+                }
+                *now.lock().unwrap() += wait;
+                tokio::task::yield_now().await;
+                if signal.is_cancelled() {
+                    return Err("stopped".into());
+                }
+                Ok(())
+            }
+        }
     }
 
     /// The tracks a reference stands for (at most `count`), or the one question that settles what it is.
@@ -184,10 +225,7 @@ impl Sources {
             match self.text_once(url, signal).await {
                 Err(why) if why.ends_with("503 Service Unavailable") && attempt < 2 => {
                     let wait = self.pace.max(Duration::from_millis(10)) * 3 * (attempt + 1) / 2;
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = signal.cancelled() => return Err("stopped".into()),
-                    }
+                    self.sleep(wait, signal).await?;
                 }
                 done => return done,
             }
@@ -198,15 +236,12 @@ impl Sources {
     async fn text_once(&self, url: &str, signal: &Signal) -> Result<String, String> {
         if url.starts_with(&self.musicbrainz) {
             if let Some(last) = self.last.get() {
-                let wait = self.pace.saturating_sub(last.elapsed());
+                let wait = self.pace.saturating_sub(self.now().saturating_sub(last));
                 if !wait.is_zero() {
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = signal.cancelled() => return Err("stopped".into()),
-                    }
+                    self.sleep(wait, signal).await?;
                 }
             }
-            self.last.set(Some(Instant::now()));
+            self.last.set(Some(self.now()));
         }
         let sent = tokio::select! {
             sent = kumi_net::send(self.client.get(url).header("Accept", "application/json")) => sent.map_err(|error| format!("{} didn't answer: {error}", host(url)))?,
