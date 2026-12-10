@@ -3,6 +3,113 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.82 — 2026-12-10
+
+Ships with bridge 1.0.108, which Live loads when it restarts. After updating, Kumi offers to quit Live
+(it asks to save first) and opens it again with the new bridge; or run `kumi bridge` with Live closed.
+Ships with REAPER extension 0.1.15 and Renoise tool 1.0.21, which REAPER and Renoise load when they
+restart; `kumi update` puts them in.
+
+- In Kumi for Hermes, a sound map of a very large library (160,000 sounds) stays quick to hover, pan
+  and search with the whole map in view: a redraw took over half a second and now takes about a
+  thirtieth.
+- In Hermes, every script and every Max for Live device is asked first.
+- A button that sends a request to Kumi's chat holds while it goes and never sends it twice.
+- Kumi's views say when they're still reading or can't read, and a sound map that failed to load
+  offers Try again.
+- Nothing in Kumi for Hermes is cut off without a way to read it, and on a small map a find's card,
+  the picks and the corner keep out of each other's way.
+- The sound map follows a light or dark switch at once and Reduce motion while it's open, and an idle
+  window redraws nothing.
+- Make and the sound map answer the keyboard: arrows in radio groups, Escape to close Make, Enter to
+  pick a sound.
+- The status line says when Live is closed, and a job that can't say how far it is shows a moving bar.
+- Kumi for Hermes's pane, sound map and Make use Hermes's own buttons, badges and tooltips, in its
+  light and dark themes.
+- HISTORY groups each change's steps under it, with one Undo for the change.
+- Make names what it made by how and from what, never its seed, keeps its Make button in view, and
+  offers only what it can do.
+- A find's list says once what its sounds share, and on a short map it folds so the found sounds stay
+  in view.
+- On the sound map, Enter and Space pick the sound the arrows reach, and the keyboard stays on the
+  map.
+- Kumi's pane keeps its column on a 1024 px window.
+- Kumi for Hermes: a reference comparison on a listen card shows the target, its spread and where your
+  sound sits, in plain words.
+- Kumi for Hermes: the sound map's find card reads at a glance: the kind once, the closeness range
+  whole, and Zoom to them at its foot.
+- Kumi for Hermes: the palette's ⋯ menu is Hermes's own menu.
+- Kumi for Hermes: a sample folder that's no longer there is marked not found.
+- Kumi for Hermes: lists fade at the edge that has more to scroll.
+- Kumi for Hermes: two kept variations of one recipe are numbered in the palette, so they never read
+  alike.
+- Kumi for Hermes checks on Kumi less often while only the composer chip shows it.
+- Kumi for Hermes: Kumi's pane stays readable in narrower windows, and slides in from the edge in very
+  narrow ones.
+- Kumi for Hermes: in a narrow window, finds and measurements wait in Kumi's pane instead of opening a
+  tab beside the chat.
+- Kumi for Hermes: screen readers say each sound as the arrow keys move over the sound map.
+- In a narrow Hermes Desktop window with Kumi's pane in view, a sound search no longer opens a tab by
+  itself: the pane offers it at its top (Show on the map).
+- Kumi's pane keeps its status, FOCUS and HISTORY on screen when Hermes Desktop runs its column past
+  the window's edge.
+- Kumi's hints in Hermes Desktop use Hermes's own tooltips.
+- Kumi for Hermes installs from git again on Hermes v0.22.7 and v0.23.0: Hermes's install scan no
+  longer stops it.
+- Kumi's HISTORY shows a project's path on whole lines, broken between folders, in Hermes Desktop's
+  pane and on the dashboard.
+- A loop made in Kumi says its bars and tempo on its card.
+- Kumi answers questions about a whole project faster: it reads many tracks, devices and settings with
+  one script and keeps only what the answer needs (Live, REAPER and Renoise).
+- Kumi for Hermes no longer lists a sample folder twice on macOS when typed in another letter case,
+  nor lets it be added again under the disk's spelling.
+- Kumi for Hermes now locks its chat script-trust record across concurrent Hermes processes (failing
+  closed without overwriting unreadable records) and no longer leaves its runtime stuck settling when
+  a reply arrives right at a timeout or stop.
+- Kumi for Hermes keeps at most one parsed sound map in memory across the dashboard and chat tools,
+  frees the previous map before parsing a new scan, and no longer pins a map just to count sounds in
+  /kumi doctor.
+- Fixed compressed audio decoding (MP3, FLAC, Ogg, M4A) on Windows when Kumi hands canonicalized
+  verbatim paths to ffmpeg.
+- Refuse malformed AIFF and WAV files with invalid sample rates or channel counts before decoding them
+  into memory.
+- REAPER on Windows on Arm (ARM64EC) now accepts Kumi's x64 extension during setup and doctor checks.
+- Bridge status and doctor checks now inspect the installed receipt's target and reference file
+  instead of failing after a Renoise version bump or portable REAPER change.
+- Scanning a music library no longer re-reads all pending style vectors from music.db for each of the
+  first 1,000 songs.
+- On Windows, Kumi's folder permission check for REAPER and Renoise bridges now rejects protected
+  folders that grant access to other accounts or lack a single non-inherited full-control allow rule
+  for the current user.
+- Setting up Live through an agent host now never downgrades a newer Kumi Ears device when run from an
+  older Kumi, and recovers cleanly if writing the Kumi Ears record is interrupted or obstructed.
+- Adding up to 10,000 lassoed sounds to a palette from the browser map (`/map open`) now succeeds
+  instead of failing past about 1,050 sounds.
+- `kumi update` now verifies the downloaded bundle's SHA-256 checksum and checks its archive entries
+  before extracting any files.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
+### Bridge 1.0.108
+
+- Kumi's Live extension now sends pointer events only to signed-in connections and closes unsigned
+  connections that buffer oversized trailing data.
+- Drum Rack pad load undo now refuses to clear a pad if its sample, device settings, parameters, chain
+  mixer, or pad mute/solo changed since Kumi loaded it.
+
+### REAPER extension 0.1.15
+
+- On Windows, the REAPER bridge's folder permission check now verifies access rules instead of only
+  owner and DACL protection.
+- Enforce the four-connection authenticated client limit across concurrent handshakes instead of only
+  at socket accept.
+
+### Renoise tool 1.0.21
+
+- The Renoise bridge enforces its four-client limit when concurrent handshakes finish, refusing excess
+  connections cleanly.
+
 ## 1.24.81 — 2026-11-10
 
 Ships with bridge 1.0.107, as 1.24.80 did.
