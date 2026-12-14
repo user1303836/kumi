@@ -160,9 +160,28 @@ impl Mutations {
             self.parameters.history.connection.version().as_deref().unwrap_or("older")
         )
     }
+    pub(crate) async fn refresh_change_refs(
+        &self,
+        input: &mut JsonObject,
+        made: &IndexMap<String, String>,
+        signal: Signal,
+    ) -> Result<bool, RuntimeError> {
+        // A plugin's approval is bound to its preview. Only standalone Kumi can recover a retired name.
+        if self.options.policy.guards_undo {
+            return Ok(false);
+        }
+        Ok(self.parameters.history.connection.rediscover_for_change(input, made, signal).await?)
+    }
+
+    pub(crate) async fn model_change(&self, kind: &ChangeKind, mut input: JsonObject, signal: Signal, settled: bool) -> ChangeOutcome {
+        if let Err(error) = self.refresh_change_refs(&mut input, &IndexMap::new(), signal.clone()).await {
+            return ChangeOutcome::stop(error.to_string());
+        }
+        self.prepared_change(kind, input, signal, settled).await
+    }
     /// Direct calls and make_changes steps share this check. Listening's own cleanup (removing a scratch device,
     /// for example) still goes straight to change. A clip deletion or range cut gets a second chance from its snapshot.
-    pub(crate) async fn model_change(&self, kind: &ChangeKind, input: JsonObject, signal: Signal, settled: bool) -> ChangeOutcome {
+    pub(crate) async fn prepared_change(&self, kind: &ChangeKind, input: JsonObject, signal: Signal, settled: bool) -> ChangeOutcome {
         if self.judging.get() && !matches!(kind.tool.as_str(), "delete_clip" | "clear_range" | "edit_notes") {
             if let Some(why) = kind.permanent(&input).or_else(|| kind.kept_for_live(&self.options.policy)) {
                 return ChangeOutcome::error(format!(
@@ -172,13 +191,7 @@ impl Mutations {
         }
         self.change(kind, input, signal, settled).await
     }
-    pub async fn change(&self, kind: &ChangeKind, mut named: JsonObject, original: Signal, settled: bool) -> ChangeOutcome {
-        // A plugin's approval is bound to its preview. Only standalone Kumi can recover a retired name.
-        if !self.options.policy.guards_undo {
-            if let Err(error) = self.parameters.history.connection.rediscover_for_change(&mut named, original.clone()).await {
-                return ChangeOutcome::stop(RuntimeError::from(error).to_string());
-            }
-        }
+    pub async fn change(&self, kind: &ChangeKind, named: JsonObject, original: Signal, settled: bool) -> ChangeOutcome {
         if kind.tool == "load_device" {
             self.browser_lists(&named, &original).await;
         }

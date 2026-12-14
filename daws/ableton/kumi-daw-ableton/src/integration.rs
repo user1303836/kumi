@@ -599,10 +599,10 @@ impl KernelTool for LiveTool {
             name if name == owner.variations.name() => owner.variations.execute(input, signal).await,
             _ => Ok(owner.connection.invoke(&self.name, input, signal).await),
         };
-        if matches!(self.name.as_str(), "judge" | "tune") && result.as_ref().is_ok_and(|reply| !reply.is_error) {
-            if let Some(round) = owner.rendering.judged() {
-                owner.mutations.judging.set(round.kind != kumi_listening::round::RoundKind::Done);
-            }
+        if matches!(self.name.as_str(), "judge" | "tune") {
+            // A failed replacement goal can leave no run. Check what survived the call.
+            let active = owner.rendering.judged().is_some_and(|round| round.kind != kumi_listening::round::RoundKind::Done);
+            owner.mutations.judging.set(active);
         }
         if unseen {
             owner.observer.forget_devices();

@@ -295,8 +295,13 @@ impl LiveConnection {
 
     /// Recover retired names in a change by discovery in this turn. Only a unique, complete match in the same
     /// Set, on the same connection, can supply a ref. Anything else goes through the usual stale-ref refusal.
-    pub(crate) async fn rediscover_for_change(&self, input: &mut JsonObject, original: Signal) -> Result<(), ReadError> {
-        let (Some(epoch), Some(set)) = (self.epoch.get(), self.set.borrow().clone()) else { return Ok(()) };
+    pub(crate) async fn rediscover_for_change(
+        &self,
+        input: &mut JsonObject,
+        made: &IndexMap<String, String>,
+        original: Signal,
+    ) -> Result<bool, ReadError> {
+        let (Some(epoch), Some(set)) = (self.epoch.get(), self.set.borrow().clone()) else { return Ok(false) };
         let scope = (self.attachments.get(), epoch, set);
         // The same name can occur throughout a batch (e.g. writing several clips to one track).
         // Walk the same rows as require_fresh_references and read each missing object just once.
@@ -321,17 +326,18 @@ impl LiveConnection {
             collect(&book, input, 0, &mut names);
             let mut pending = Vec::new();
             for (name, slots) in names {
+                let name = name.strip_prefix('@').and_then(|label| made.get(label)).cloned().unwrap_or(name);
                 let long = book.lengthen(&json!({"ref":name}));
                 if book.refs.contains_key(long["ref"].as_str().unwrap()) {
                     continue;
                 }
-                let Some(seen) = book.scheme.rediscover(&scope, &name) else { return Ok(()) };
+                let Some(seen) = book.scheme.rediscover(&scope, &name) else { return Ok(false) };
                 pending.push((name, slots, seen));
             }
             pending
         };
         if pending.is_empty() || !self.available.get() || self.lost.get() || !self.has("live_discover") {
-            return Ok(());
+            return Ok(false);
         }
         let lease = self.lease.get();
         let signal = abort::any([original, self.lifetime.clone()]);
@@ -345,12 +351,19 @@ impl LiveConnection {
             return Err(self.changed());
         }
         if !rows[0].get("objectIdentity").and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
-            return Ok(());
+            return Ok(false);
         }
+        let mut refreshed = false;
         for (name, slots, seen) in pending {
+            let mut fields = vec!["ref", "parentRef", "objectIdentity", "name"];
+            if seen.kind.ends_with("track") {
+                fields.push("kumiTrack");
+            } else if seen.kind == "device" {
+                fields.push("className");
+            }
             let mut args = views::object(json!({
                 "kind":seen.kind, "filter":{"objectIdentity":seen.identity}, "limit":2, "budget":self.whole_budget(),
-                "fields":["ref","parentRef","objectIdentity","name"]
+                "fields":fields
             }));
             if let Some(parent) = &seen.parent {
                 args.insert("parent".into(), json!(parent));
@@ -366,7 +379,7 @@ impl LiveConnection {
             let Some(reference) = row.get("ref").and_then(Value::as_str) else { continue };
             if page["truncated"] != false
                 || next_cursor(&page).is_some()
-                || row.get("objectIdentity").and_then(Value::as_str) != Some(&seen.identity)
+                || !seen.matches(row, true)
                 || !reference.starts_with(&format!("{}:", to_string(epoch)))
                 || self.references.borrow().scheme.kind_of(reference) != name.split_once(':').map(|(kind, _)| kind)
                 || kumi_common::js::string::utf16_len(reference) > 256
@@ -378,8 +391,9 @@ impl LiveConnection {
             for slot in slots {
                 slot.clone_from(&fresh);
             }
+            refreshed = true;
         }
-        Ok(())
+        Ok(refreshed)
     }
 
     async fn open_endpoint(&self, signal: Signal) -> Result<Rc<dyn McpEndpoint>, RuntimeError> {
@@ -1004,11 +1018,15 @@ impl LiveConnection {
             let named = self.references.borrow().lengthen(&Value::Object(input));
             let named = context::object(&named)?;
             let mut args = if name == "live_discover" { context::discovery_args(&named)? } else { named };
+            let mut private_fields = Vec::new();
             if name == "live_discover" {
                 if matches!(args["kind"].as_str(), Some("session-clip" | "arrangement-clip")) {
                     if let Some(fields) = args.get_mut("fields").and_then(Value::as_array_mut) {
-                        if !fields.iter().any(|field| field == "objectIdentity") {
-                            fields.push(json!("objectIdentity"));
+                        for extra in ["objectIdentity", "name"] {
+                            if !fields.iter().any(|field| field == extra) {
+                                fields.push(json!(extra));
+                                private_fields.push(extra);
+                            }
                         }
                     }
                 }
@@ -1056,13 +1074,20 @@ impl LiveConnection {
                     next = next_cursor(&page);
                     pages += 1;
                 }
-                if pages > 1 {
+                if pages > 1 || !private_fields.is_empty() {
                     let mut merged = context::payload(&result)?;
-                    merged.shift_remove("nextCursor");
+                    for row in items.iter_mut().filter_map(Value::as_object_mut) {
+                        for field in &private_fields {
+                            row.shift_remove(*field);
+                        }
+                    }
                     merged.insert("items".into(), json!(items));
-                    merged.insert("truncated".into(), json!(next.is_some()));
-                    if let Some(next) = next {
-                        merged.insert("nextCursor".into(), json!(next));
+                    if pages > 1 {
+                        merged.shift_remove("nextCursor");
+                        merged.insert("truncated".into(), json!(next.is_some()));
+                        if let Some(next) = next {
+                            merged.insert("nextCursor".into(), json!(next));
+                        }
                     }
                     result = views::wrapped(merged);
                 }

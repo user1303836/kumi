@@ -362,14 +362,10 @@ impl Observer {
             let set_args = context::discovery_args(&object(json!({"kind":"set","fields":fields})))?;
 
             let mut fields = vec!["name", "kind", "mediaKind", "groupTrackRef"];
-            // The last look's epoch: this look cleared `epoch` (invalidate) and reads its own only below.
-            if self.remember.track_ids.reported(connection.last_epoch.get()) {
-                fields.push("kumiTrack");
-            }
             if self.last_track_count.get() <= MIXER_TRACKS {
                 fields.push("mixer");
             }
-            fields.push("objectIdentity");
+            fields.extend(["objectIdentity", "kumiTrack"]);
             let track_args = context::discovery_args(&object(
                 json!({"kind":"track","fields":fields,"limit":connection.page_limit(),"budget":connection.whole_budget()}),
             ))?;
@@ -377,7 +373,7 @@ impl Observer {
             // approval's "on Main", FOCUS's Main) and its devices show. Kumi's own look reads as it always has. A read
             // either can't make shows none of that kind; the look goes on.
             let every_track = hints.as_ref().is_some_and(|hints| hints.every_track);
-            let others: Vec<&str> = ["name", "kind", "mediaKind", "objectIdentity"].into_iter().chain(fields.iter().copied().filter(|field| *field == "mixer")).collect();
+            let others: Vec<&str> = ["name", "kind", "mediaKind", "objectIdentity", "kumiTrack"].into_iter().chain(fields.iter().copied().filter(|field| *field == "mixer")).collect();
             let return_args =
                 context::discovery_args(&object(json!({"kind":"return-track","fields":others,"limit":connection.page_limit()})))?;
             let main_args = context::discovery_args(&object(json!({"kind":"main-track","fields":others,"limit":1})))?;

@@ -120,6 +120,16 @@ pub fn local_level(power: &[f64], bin: usize) -> f64 {
     10. * (sum / count as f64).max(1e-30).log10()
 }
 
+/// Use the same weighted peak criterion for detecting a problem and tracing it to a track.
+fn peak_excess(fine: &[f32; FINE_BINS], power: &[f64], loudest: f64, bin: usize) -> Option<f64> {
+    if fine[bin] < fine[bin - 1] || fine[bin] < fine[bin + 1] || (fine[bin] as f64) < loudest - 30. {
+        return None;
+    }
+    let excess = fine[bin] as f64 - local_level(power, bin);
+    let weighted = excess + (a_weighting(fine_hz(bin)) - a_weighting(1000.)).min(0.) * 0.5;
+    (weighted >= 5.).then_some(excess)
+}
+
 /// Harshness (2–10 kHz) and resonances (250 Hz up): peaks of the short-term spectrum over their neighbours, weighted
 /// by the ear's sensitivity; steady ones call for a static cut, ones that come and go for a dynamic EQ band or a
 /// de-esser.
@@ -136,11 +146,7 @@ pub fn harshness(heard: &Heard) -> Vec<Problem> {
         let power: Vec<f64> = fine.iter().map(|db| 10f64.powf(*db as f64 / 10.)).collect();
         let loudest = fine.iter().copied().fold(f32::MIN, f32::max) as f64;
         for bin in 1..FINE_BINS - 1 {
-            let excess = fine[bin] as f64 - local_level(&power, bin);
-            let peak = fine[bin] >= fine[bin - 1] && fine[bin] >= fine[bin + 1];
-            // A peak worth hearing: well over its neighborhood, and not far under the frame's loudest part.
-            let weighted = excess + (a_weighting(fine_hz(bin)) - a_weighting(1000.)).min(0.) * 0.5;
-            if peak && weighted >= 5. && fine[bin] as f64 >= loudest - 30. {
+            if let Some(excess) = peak_excess(fine, &power, loudest, bin) {
                 hits[bin].push((frame, excess));
             }
         }
@@ -256,23 +262,23 @@ pub(crate) fn likely_source(problem: &Problem, mix: &Heard, offset: f64, tracks:
     let frames = &mix.frames;
     let first = (offset / frames.hop).round() as usize;
     let count = tracks.iter().map(|(_, track)| track.frames.fine.len()).min()?;
-    let bins: Vec<_> = (0..FINE_BINS).filter(|&b| (low..=high).contains(&fine_hz(b))).collect();
-    let prominent = |row: &[f32; FINE_BINS], bin: usize| {
+    let bins: Vec<_> = (1..FINE_BINS - 1).filter(|&b| (low..=high).contains(&fine_hz(b))).collect();
+    let peak = |row: &[f32; FINE_BINS]| {
         let power = row.map(|db| 10f64.powf(db as f64 / 10.));
-        row[bin] as f64 - local_level(&power, bin) >= 5.
+        let loudest = row.iter().copied().fold(f32::MIN, f32::max) as f64;
+        bins.iter().copied().filter(|&b| peak_excess(row, &power, loudest, b).is_some()).max_by(|&a, &b| row[a].total_cmp(&row[b]))
     };
     let mut hits = 0;
     let mut votes = vec![0; tracks.len()];
-    for (at, row) in frames.fine.iter().skip(first).take(count).enumerate() {
-        let &bin = bins.iter().max_by(|&&a, &&b| row[a].total_cmp(&row[b]))?;
-        if !prominent(row, bin) || row[bin] < row.iter().copied().fold(f32::MIN, f32::max) - 30. {
-            continue;
-        }
+    for frame in active(frames).into_iter().filter(|&i| (first..first + count).contains(&i)) {
+        let at = frame - first;
+        let row = &frames.fine[frame];
+        let Some(bin) = peak(row) else { continue };
         hits += 1;
         let level = |index: usize| tracks[index].1.frames.fine[at][bin];
         let best = (0..tracks.len()).max_by(|&a, &b| level(a).total_cmp(&level(b)))?;
         if (level(best) - row[bin]).abs() <= 6.
-            && prominent(&tracks[best].1.frames.fine[at], bin)
+            && peak(&tracks[best].1.frames.fine[at]) == Some(bin)
             && (0..tracks.len()).all(|i| i == best || level(i) <= level(best) - 3.)
         {
             votes[best] += 1;
@@ -633,5 +639,16 @@ mod tests {
         tracks[0].1 = mix.clone().gained(-20.);
         tracks[1].1 = tone(440.);
         assert_eq!(likely_source(&problem, &mix, 0., &tracks), None);
+
+        // Most frames carry a quiet Pad. Only the later Lead hits the detector's active threshold.
+        let mut section = mix.clone();
+        let quiet = mix.clone().gained(-35.);
+        let split = section.frames.level.len() * 3 / 4;
+        section.frames.level[..split].copy_from_slice(&quiet.frames.level[..split]);
+        section.frames.fine[..split].copy_from_slice(&quiet.frames.fine[..split]);
+        tracks[0].1 = quiet;
+        tracks[1].1 = mix.clone();
+        tracks[1].1.frames.fine[..split].fill([-110.; FINE_BINS]);
+        assert_eq!(likely_source(&problem, &section, 0., &tracks).as_deref(), Some("Lead"));
     }
 }

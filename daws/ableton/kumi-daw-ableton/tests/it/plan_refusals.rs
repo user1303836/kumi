@@ -249,17 +249,19 @@ async fn a_retired_name_needs_one_fresh_match_for_its_live_identity() {
             assert_eq!(bridge.previewed("live_discover")[1]["filter"], json!({"objectIdentity":"live:11"}));
             assert_eq!(bridge.previewed("live_mixer_preview")[1]["trackRef"], "7:track:3");
             // As after run_python, even the short names are gone. Clips need a parent in discovery.
-            let clip =
-                remember("arrangement-clip", json!({"ref":"7:arrangement_clip:3:2","parentRef":"7:track:3","objectIdentity":"live:33"}));
-            let device = remember("device", json!({"ref":"7:device:3:0","objectIdentity":"live:44"}));
+            let clip = remember(
+                "arrangement-clip",
+                json!({"ref":"7:arrangement_clip:3:2","parentRef":"7:track:3","name":"Drop","objectIdentity":"live:33"}),
+            );
+            let device = remember("device", json!({"ref":"7:device:3:0","name":"Echo","className":"Echo","objectIdentity":"live:44"}));
             {
                 let mut book = connection.references.borrow_mut();
                 book.invalidate();
                 book.clear_names();
             }
             bridge.discoveries.borrow_mut().extend([
-                json!([{"ref":"7:arrangement_clip:3:1","parentRef":"7:track:3","objectIdentity":"live:33"}]),
-                json!([{"ref":"7:device:3:1","objectIdentity":"live:44"}]),
+                json!([{"ref":"7:arrangement_clip:3:1","parentRef":"7:track:3","name":"Drop","objectIdentity":"live:33"}]),
+                json!([{"ref":"7:device:3:1","name":"Echo","className":"Echo","objectIdentity":"live:44"}]),
             ]);
             let (result, _) = plan(
                 &integration,
@@ -273,7 +275,13 @@ async fn a_retired_name_needs_one_fresh_match_for_its_live_identity() {
             assert_eq!(bridge.previewed("live_discover")[3]["parent"], "7:track:3");
             assert_eq!(bridge.previewed("live_clip_properties_preview")[0]["clipRef"], "7:arrangement_clip:3:1");
             assert_eq!(bridge.previewed("live_object_rename_preview")[0]["ref"], "7:device:3:1");
-            for rejected in [json!([]), json!([moved, moved]), json!([{"ref":"7:track:1","objectIdentity":"live:22"}])] {
+            for rejected in [
+                json!([]),
+                json!([moved, moved]),
+                json!([{"ref":"7:track:1","objectIdentity":"live:22"}]),
+                json!([{"ref":"7:track:1","objectIdentity":"live:11","name":"Reused"}]),
+                json!([{"ref":"7:track:1","objectIdentity":"live:11"}]),
+            ] {
                 bridge.discoveries.borrow_mut().push(rejected);
                 let result = plan(&integration, mixer.clone()).await.0;
                 assert!(result.is_error && result.text.contains("discover it again"), "{}", result.text);
@@ -281,6 +289,64 @@ async fn a_retired_name_needs_one_fresh_match_for_its_live_identity() {
             connection.attachments.set(connection.attachments.get() + 1);
             assert!(plan(&integration, mixer).await.0.is_error, "a reconnection retires even the hints");
             assert_eq!(bridge.previewed("live_mixer_preview").len(), 2);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_step_holds_back_every_name_for_its_rediscovered_track() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (integration, bridge, names) = kumi(vec![]).await;
+            let connection = &integration.connection;
+            *connection.set.borrow_mut() = Some(stringify(&json!(["7:set:song", "live:song"])));
+            let remember = |row: &Value| {
+                connection.register_rows("track", &[row.as_object().unwrap().clone()], &JsonObject::new(), None).unwrap();
+                connection.references.borrow_mut().short_ref("7:track:1")
+            };
+            let track = json!({"ref":"7:track:1","objectIdentity":"live:11","name":"Bass"});
+            let retired = remember(&track);
+            connection.references.borrow_mut().unname("7:track:1");
+            let alternate = remember(&track);
+            connection.references.borrow_mut().unname("7:track:1");
+            let fresh = remember(&track);
+            bridge.discoveries.borrow_mut().push(json!([track]));
+            bridge.once.borrow_mut().push(("plugins/Brand/Lead#2", "browser item identity is missing"));
+            let (result, reply) = plan(
+                &integration,
+                json!([
+                    {"tool":"load_device","input":{"trackRef":retired,"itemId":"plugins/Brand/Lead#2"}},
+                    {"tool":"delete_track","input":{"trackRef":retired}},
+                    {"tool":"rename","input":{"ref":alternate,"name":"Lead"}},
+                    {"tool":"rename","input":{"ref":fresh,"name":"Lead"}},
+                    {"tool":"set_mixer","input":{"trackRef":names[2],"volume":0.5}}
+                ]),
+            )
+            .await;
+            assert!(result.is_error, "{}", result.text);
+            assert_eq!(
+                reply["heldBack"],
+                json!([
+                    {"step":2,"tool":"delete_track","after":1},
+                    {"step":3,"tool":"rename","after":1},
+                    {"step":4,"tool":"rename","after":1}
+                ])
+            );
+            assert!(bridge.previewed("live_track_delete_preview").is_empty());
+            assert!(bridge.previewed("live_object_rename_preview").is_empty());
+            assert_eq!(bridge.previewed("live_mixer_preview")[0]["trackRef"], "7:track:2");
+            // A pointer can be reused. Retire the current short name on normal discovery, and refuse recovery.
+            let mut replacement = track.clone();
+            replacement["name"] = json!("New track");
+            replacement["kumiTrack"] = json!("00000000000000000000000001");
+            let next = remember(&replacement);
+            assert_ne!(fresh, next);
+            replacement["kumiTrack"] = json!("00000000000000000000000002");
+            assert_ne!(next, remember(&replacement));
+            bridge.discoveries.borrow_mut().push(json!([replacement]));
+            let (result, _) = plan(&integration, json!([{"tool":"delete_track","input":{"trackRef":next}}])).await;
+            assert!(result.is_error && result.text.contains("discover it again"), "{}", result.text);
+            assert!(bridge.previewed("live_track_delete_preview").is_empty());
         })
         .await;
 }

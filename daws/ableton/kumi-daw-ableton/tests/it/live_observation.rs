@@ -156,6 +156,9 @@ async fn observation_context_dispatches_and_authority_match_source() {
             for call in case["calls"].as_array_mut().unwrap() {
                 if call["name"] == "live_discover" && matches!(call["args"]["kind"].as_str(), Some("track" | "device")) {
                     call["args"]["fields"].as_array_mut().unwrap().push(json!("objectIdentity"));
+                    if call["args"]["kind"] == "track" {
+                        call["args"]["fields"].as_array_mut().unwrap().push(json!("kumiTrack"));
+                    }
                 }
             }
             // A cursor is bound to the query, including those fields.
@@ -164,6 +167,9 @@ async fn observation_context_dispatches_and_authority_match_source() {
                     let mut query: Value = serde_json::from_str(cursor[1].as_str().unwrap()).unwrap();
                     if matches!(query["kind"].as_str(), Some("track" | "device")) {
                         query["fields"].as_array_mut().unwrap().push(json!("objectIdentity"));
+                        if query["kind"] == "track" {
+                            query["fields"].as_array_mut().unwrap().push(json!("kumiTrack"));
+                        }
                         cursor[1] = json!(stringify(&query));
                     }
                 }
