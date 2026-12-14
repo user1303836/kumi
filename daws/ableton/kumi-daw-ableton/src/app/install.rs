@@ -253,6 +253,7 @@ pub async fn finish_legacy_transition(io: &DawIo) {
     setup.yes = true;
     setup.wait_ms = Some(0);
     setup.run = Some(io.run.clone());
+    setup.lives = io.answers.get().cloned();
     setup.live_running = io.answers.get::<LiveRunning>().map(|running| running.0.clone());
     match super::bridge_setup::setup_bridge(setup).await {
         Ok(0) => {}

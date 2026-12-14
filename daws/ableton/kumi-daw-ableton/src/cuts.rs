@@ -104,6 +104,11 @@ pub async fn before(
 }
 
 impl Cut {
+    /// A judged cut needs every clip and the settings Kumi knows would be lost (for example, fades).
+    pub fn can_restore(&self) -> bool {
+        self.clips.iter().all(|clip| clip.short_of().is_empty())
+    }
+
     /// What Live left, read once the change is applied: `made` is the clip the change put there (a new clip, or the
     /// moved one: its ref, to find the track by, and its identity, which isn't a remnant), and `span` where it is.
     /// The kept clips (with their objects' hashes, from `keep`) go into the Material.

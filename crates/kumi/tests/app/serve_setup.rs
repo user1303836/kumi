@@ -9,7 +9,7 @@ use kumi::serve::lease::Lease;
 use kumi::serve::{registry, Args};
 use kumi_common::abort::Signal;
 use kumi_daw::process::{executable_name, Ran, Run};
-use kumi_daw_ableton::app::answers::{BundledEars, LiveRunning, PreparedBridge};
+use kumi_daw_ableton::app::answers::{BundledEars, LiveRunning, Lives, PreparedBridge};
 use kumi_daw_own::provider::CarriedBy;
 use kumi_types::{daw::DawId, system::Env};
 use serde_json::{json, Value};
@@ -354,7 +354,7 @@ fn runtime(root: &Path, state: &str, home: &Path, daw: DawId, env: Env, answers:
     };
     // The Python host creates the plugin data folder before it starts the runtime.
     std::fs::create_dir_all(args.state_dir.parent().unwrap()).unwrap();
-    Ctx::new(args, env, answers).unwrap()
+    Ctx::new(args, env, answers.with(Lives(Rc::new(Vec::new)))).unwrap()
 }
 
 /// A folder copied whole, as a DAW copies its own (Renoise's newer version folder takes the tools of the one before).
@@ -473,6 +473,21 @@ case!(setup_daw_plans_lives_part_from_files_alone_and_writes_nothing, async {
         assert!(effects.iter().any(|effect| effect.contains(path)), "an effect names {path}: {effects:?}");
     }
     assert!(effects.iter().any(|effect| effect.contains("Live must be closed")), "{effects:?}");
+
+    // Hermes asks for this plan before offering to install. Even with a User Library, Live 11 can't
+    // load the Remote Script. Check again when carrying out an earlier approval.
+    let prefs = PathBuf::from(kumi_daw_ableton::app::folders::live_preferences_dir(lab.ctx.env()));
+    std::fs::create_dir_all(prefs.join("Live 11.3.40")).unwrap();
+    let before = lab.tree();
+    let error = lab.setup(true).await.unwrap_err();
+    let why = error.reason();
+    assert!(why.contains("Live 11.3.40") && why.contains("Live 12"), "{why}");
+    assert_eq!(lab.tree(), before);
+    assert!(lab.install(&plan["digest"]).await.unwrap_err().reason().contains("Live 12"));
+    assert!(lab.calls.borrow().is_empty());
+    assert!(!script.exists() && !lab.ears().exists());
+    std::fs::create_dir_all(prefs.join("Live 12.4.1")).unwrap();
+    assert_eq!(lab.setup(true).await.unwrap()["digest"], plan["digest"]);
 });
 
 case!(setup_daw_puts_lives_part_in_exactly_as_planned_and_again_changes_nothing, async {

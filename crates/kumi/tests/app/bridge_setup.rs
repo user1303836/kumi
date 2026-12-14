@@ -10,7 +10,7 @@ use kumi_daw::{
     io::Answering,
     process::{copy_tree, executable_name, run_program, Ran, Run},
 };
-use kumi_daw_ableton::app::bridge_setup::*;
+use kumi_daw_ableton::app::{answers::Lives, bridge_setup::*, live_app::InstalledLive};
 use kumi_types::system::{self, Env, SystemProgram};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -114,10 +114,12 @@ impl World {
     }
     fn io(&self) -> BridgeSetupIo {
         let env = Env::from([
+            ("HOME".into(), self.root.path().display().to_string()),
             ("KUMI_REMOTE_SCRIPTS_DIR".into(), self.scripts.display().to_string()),
             ("KUMI_LIVE_EXTENSIONS_DIR".into(), self.root.path().join("Ableton/Extensions").display().to_string()),
         ]);
         let mut io = BridgeSetupIo::new(Rc::new(Terminal::new(self.out.clone(), &env)), env);
+        io.lives = Some(Lives(Rc::new(Vec::new)));
         io.bridge_dir = Some(self.bridge.display().to_string());
         io.home = Some(self.root.path().join("kumi").display().to_string());
         io.prepared = Some(self.prepared.display().to_string());
@@ -166,6 +168,21 @@ fn flag<'a>(call: &'a Call, name: &str) -> &'a str {
 }
 #[tokio::test(flavor = "current_thread")]
 async fn current_bridge_is_left_alone_and_live_open_or_confirmation_declined_changes_nothing() {
+    let w = World::new(None);
+    let mut io = w.io();
+    io.lives = Some(Lives(Rc::new(|| {
+        vec![InstalledLive {
+            app: "/Applications/Ableton Live 11 Suite.app".into(),
+            name: "Ableton Live 11 Suite".into(),
+            version: Some("11.3.40".into()),
+            opened: false,
+        }]
+    })));
+    assert_eq!(setup_bridge(io.clone()).await.unwrap(), 1);
+    assert!(w.out.0.borrow().contains("Live 12"));
+    io.env.insert("KUMI_BRIDGE_AFTER".into(), "1".into());
+    assert_eq!(setup_bridge(io).await.unwrap(), 0, "a skipped bridge leaves the app update successful");
+    assert!(w.calls.borrow().is_empty());
     let w = World::new(Some("1.0.34"));
     assert_eq!(setup_bridge(w.io()).await.unwrap(), 0);
     assert!(w.out.0.borrow().contains("bridge 1.0.34 is installed, the same as Kumi's"));

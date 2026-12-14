@@ -600,7 +600,7 @@ impl Listener for Silent {
     fn off_why(&self) -> String {
         self.0.clone()
     }
-    async fn ask(&self, _wav: &[u8], _aim: &str, _signal: Signal) -> Result<Answer, String> {
+    async fn ask(&self, _wav: &[u8], _prompt: &str, _signal: Signal) -> Result<String, String> {
         Err(format!("{}, so nothing was sent", self.0.to_lowercase()))
     }
 }
@@ -626,11 +626,11 @@ impl Listener for EnvNamed {
     fn off_why(&self) -> String {
         off_why(&self.file)
     }
-    async fn ask(&self, wav: &[u8], aim: &str, signal: Signal) -> Result<Answer, String> {
+    async fn ask(&self, wav: &[u8], prompt: &str, signal: Signal) -> Result<String, String> {
         if self.off() {
             return Err("listening is off in its slot, so nothing was sent".into());
         }
-        self.named.ask(wav, aim, signal).await
+        self.named.ask(wav, prompt, signal).await
     }
 }
 
@@ -671,7 +671,7 @@ impl Listener for Following {
     fn off_why(&self) -> String {
         off_why(&self.file)
     }
-    async fn ask(&self, wav: &[u8], aim: &str, signal: Signal) -> Result<Answer, String> {
+    async fn ask(&self, wav: &[u8], prompt: &str, signal: Signal) -> Result<String, String> {
         // Only the model the slot names now is asked: off sends nothing, and another is found first.
         let wanted = Slots::load(&self.file).now(Job::Listening);
         if wanted == Choice::Off {
@@ -687,7 +687,7 @@ impl Listener for Following {
             *self.now.borrow_mut() = (wanted, swapped);
         }
         let listener = self.now.borrow().1.clone();
-        listener.ask(wav, aim, signal).await
+        listener.ask(wav, prompt, signal).await
     }
 }
 
@@ -708,7 +708,7 @@ fn tone(bright: bool) -> Vec<f32> {
     raw.iter().enumerate().map(|(n, sample)| (sample * 0.2 / rms * (n.min(count - 1 - n) as f64 / fade as f64).min(1.)) as f32).collect()
 }
 
-/// Two takes as one 16-bit mono WAV, 0.8 s of silence between them, as the judge sends them.
+/// Two takes as one 16-bit mono WAV, 0.8 s of silence between them for the slot check.
 fn clip(first: &[f32], second: &[f32]) -> Vec<u8> {
     let pause = vec![0f32; (0.8 * CLIP_RATE as f64) as usize];
     let data: Vec<u8> =
@@ -730,7 +730,7 @@ fn clip(first: &[f32], second: &[f32]) -> Vec<u8> {
     wav
 }
 
-/// The known clip, as the judge would send it: a plain tone and the same tone bright, in the order asked for.
+/// The known clip for the slot check: a plain tone and the same tone bright, in the order asked for.
 pub fn known_clip(bright_second: bool) -> Vec<u8> {
     let (plain, bright) = (tone(false), tone(true));
     if bright_second {
@@ -745,8 +745,10 @@ pub const KNOWN_AIM: &str = "brighter: more upper harmonics, more top end";
 
 /// The quick test: the known clip both ways round, a listener that hears it says the bright take is closer each time.
 pub async fn hears_known_clip(listener: &dyn Listener, signal: Signal) -> Result<String, String> {
-    let one = listener.ask(&known_clip(true), KNOWN_AIM, signal.clone()).await?;
-    let two = listener.ask(&known_clip(false), KNOWN_AIM, signal).await?;
+    let prompt = listener::question(KNOWN_AIM);
+    let read = |text: String| listener::parse_answer(&text).ok_or("no comparison in the reply");
+    let one = read(listener.ask(&known_clip(true), &prompt, signal.clone()).await?)?;
+    let two = read(listener.ask(&known_clip(false), &prompt, signal).await?)?;
     let said = |answer: &Answer| answer.closer.trim().to_lowercase();
     if said(&one) == "second" && said(&two) == "first" {
         Ok(format!("{} heard the known clip right both ways round", listener.name()))

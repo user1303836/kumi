@@ -107,7 +107,7 @@ Kumi 是免费的开源软件（MIT）。模型由你选择：
 <details>
 <summary><b>我的音频会离开我的电脑吗？</b></summary>
 
-音频分析在本地进行，模型拿到的是测量结果。素材库和音乐收藏也在本地学习。有 Gemini 或 OpenAI 的 API 密钥时，聆听模型还会收到所判定修改的单声道片段（最长 10 秒）；`/slots listening off` 可以关闭。请求的生成、编辑和 MIDI 转换使用 `/audio` 的提供方。Mirelo 须先确认接入，并获得对应任务的许可；要让媒体留在本地，请把 Mirelo 设为 **Off** 并选择本机服务器。其余见[隐私](docs/zh-CN/KUMI_GUIDE.md#隐私哪些内容会离开你的电脑)。
+Kumi 在本地分析音频，并为素材库和音乐收藏建立索引。对话模型会收到测量结果。如果 `judge` 目标请求描述音频，Kumi 会在目标开始时向聆听模型发送一段最长 15 秒的单声道音频，只发送一次。接收方可以是 Gemini、OpenAI 或你指定的服务器。可用 `/slots listening off` 关闭。请求的生成、编辑和 MIDI 转换使用 `/audio` 的提供方。Mirelo 须先确认接入，并获得对应任务的许可；要让媒体留在本地，请把 Mirelo 设为 **Off** 并选择本机服务器。其余见[隐私](docs/zh-CN/KUMI_GUIDE.md#隐私哪些内容会离开你的电脑)。
 
 </details>
 

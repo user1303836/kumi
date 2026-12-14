@@ -83,8 +83,25 @@ async fn change_preparation_and_parameter_explanations_match_complete_source_res
             Ok(value) => Value::Object(value),
             Err(why) => json!(why),
         };
-        assert_eq!(stringify(&result), stringify(&case["value"]), "{case}");
-        assert_eq!(json!(*context.calls.borrow()), case["calls"], "{case}");
+        // The old single named knob path passed display text to a numbers-only bridge. It now does the same lookup
+        // as a batch or an explicit parameterRef, including the same refusal when units aren't available.
+        if matches!(kind(case).tool.as_str(), "set_device_parameter" | "set_device_parameters")
+            && case["input"] == json!({"deviceRef":"d1", "parameter":"Drive", "value":"-6 dB"})
+        {
+            if context.display {
+                assert_eq!(result, json!({"deviceRef":"d1", "parameterRef":"p1", "value":0.625}));
+                assert_eq!(json!(*context.calls.borrow()), json!([["parameters", "d1"], ["valueFor", "p1", "-6 dB"]]));
+            } else {
+                assert_eq!(
+                    result,
+                    json!(r#"Give "-6 dB" as a number in the parameter's range: Kumi can't read this parameter's units here."#)
+                );
+                assert_eq!(json!(*context.calls.borrow()), case["calls"]);
+            }
+        } else {
+            assert_eq!(stringify(&result), stringify(&case["value"]), "{case}");
+            assert_eq!(json!(*context.calls.borrow()), case["calls"], "{case}");
+        }
     }
     for case in data["explanations"].as_array().unwrap() {
         let context = Context {
@@ -370,6 +387,21 @@ async fn a_mixer_level_given_as_live_shows_it_is_set_where_live_shows_it() {
         context.calls.borrow()[0],
         json!(["mixerForDisplay", "1:track:0", {"volume": "2.0 dB", "pan": "25L", "sends": ["-12.0 dB", "-inf dB"]}])
     );
+    // A Drum Rack pad's chain gets its own fader curve, and goes through the existing undoable chain transaction.
+    let chain = kind(&json!({"tool": "set_chain_mixer"}));
+    let context = mixer_context();
+    let given = json!({"chainRef":"1:chain:0:d0:c2","volumeDb":-6,"panDisplay":"25L","sendsDb":["-inf"],"chainActivator":true});
+    let prepared = chain.prepare(given.as_object().unwrap(), &context).await.unwrap().unwrap();
+    assert_eq!(
+        Value::Object(prepared),
+        json!({"chainRef":"1:chain:0:d0:c2","volume":0.6667,"pan":-0.5,"sends":[0.],"chainActivator":true})
+    );
+    assert_eq!(
+        context.calls.borrow()[0],
+        json!(["mixerForDisplay","1:chain:0:d0:c2",{"volume":"-6.0 dB","pan":"25L","sends":["-inf dB"]}])
+    );
+    assert!(chain.prepare(json!({"trackRef":"1:track:0","volumeDb":-6}).as_object().unwrap(), &context).await.unwrap().is_err());
+    assert_eq!(context.calls.borrow().len(), 1);
     // A level Live shows nowhere is refused, with the nearest it shows; nothing is set.
     let context = mixer_context();
     let between = json!({"trackRef": "1:track:0", "volumeDb": 2.5555});
@@ -403,4 +435,11 @@ fn set_mixers_schema_offers_levels_as_live_shows_them_beside_its_own() {
         assert!(schema["properties"].get(field).is_some(), "{field}: {schema}");
     }
     assert_eq!(schema["required"], json!(["trackRef"]));
+    let chain = kind(&json!({"tool":"set_chain_mixer"}));
+    let bridge = json!({"type":"object","required":["chainRef"],"properties":{"chainRef":{"type":"string"},"volume":{"type":"number"}}});
+    let schema = Value::Object(chain.schema(bridge.as_object().unwrap()));
+    assert_eq!(schema["required"], json!(["chainRef"]));
+    for field in ["chainRef", "volume", "volumeDb", "panDisplay", "sendsDb"] {
+        assert!(schema["properties"].get(field).is_some(), "{field}: {schema}");
+    }
 }

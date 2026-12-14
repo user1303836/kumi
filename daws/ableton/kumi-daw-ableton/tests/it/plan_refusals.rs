@@ -22,6 +22,7 @@ use std::{
 /// answers deletes and adds as Live would.
 struct Bridge {
     refuse: Vec<&'static str>,
+    discoveries: RefCell<Vec<Value>>,
     /// What Live's Python answers, in turn.
     python: RefCell<Vec<Value>>,
     /// Refusals a preview gives once, by a text its arguments hold: the first such preview is refused with the
@@ -48,6 +49,8 @@ impl McpEndpoint for Bridge {
     async fn list(&self, _: Option<&str>, _: Signal) -> Result<ListToolsResult, RuntimeError> {
         let names = [
             "live_status",
+            "live_discover",
+            "live_browser_search",
             "live_undo_step_begin",
             "live_undo_step_end",
             "live_tempo_preview",
@@ -86,6 +89,21 @@ impl McpEndpoint for Bridge {
         self.calls.borrow_mut().push((name.into(), args.clone()));
         if name == "live_status" {
             return Ok(reply(json!({"connected":true,"adapter":"remote-script","epoch":7})));
+        }
+        if name == "live_discover" {
+            let items = if args["kind"] == "set" {
+                json!([{"ref":"7:set:song","objectIdentity":"live:song"}])
+            } else {
+                self.discoveries.borrow_mut().remove(0)
+            };
+            return Ok(reply(json!({"epoch":7,"kind":args["kind"],"items":items,"revision":"r","truncated":false})));
+        }
+        if name == "live_browser_search" {
+            return Ok(reply(json!({"items":[
+                {"id":"samples/Lead.wav","name":"Lead.wav","isDevice":false,"objectIdentity":"file"},
+                {"id":"instruments/Lead","name":"Lead","isDevice":true},
+                {"id":"plugins/Lead#2","name":"Lead","isDevice":true,"objectIdentity":"second"}
+            ]})));
         }
         if name == "live_undo_step_begin" {
             return Ok(reply(json!({"stepId":"step"})));
@@ -167,6 +185,7 @@ impl Bridge {
 async fn kumi(refuse: Vec<&'static str>) -> (Rc<Ableton>, Rc<Bridge>, Vec<String>) {
     let bridge = Rc::new(Bridge {
         refuse,
+        discoveries: RefCell::default(),
         python: RefCell::new(vec![]),
         once: RefCell::new(vec![]),
         calls: RefCell::new(vec![]),
@@ -202,6 +221,91 @@ async fn plan(integration: &Ableton, steps: Value) -> (ToolResult, Value) {
     let result = integration.mutations.make_changes(json!({"steps":steps}).as_object().unwrap().clone(), Signal::new()).await.unwrap();
     let reply = serde_json::from_str(&result.text).unwrap_or(Value::Null);
     (result, reply)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_retired_name_needs_one_fresh_match_for_its_live_identity() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (integration, bridge, names) = kumi(vec![]).await;
+            let connection = &integration.connection;
+            *connection.set.borrow_mut() = Some(stringify(&json!(["7:set:song", "live:song"])));
+            let remember = |kind, row: Value| {
+                connection.register_rows(kind, &[row.as_object().unwrap().clone()], &JsonObject::new(), None).unwrap();
+                connection.references.borrow_mut().short_ref(row["ref"].as_str().unwrap())
+            };
+            let track = remember("track", json!({"ref":"7:track:1","name":"Bass","objectIdentity":"live:11"}));
+            assert_eq!(track, names[1]);
+            let mixer = json!([{"tool":"set_mixer","input":{"trackRef":track,"volume":0.5}}]);
+            assert!(!plan(&integration, mixer.clone()).await.0.is_error);
+            assert!(bridge.previewed("live_discover").is_empty(), "a current ref takes no extra reads");
+            // A new occupant with the same name doesn't inherit the old short ref.
+            let other = remember("track", json!({"ref":"7:track:1","name":"Bass","objectIdentity":"live:22"}));
+            assert_ne!(track, other);
+            let moved = json!({"ref":"7:track:3","name":"Bass","objectIdentity":"live:11"});
+            bridge.discoveries.borrow_mut().push(json!([moved]));
+            let (result, _) = plan(&integration, mixer.clone()).await;
+            assert!(!result.is_error, "{}", result.text);
+            assert_eq!(bridge.previewed("live_discover")[1]["filter"], json!({"objectIdentity":"live:11"}));
+            assert_eq!(bridge.previewed("live_mixer_preview")[1]["trackRef"], "7:track:3");
+            // As after run_python, even the short names are gone. Clips need a parent in discovery.
+            let clip =
+                remember("arrangement-clip", json!({"ref":"7:arrangement_clip:3:2","parentRef":"7:track:3","objectIdentity":"live:33"}));
+            let device = remember("device", json!({"ref":"7:device:3:0","objectIdentity":"live:44"}));
+            {
+                let mut book = connection.references.borrow_mut();
+                book.invalidate();
+                book.clear_names();
+            }
+            bridge.discoveries.borrow_mut().extend([
+                json!([{"ref":"7:arrangement_clip:3:1","parentRef":"7:track:3","objectIdentity":"live:33"}]),
+                json!([{"ref":"7:device:3:1","objectIdentity":"live:44"}]),
+            ]);
+            let (result, _) = plan(
+                &integration,
+                json!([
+                    {"tool":"set_clip","input":{"clipRef":clip,"looping":true}},
+                    {"tool":"rename","input":{"ref":device,"name":"Delay"}}
+                ]),
+            )
+            .await;
+            assert!(!result.is_error, "{}", result.text);
+            assert_eq!(bridge.previewed("live_discover")[3]["parent"], "7:track:3");
+            assert_eq!(bridge.previewed("live_clip_properties_preview")[0]["clipRef"], "7:arrangement_clip:3:1");
+            assert_eq!(bridge.previewed("live_object_rename_preview")[0]["ref"], "7:device:3:1");
+            for rejected in [json!([]), json!([moved, moved]), json!([{"ref":"7:track:1","objectIdentity":"live:22"}])] {
+                bridge.discoveries.borrow_mut().push(rejected);
+                let result = plan(&integration, mixer.clone()).await.0;
+                assert!(result.is_error && result.text.contains("discover it again"), "{}", result.text);
+            }
+            connection.attachments.set(connection.attachments.get() + 1);
+            assert!(plan(&integration, mixer).await.0.is_error, "a reconnection retires even the hints");
+            assert_eq!(bridge.previewed("live_mixer_preview").len(), 2);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_browser_path_offers_exact_loadable_ids_and_never_picks_one() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (integration, bridge, names) = kumi(vec![]).await;
+            for why in ["browser item identity is missing", "browser item lacks exact track-loadable identity"] {
+                bridge.once.borrow_mut().push(("plugins/Brand/Lead#2", why));
+                let (result, reply) =
+                    plan(&integration, json!([{"tool":"load_device","input":{"trackRef":names[1],"itemId":"plugins/Brand/Lead#2"}}])).await;
+                assert!(result.is_error, "{}", result.text);
+                let error = reply["refused"][0]["error"].as_str().unwrap();
+                assert!(error.contains("plugins/Lead#2") && !error.contains("samples/") && !error.contains("instruments/"), "{error}");
+                let searches = bridge.previewed("live_browser_search");
+                let search = searches.last().unwrap();
+                assert_eq!(search["category"], "plugins");
+                assert_eq!(search["query"], "Lead");
+            }
+            assert_eq!(bridge.previewed("live_browser_load_preview").len(), 2);
+            assert!(bridge.previewed("live_browser_load_apply").is_empty());
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "current_thread")]

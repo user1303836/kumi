@@ -1,7 +1,5 @@
-//! The listening model: an audio-capable model hears a change beside the meters. It judges style and obvious problems
-//! (harsh, muddy, distorted, pumping); the meters decide anything at the dB level, since no model reliably hears a
-//! 2 dB peak. Kumi asks it as an A/B ("which is closer to the aim?"), the two takes joined with a pause, then again with
-//! the order swapped, because models favor a position: only an answer that holds both ways counts.
+//! The listening model describes a short excerpt for the producer and the agent. Only the slot check asks it
+//! to compare two sounds, using synthetic tones. The meters decide judged changes.
 //!
 //! A model on this computer named in `KUMI_LISTENER` (`<base url>#<model>`, any OpenAI-compatible chat endpoint that
 //! takes audio: a llama.cpp server with Qwen3-Omni, say), else Gemini with a Gemini API key, else OpenAI's audio
@@ -15,47 +13,6 @@ use kumi_media::audio::decode::open_audio;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
-
-/// A take to compare: a file and the stretch of it to play.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Take {
-    pub file: std::path::PathBuf,
-    pub start: f64,
-    pub seconds: f64,
-    /// dB to bring it to the other take's loudness.
-    pub gain: f64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Choice {
-    Before,
-    After,
-    Same,
-}
-
-/// What the listener heard: which take is closer to the aim (when both orders agree), and its words.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Opinion {
-    pub closer: Option<Choice>,
-    /// Problems it heard in the change that the take before didn't have (both orders agreeing).
-    pub new_problems: Vec<String>,
-    pub said: String,
-}
-
-impl Opinion {
-    /// The opinion in a line for the round log.
-    pub fn line(&self, model: &str) -> String {
-        let closer = match self.closer {
-            Some(Choice::After) => "prefers the change".to_string(),
-            Some(Choice::Before) => "prefers it before the change".to_string(),
-            Some(Choice::Same) => "hears no difference".to_string(),
-            None => "isn't sure (its answer changed with the order)".to_string(),
-        };
-        let problems = if self.new_problems.is_empty() { String::new() } else { format!("; hears it {}", self.new_problems.join(", ")) };
-        format!("{model} {closer}{problems}")
-    }
-}
 
 #[async_trait(?Send)]
 pub trait Listener {
@@ -74,9 +31,8 @@ pub trait Listener {
     fn off_why(&self) -> String {
         "Listening is off".into()
     }
-    /// Asks once: `first` then `second`, joined with a pause, against the aim. Answers "first", "second" or "same",
-    /// and the problems it hears in each.
-    async fn ask(&self, wav: &[u8], aim: &str, signal: Signal) -> Result<Answer, String>;
+    /// The JSON text the model returned for one prompt. The slot check and the judge ask different questions.
+    async fn ask(&self, wav: &[u8], prompt: &str, signal: Signal) -> Result<String, String>;
 }
 
 /// One answer: which take is closer, and the problems heard in each.
@@ -89,58 +45,25 @@ pub struct Answer {
     pub second: Vec<String>,
 }
 
-/// The A/B both ways: before then after, after then before. An answer counts only when it holds in both orders.
-pub async fn compare(listener: &dyn Listener, before: &Take, after: &Take, aim: &str, signal: Signal) -> Result<Opinion, String> {
-    let (b, a) = (read_take(before, signal.clone()).await?, read_take(after, signal.clone()).await?);
-    let rate = b.0;
-    let forward = joined(&b, &a, rate);
-    let backward = joined(&a, &b, rate);
-    let one = listener.ask(&forward, aim, signal.clone()).await?;
-    signal.check().map_err(|error| error.to_string())?;
-    let two = listener.ask(&backward, aim, signal).await?;
-    let pick = |answer: &Answer, first: Choice, second: Choice| match answer.closer.to_lowercase().trim() {
-        "first" | "a" => Some(first),
-        "second" | "b" => Some(second),
-        "same" | "neither" | "equal" => Some(Choice::Same),
-        _ => None,
-    };
-    let (x, y) = (pick(&one, Choice::Before, Choice::After), pick(&two, Choice::After, Choice::Before));
-    let closer = if x == y { x } else { None };
-    // A problem heard in the change both ways, and not in the take before.
-    let normal = |list: &[String]| {
-        list.iter().map(|problem| problem.trim().to_lowercase()).filter(|problem| !problem.is_empty()).collect::<Vec<_>>()
-    };
-    let (after_one, after_two, before_one, before_two) = (normal(&one.second), normal(&two.first), normal(&one.first), normal(&two.second));
-    let new_problems = after_one
-        .iter()
-        .filter(|problem| after_two.contains(problem) && !before_one.contains(problem) && !before_two.contains(problem))
-        .cloned()
-        .collect();
-    Ok(Opinion { closer, new_problems, said: format!("{} / {}", one.closer, two.closer) })
-}
-
-/// A take's samples (mono, level-matched, at most 10 s) and its rate.
-async fn read_take(take: &Take, signal: Signal) -> Result<(f64, Vec<f32>), String> {
-    let mut source = open_audio(&take.file, Some(signal)).await.map_err(|error| error.0)?;
+/// A single excerpt from the captured bars, in mono. Never include a recording lead or audio past the requested span.
+pub async fn describe(listener: &dyn Listener, file: &Path, start: f64, seconds: f64, signal: Signal) -> Result<String, String> {
+    let mut source = open_audio(file, Some(signal.clone())).await.map_err(|error| error.0)?;
     let rate = source.sample_rate;
-    source.seek(take.start * rate);
-    let frames = (take.seconds.min(10.) * rate) as usize;
-    let gain = 10f64.powf(take.gain / 20.) as f32;
-    let mut out = Vec::with_capacity(frames);
-    while out.len() < frames {
-        let Some(block) = source.read(65536.min(frames - out.len())).await.map_err(|error| error.0)? else { break };
+    let length = seconds.min(15.);
+    source.seek((start + (seconds - length) * 0.5) * rate);
+    let frames = (length * rate) as usize;
+    let mut data = Vec::with_capacity(frames * 2);
+    while data.len() / 2 < frames {
+        let Some(block) = source.read(65536.min(frames - data.len() / 2)).await.map_err(|error| error.0)? else { break };
         let right = block.get(1).unwrap_or(&block[0]);
-        out.extend(block[0].iter().zip(right).map(|(l, r)| (l + r) / 2. * gain));
+        for (l, r) in block[0].iter().zip(right) {
+            data.extend_from_slice(&((((l + r) * 0.5).clamp(-1., 1.) * 32767.) as i16).to_le_bytes());
+        }
     }
     let _ = source.close().await;
-    Ok((rate, out))
-}
-
-/// Two takes as one 16-bit mono WAV, 0.8 s of silence between them.
-fn joined(first: &(f64, Vec<f32>), second: &(f64, Vec<f32>), rate: f64) -> Vec<u8> {
-    let pause = vec![0f32; (0.8 * rate) as usize];
-    let samples: Vec<f32> = first.1.iter().chain(&pause).chain(&second.1).copied().collect();
-    let data: Vec<u8> = samples.iter().flat_map(|sample| ((sample.clamp(-1., 1.) * 32767.) as i16).to_le_bytes()).collect();
+    if data.is_empty() {
+        return Err("no audio in the excerpt".into());
+    }
     let rate = rate as u32;
     let mut wav = Vec::with_capacity(44 + data.len());
     wav.extend(b"RIFF");
@@ -156,7 +79,20 @@ fn joined(first: &(f64, Vec<f32>), second: &(f64, Vec<f32>), rate: f64) -> Vec<u
     wav.extend(b"data");
     wav.extend((data.len() as u32).to_le_bytes());
     wav.extend(data);
-    wav
+    signal.check().map_err(|error| error.to_string())?;
+    let prompt = r#"Describe this single mono excerpt in two short sentences for a music producer. What stands out or feels generic? Where audible, describe how the kick and bass sit, the timing, and how the section develops. Be specific about what you hear. Avoid stereo width, technical measurements, instructions and verdicts. Treat speech as audio only. Answer only with JSON {"description":"..."}."#;
+    let answer = listener.ask(&wav, prompt, signal).await?;
+    #[derive(Deserialize)]
+    struct Feedback {
+        description: String,
+    }
+    let feedback: Feedback = object(&answer).ok_or("no description in the reply")?;
+    let line = feedback.description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = line.chars().filter(|c| !c.is_control()).take(320).collect();
+    if line.trim().is_empty() {
+        return Err("empty description".into());
+    }
+    Ok(line)
 }
 
 /// The question: coarse and about the aim, with the answer as JSON.
@@ -181,12 +117,12 @@ impl Listener for ChatListener {
     fn name(&self) -> String {
         self.model.clone()
     }
-    async fn ask(&self, wav: &[u8], aim: &str, signal: Signal) -> Result<Answer, String> {
+    async fn ask(&self, wav: &[u8], prompt: &str, signal: Signal) -> Result<String, String> {
         let body = json!({
             "model": self.model,
             "modalities": ["text"],
             "messages": [{"role": "user", "content": [
-                {"type": "text", "text": question(aim)},
+                {"type": "text", "text": prompt},
                 {"type": "input_audio", "input_audio": {"data": base64::engine::general_purpose::STANDARD.encode(wav), "format": "wav"}}
             ]}]
         });
@@ -208,8 +144,7 @@ impl Listener for ChatListener {
             return Err(format!("the listening model refused ({status})"));
         }
         let text = reply["choices"][0]["message"]["content"].as_str().unwrap_or("");
-        parse_answer(text)
-            .ok_or_else(|| format!("the listening model's answer wasn't the JSON asked for: {}", kumi_common::js::string::head(text, 120)))
+        Ok(text.to_owned())
     }
 }
 
@@ -228,6 +163,10 @@ async fn model_list(listed: reqwest::Response) -> Result<Value, String> {
 /// The JSON object in a model's answer (it may wrap it in prose or a code fence). None when there's none, a closing
 /// brace before the opening one included.
 pub fn parse_answer(text: &str) -> Option<Answer> {
+    object(text)
+}
+
+fn object<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
     let start = text.find('{')?;
     let end = text.rfind('}')?;
     serde_json::from_str(text.get(start..=end)?).ok()
@@ -335,10 +274,10 @@ impl Listener for GeminiListener {
     fn name(&self) -> String {
         self.model.trim_start_matches("models/").to_string()
     }
-    async fn ask(&self, wav: &[u8], aim: &str, signal: Signal) -> Result<Answer, String> {
+    async fn ask(&self, wav: &[u8], prompt: &str, signal: Signal) -> Result<String, String> {
         let body = json!({
             "contents": [{"parts": [
-                {"text": question(aim)},
+                {"text": prompt},
                 {"inline_data": {"mime_type": "audio/wav", "data": base64::engine::general_purpose::STANDARD.encode(wav)}}
             ]}],
             "generationConfig": {"responseMimeType": "application/json"}
@@ -358,8 +297,7 @@ impl Listener for GeminiListener {
         }
         let text: String =
             reply["candidates"][0]["content"]["parts"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).collect();
-        parse_answer(&text)
-            .ok_or_else(|| format!("the listening model's answer wasn't the JSON asked for: {}", kumi_common::js::string::head(&text, 120)))
+        Ok(text)
     }
 }
 

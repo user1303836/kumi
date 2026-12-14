@@ -244,6 +244,43 @@ pub fn harshness(heard: &Heard) -> Vec<Problem> {
     problems
 }
 
+pub(crate) fn traceable(problem: &Problem) -> bool {
+    matches!(problem.kind, ProblemKind::Harshness | ProblemKind::Resonance) && problem.hz.is_some()
+}
+
+/// Look for the mix peak at the same time and frequency in the tracks, at their fader levels.
+/// Require a prominent peak within 6 dB of the mix and a clear lead (3 dB) over the other candidates
+/// on most of the affected frames. Leave shared peaks and weak evidence unattributed.
+pub(crate) fn likely_source(problem: &Problem, mix: &Heard, offset: f64, tracks: &[(String, Heard)]) -> Option<String> {
+    let [low, high] = problem.hz?;
+    let frames = &mix.frames;
+    let first = (offset / frames.hop).round() as usize;
+    let count = tracks.iter().map(|(_, track)| track.frames.fine.len()).min()?;
+    let bins: Vec<_> = (0..FINE_BINS).filter(|&b| (low..=high).contains(&fine_hz(b))).collect();
+    let prominent = |row: &[f32; FINE_BINS], bin: usize| {
+        let power = row.map(|db| 10f64.powf(db as f64 / 10.));
+        row[bin] as f64 - local_level(&power, bin) >= 5.
+    };
+    let mut hits = 0;
+    let mut votes = vec![0; tracks.len()];
+    for (at, row) in frames.fine.iter().skip(first).take(count).enumerate() {
+        let &bin = bins.iter().max_by(|&&a, &&b| row[a].total_cmp(&row[b]))?;
+        if !prominent(row, bin) || row[bin] < row.iter().copied().fold(f32::MIN, f32::max) - 30. {
+            continue;
+        }
+        hits += 1;
+        let level = |index: usize| tracks[index].1.frames.fine[at][bin];
+        let best = (0..tracks.len()).max_by(|&a, &b| level(a).total_cmp(&level(b)))?;
+        if (level(best) - row[bin]).abs() <= 6.
+            && prominent(&tracks[best].1.frames.fine[at], bin)
+            && (0..tracks.len()).all(|i| i == best || level(i) <= level(best) - 3.)
+        {
+            votes[best] += 1;
+        }
+    }
+    votes.iter().position(|&n| n >= 3 && n * 2 > hits).map(|i| tracks[i].0.clone())
+}
+
 /// A steady peak's Q, from its width where it stands 3 dB less over its neighborhood than at its tip: the cut that
 /// takes it down has to be about that narrow, or it lowers the neighborhood with it and the peak still stands out.
 fn peak_q(frames: &Frames, hit: &[(usize, f64)], first: usize, last: usize) -> f64 {
@@ -575,4 +612,26 @@ fn round0(value: f64) -> f64 {
 }
 fn round1(value: f64) -> f64 {
     (value * 10.).round() / 10.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_peak_must_coincide_and_stand_out_on_one_track_to_name_it() {
+        let tone = |hz: f64| {
+            let samples: Vec<f32> = (0..48000).map(|n| ((n as f64 * hz * std::f64::consts::TAU / 48000.).sin() * 0.2) as f32).collect();
+            crate::measure::measure_samples(&samples, &samples, 48000.)
+        };
+        let mix = tone(2200.);
+        let problem = harshness(&mix).into_iter().find(|p| p.kind == ProblemKind::Harshness).unwrap();
+        let mut tracks = [("Pad".into(), tone(440.)), ("Lead".into(), mix.clone())];
+        assert_eq!(likely_source(&problem, &mix, 0., &tracks).as_deref(), Some("Lead"));
+        tracks[0].1 = mix.clone();
+        assert_eq!(likely_source(&problem, &mix, 0., &tracks), None);
+        tracks[0].1 = mix.clone().gained(-20.);
+        tracks[1].1 = tone(440.);
+        assert_eq!(likely_source(&problem, &mix, 0., &tracks), None);
+    }
 }

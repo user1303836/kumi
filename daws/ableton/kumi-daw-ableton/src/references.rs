@@ -12,14 +12,73 @@ use kumi_common::js::{json::stringify, string::utf16_len};
 use kumi_types::contracts::{JsonObject, ToolResult};
 use regex::Regex;
 use serde_json::{json, Value};
-use std::sync::LazyLock;
+use std::{collections::HashMap, sync::LazyLock};
 
 /// The turn's refs, Live's.
 pub type References = Book<LiveRefs>;
 
 /// Live's refs, as its bridge spells them.
 #[derive(Default)]
-pub struct LiveRefs;
+pub struct LiveRefs {
+    scope: Option<(u64, f64, String)>,
+    /// The identity from discovery goes with the short name, even after Python retires that name.
+    /// An old name is only a hint for a fresh read. A number in a long ref is never an identity.
+    remembered: HashMap<String, Discovery>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Discovery {
+    pub kind: String,
+    pub identity: String,
+    pub parent: Option<String>,
+}
+
+impl LiveRefs {
+    pub(crate) fn remember(book: &mut References, scope: (u64, f64, String), kind: &str, rows: &[JsonObject]) {
+        if book.scheme.scope.as_ref() != Some(&scope) {
+            if !book.scheme.remembered.is_empty() {
+                book.clear_names();
+                book.scheme.remembered.clear();
+            }
+            book.scheme.scope = Some(scope);
+        }
+        if !matches!(kind, "track" | "return-track" | "main-track" | "device" | "session-clip" | "arrangement-clip") {
+            return;
+        }
+        for row in rows {
+            let Some(reference) = row.get("ref").and_then(Value::as_str).filter(|r| book.refs.contains_key(*r)) else { continue };
+            let Some(identity) = row.get("objectIdentity").and_then(Value::as_str) else { continue };
+            // A new occupant of the old place gets a new name, even when the two have the same display name.
+            if book.short.get(reference).and_then(|name| book.scheme.remembered.get(name)).is_some_and(|old| old.identity != identity) {
+                book.unname(reference);
+            }
+            // A proxy address can be reused once the bridge drops the proxy.
+            if !identity.starts_with("live:") || identity.len() == 5 || utf16_len(identity) > 256 {
+                continue;
+            }
+            let parent = if kind.ends_with("-clip") {
+                let Some(parent) = row.get("parentRef").and_then(Value::as_str).filter(|p| !p.is_empty() && utf16_len(p) <= 256) else {
+                    continue;
+                };
+                Some(parent.to_owned())
+            } else {
+                None
+            };
+            let short = book.short_ref(reference);
+            if short == reference {
+                continue;
+            }
+            if book.scheme.remembered.len() >= 16_384 {
+                book.scheme.remembered.clear();
+            }
+            book.scheme.remembered.insert(short, Discovery { kind: kind.into(), identity: identity.into(), parent });
+        }
+    }
+
+    pub(crate) fn rediscover(&self, scope: &(u64, f64, String), name: &str) -> Option<Discovery> {
+        self.remembered.get(name).filter(|_| self.scope.as_ref() == Some(scope)).cloned()
+    }
+}
 
 impl RefScheme for LiveRefs {
     fn positional(&self) -> bool {

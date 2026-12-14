@@ -24,7 +24,12 @@ use kumi_types::contracts::*;
 use kumi_types::errors::RuntimeError;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::{cell::RefCell, collections::HashSet, rc::Rc, sync::LazyLock};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
+    sync::LazyLock,
+};
 
 /// The longest a load waits for Live's Browser to list a device Kumi just wrote.
 const BROWSER_WAIT_MS: u64 = 20_000;
@@ -34,6 +39,8 @@ pub struct Mutations {
     pub observer: Rc<Observer>,
     pub options: Rc<AbletonOptions>,
     pub samples: SampleBank,
+    /// This answer is between the baseline and the end of a judged run. Only changes the judge can take back belong here.
+    pub(crate) judging: Cell<bool>,
     pub(crate) copied: RefCell<HashSet<String>>,
     /// The `@names` this answer's plans made (each the short ref of what its step made): a later plan in the answer
     /// uses them, so steps a plan refused are resent alone, not with everything they hang on (#259).
@@ -48,6 +55,7 @@ impl Mutations {
             observer,
             options,
             samples: SampleBank::default(),
+            judging: Cell::new(false),
             copied: RefCell::new(HashSet::new()),
             names: RefCell::new(IndexMap::new()),
             made: Rc::default(),
@@ -70,6 +78,54 @@ impl Mutations {
             tokio::select! { _ = signal.cancelled() => return, _ = tokio::time::sleep(std::time::Duration::from_millis(400)) => {} }
         }
         self.made.borrow_mut().listed(&item);
+    }
+    /// A guessed Browser path or a non-device (a folder, a sample) failed at preview. Search the Browser afresh,
+    /// keeping the exact ids of loadable items, including any #2 suffix. A near match is never loaded on its own.
+    async fn browser_refusal(&self, text: &str, args: &JsonObject, signal: Signal) -> Option<String> {
+        let why = if text.contains("browser item identity is missing") || text.contains("browser item id is invalid") {
+            "Live couldn't find this itemId in the Browser."
+        } else if text.contains("browser item lacks exact track-loadable identity") {
+            "Live couldn't confirm a loadable device at this itemId."
+        } else {
+            return None;
+        };
+        let mut answer = format!("{why} Nothing was loaded. Use live_browser_search and copy the exact id of an isDevice true result into itemId, including any #2 suffix.");
+        let Some(item) = args.get("itemId").and_then(Value::as_str) else { return Some(answer) };
+        let leaf = item.rsplit('/').next().unwrap_or_default().trim();
+        let query = leaf.rsplit_once('#').filter(|(_, n)| n.parse::<usize>().is_ok_and(|n| n > 1)).map_or(leaf, |(name, _)| name);
+        let connection = &self.parameters.history.connection;
+        if query.is_empty() || utf16_len(query) > 256 || !connection.has("live_browser_search") || self.options.policy.guards_undo {
+            return Some(answer);
+        }
+        let mut search = object(json!({"query":query,"matchMode":"substring","limit":12}));
+        // Otherwise a User Library full of samples can fill the page before Live reaches its devices.
+        if let Some((
+            root @ ("instruments" | "audio_effects" | "midi_effects" | "modulators" | "plugins" | "max_for_live" | "drums" | "packs"),
+            _,
+        )) = item.split_once('/')
+        {
+            search.insert("category".into(), json!(root));
+        }
+        let found = connection.call("live_browser_search", search, signal).await.ok().and_then(|read| context::payload(&read).ok());
+        let mut ids = IndexSet::new();
+        for row in found.as_ref().and_then(|body| body.get("items")).and_then(Value::as_array).into_iter().flatten().take(12) {
+            let Some(id) = row["id"].as_str().filter(|id| !id.is_empty() && *id != item && utf16_len(id) <= 256) else { continue };
+            if row["isDevice"] == true
+                && row["name"].is_string()
+                && row["objectIdentity"].as_str().is_some_and(|s| !s.is_empty() && utf16_len(s) <= 256)
+            {
+                ids.insert(id);
+            }
+        }
+        for (index, id) in ids.iter().take(3).enumerate() {
+            let label = if index == 0 { " Live lists " } else { ", " };
+            let candidate = format!("{answer}{label}{}", stringify(&json!(id)));
+            if utf16_len(&candidate) > 600 {
+                break;
+            }
+            answer = candidate;
+        }
+        Some(answer)
     }
     pub fn supported(&self, since: Option<&str>) -> bool {
         since.is_none_or(|since| super::bridge_version::at_least(self.parameters.history.connection.version().as_deref(), since))
@@ -104,7 +160,25 @@ impl Mutations {
             self.parameters.history.connection.version().as_deref().unwrap_or("older")
         )
     }
-    pub async fn change(&self, kind: &ChangeKind, named: JsonObject, original: Signal, settled: bool) -> ChangeOutcome {
+    /// Direct calls and make_changes steps share this check. Listening's own cleanup (removing a scratch device,
+    /// for example) still goes straight to change. A clip deletion or range cut gets a second chance from its snapshot.
+    pub(crate) async fn model_change(&self, kind: &ChangeKind, input: JsonObject, signal: Signal, settled: bool) -> ChangeOutcome {
+        if self.judging.get() && !matches!(kind.tool.as_str(), "delete_clip" | "clear_range" | "edit_notes") {
+            if let Some(why) = kind.permanent(&input).or_else(|| kind.kept_for_live(&self.options.policy)) {
+                return ChangeOutcome::error(format!(
+                    "A judged round needs a change Kumi can undo. {why} Try a reversible change, such as switch_device or set_clip with muted."
+                ));
+            }
+        }
+        self.change(kind, input, signal, settled).await
+    }
+    pub async fn change(&self, kind: &ChangeKind, mut named: JsonObject, original: Signal, settled: bool) -> ChangeOutcome {
+        // A plugin's approval is bound to its preview. Only standalone Kumi can recover a retired name.
+        if !self.options.policy.guards_undo {
+            if let Err(error) = self.parameters.history.connection.rediscover_for_change(&mut named, original.clone()).await {
+                return ChangeOutcome::stop(RuntimeError::from(error).to_string());
+            }
+        }
         if kind.tool == "load_device" {
             self.browser_lists(&named, &original).await;
         }
@@ -248,6 +322,12 @@ impl Mutations {
         connection.assert_lease(lease, &signal)?;
         if previewed.is_error == Some(true) {
             let text = stringify(&serde_json::to_value(&previewed).unwrap());
+            if kind.tool == "load_device" {
+                if let Some(reason) = self.browser_refusal(&text, &args, signal.clone()).await {
+                    connection.assert_lease(lease, &signal)?;
+                    return Ok(ChangeOutcome::error(reason));
+                }
+            }
             let more = if kind.has("explain") {
                 kind.explain(&text, &args, &PreparationContext { parameters: &self.parameters, samples: &self.samples, signal })
                     .await
@@ -280,6 +360,14 @@ impl Mutations {
         }
         // What the change will cut or delete, read first, so Kumi's undo can make it again (history v0).
         let cutting = super::cuts::before(history, kind, &args, &preview, under.as_deref(), &signal).await;
+        if self.judging.get()
+            && (matches!(kind.tool.as_str(), "clear_range" | "delete_clip") || kind.replaced(&preview).is_some())
+            && !cutting.as_ref().is_some_and(super::cuts::Cut::can_restore)
+        {
+            return Ok(ChangeOutcome::error(
+                "Kumi couldn't keep everything needed to undo this edit in a judged round. Mute a whole clip with set_clip or individual MIDI notes with change_notes.",
+            ));
+        }
         let summary = kind.summarize(&preview, &args, &known, None);
         signal.check()?;
         history.changes_this_turn.set(history.changes_this_turn.get() + 1);

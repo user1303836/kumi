@@ -152,6 +152,22 @@ async fn observation_context_dispatches_and_authority_match_source() {
         let(named_turns,whole_turns)=(std::cell::Cell::new(0),std::cell::Cell::new(0));
         for original in fixture["cases"].as_array().unwrap(){
             let mut case=original.clone();case["responses"]=json!(case["responses"].as_array().unwrap().iter().map(|id|fixture["values"][id.as_u64().unwrap() as usize].clone()).collect::<Vec<_>>());
+            // The look also asks for the identities of the tracks and devices it names (#1351).
+            for call in case["calls"].as_array_mut().unwrap() {
+                if call["name"] == "live_discover" && matches!(call["args"]["kind"].as_str(), Some("track" | "device")) {
+                    call["args"]["fields"].as_array_mut().unwrap().push(json!("objectIdentity"));
+                }
+            }
+            // A cursor is bound to the query, including those fields.
+            for result in case["results"].as_array_mut().unwrap() {
+                for cursor in result["state"]["cursors"].as_array_mut().unwrap() {
+                    let mut query: Value = serde_json::from_str(cursor[1].as_str().unwrap()).unwrap();
+                    if matches!(query["kind"].as_str(), Some("track" | "device")) {
+                        query["fields"].as_array_mut().unwrap().push(json!("objectIdentity"));
+                        cursor[1] = json!(stringify(&query));
+                    }
+                }
+            }
             let endpoint=Rc::new(Fixture{case:case.clone(),config:RefCell::new(json!({})),calls:RefCell::new(Vec::new()),disconnects:RefCell::new(Vec::new()),owner:RefCell::new(Weak::new()),changes:RefCell::new(IndexMap::new())});
             let states=Rc::new(RefCell::new(Vec::<Value>::new()));let out=states.clone();let mut options=ConnectionOptions::new(Rc::new(move|state,cause|out.borrow_mut().push(json!([state,cause]))));
             let out=endpoint.clone();options.connect=Some(Rc::new(move|_|{let endpoint:Rc<dyn McpEndpoint>=out.clone();async move{Ok(endpoint)}.boxed_local()}));

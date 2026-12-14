@@ -82,6 +82,7 @@ async fn gemini_listens_with_the_newest_model_that_takes_what_its_given_and_answ
             };
             assert!(!chat.hears_width());
             let heard = listener.ask(b"RIFF....WAVE", "punch toward 10 dB", Signal::new()).await.unwrap();
+            let heard = parse_answer(&heard).unwrap();
             assert_eq!((heard.closer.as_str(), heard.first.as_slice()), ("second", ["muddy".to_string()].as_slice()));
             let requests = seen.borrow().clone();
             let asked = requests.iter().find(|request| request.starts_with("POST")).unwrap();

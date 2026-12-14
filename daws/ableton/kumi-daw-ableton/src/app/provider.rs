@@ -263,6 +263,7 @@ impl DawProvider for Ableton {
         let mut options = bridge_setup::BridgeSetupIo::new(io.out.clone(), io.env.clone());
         options.ask = io.ask.clone();
         options.run = Some(io.run.clone());
+        options.lives = io.answers.get().cloned();
         options.live_running = io.answers.get::<super::answers::LiveRunning>().map(|running| running.0.clone());
         options.yes = command.yes;
         options.allow_dirty = command.allow_dirty;

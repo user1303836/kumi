@@ -134,7 +134,7 @@ impl PlanHost for Mutations {
         input
     }
     async fn change(&self, kind: &'static ChangeKind, input: JsonObject, signal: Signal, confirmed: bool) -> ChangeOutcome {
-        Mutations::change(self, kind, input, signal, confirmed).await
+        self.model_change(kind, input, signal, confirmed).await
     }
     async fn act(&self, action: &'static ActionKind, input: JsonObject, signal: Signal) -> ActionOutcome {
         Mutations::act(self, action, input, signal, false).await

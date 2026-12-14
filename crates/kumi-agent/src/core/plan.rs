@@ -210,9 +210,25 @@ pub fn expand_step(raw: &Value, index: usize) -> Result<Vec<Value>, String> {
         })
         .collect())
 }
-pub async fn make_changes<H: PlanHost>(host: &Rc<H>, input: JsonObject, signal: Signal) -> Result<ToolResult, RuntimeError> {
+
+/// Some models send the whole list encoded as a string. Decode just that layer, before expansion and the normal limits.
+fn plan_steps(input: &mut JsonObject) -> Result<Vec<Value>, &'static str> {
+    match input.remove("steps") {
+        None => Ok(vec![]),
+        Some(Value::Array(list)) => Ok(list),
+        Some(Value::String(text)) => serde_json::from_str(&text).map_err(|_| "`steps` must be a list, not a string."),
+        Some(Value::Object(_)) => Err("`steps` must be a list, not an object."),
+        Some(_) => Err("`steps` must be a list."),
+    }
+}
+
+pub async fn make_changes<H: PlanHost>(host: &Rc<H>, mut input: JsonObject, signal: Signal) -> Result<ToolResult, RuntimeError> {
+    let given = match plan_steps(&mut input) {
+        Ok(given) => given,
+        Err(why) => return Ok(ToolResult::error(why)),
+    };
     let mut steps = Vec::new();
-    for (index, raw) in input.get("steps").and_then(Value::as_array).into_iter().flatten().enumerate() {
+    for (index, raw) in given.iter().enumerate() {
         match expand_step(raw, index) {
             Ok(expanded) => steps.extend(expanded),
             Err(error) => return Ok(ToolResult::error(error)),

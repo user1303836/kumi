@@ -3,17 +3,18 @@ use super::{
     context::{self, ObservationError},
     focus::{start_focus_feed, FocusFeed, FocusFeedOptions},
     pins::pointed_pin,
-    references::References,
+    references::{LiveRefs, References},
     views::{self, ViewHost},
     BRIDGE_TOOLS,
 };
-use crate::references::LiveBook;
+use crate::references::{LiveBook, RefScheme};
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::{
     future::{LocalBoxFuture, Shared},
     FutureExt,
 };
+use indexmap::IndexMap;
 use kumi_agent::{
     core::contracts::*,
     mcp::{
@@ -286,8 +287,101 @@ impl LiveConnection {
             }
             return Err(error.error.into());
         }
+        if let (Some(epoch), Some(set)) = (self.epoch.get(), self.set.borrow().as_ref()) {
+            LiveRefs::remember(&mut self.references.borrow_mut(), (self.attachments.get(), epoch, set.clone()), kind, rows);
+        }
         Ok(())
     }
+
+    /// Recover retired names in a change by discovery in this turn. Only a unique, complete match in the same
+    /// Set, on the same connection, can supply a ref. Anything else goes through the usual stale-ref refusal.
+    pub(crate) async fn rediscover_for_change(&self, input: &mut JsonObject, original: Signal) -> Result<(), ReadError> {
+        let (Some(epoch), Some(set)) = (self.epoch.get(), self.set.borrow().clone()) else { return Ok(()) };
+        let scope = (self.attachments.get(), epoch, set);
+        // The same name can occur throughout a batch (e.g. writing several clips to one track).
+        // Walk the same rows as require_fresh_references and read each missing object just once.
+        fn collect<'a>(book: &References, row: &'a mut JsonObject, depth: usize, names: &mut IndexMap<String, Vec<&'a mut String>>) {
+            for (field, value) in row {
+                match value {
+                    Value::String(name) if book.scheme.reference_fields().contains(field) => {
+                        names.entry(name.clone()).or_default().push(name);
+                    }
+                    Value::Array(items) if depth < 2 => {
+                        for child in items.iter_mut().filter_map(Value::as_object_mut) {
+                            collect(book, child, depth + 1, names);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let pending = {
+            let book = self.references.borrow();
+            let mut names = IndexMap::new();
+            collect(&book, input, 0, &mut names);
+            let mut pending = Vec::new();
+            for (name, slots) in names {
+                let long = book.lengthen(&json!({"ref":name}));
+                if book.refs.contains_key(long["ref"].as_str().unwrap()) {
+                    continue;
+                }
+                let Some(seen) = book.scheme.rediscover(&scope, &name) else { return Ok(()) };
+                pending.push((name, slots, seen));
+            }
+            pending
+        };
+        if pending.is_empty() || !self.available.get() || self.lost.get() || !self.has("live_discover") {
+            return Ok(());
+        }
+        let lease = self.lease.get();
+        let signal = abort::any([original, self.lifetime.clone()]);
+        self.assert_lease(lease, &signal)?;
+        let args = views::object(json!({"kind":"set","fields":["ref","objectIdentity"],"limit":1}));
+        let read = self.call("live_discover", args, signal.clone()).await?;
+        self.assert_lease(lease, &signal)?;
+        let page = context::discovery_payload(&read, "set", epoch)?;
+        let rows = object_rows(&views::rows(&page))?;
+        if rows.len() != 1 || page["truncated"] != false || context::set_identity(&rows[0])? != scope.2 {
+            return Err(self.changed());
+        }
+        if !rows[0].get("objectIdentity").and_then(Value::as_str).is_some_and(|id| !id.is_empty()) {
+            return Ok(());
+        }
+        for (name, slots, seen) in pending {
+            let mut args = views::object(json!({
+                "kind":seen.kind, "filter":{"objectIdentity":seen.identity}, "limit":2, "budget":self.whole_budget(),
+                "fields":["ref","parentRef","objectIdentity","name"]
+            }));
+            if let Some(parent) = &seen.parent {
+                args.insert("parent".into(), json!(parent));
+            }
+            let read = views::pages(self, args.clone(), signal.clone()).await?;
+            self.assert_lease(lease, &signal)?;
+            if read.is_error == Some(true) {
+                continue;
+            }
+            let page = context::discovery_payload(&read, &seen.kind, epoch)?;
+            let rows = object_rows(&views::rows(&page))?;
+            let [row] = rows.as_slice() else { continue };
+            let Some(reference) = row.get("ref").and_then(Value::as_str) else { continue };
+            if page["truncated"] != false
+                || next_cursor(&page).is_some()
+                || row.get("objectIdentity").and_then(Value::as_str) != Some(&seen.identity)
+                || !reference.starts_with(&format!("{}:", to_string(epoch)))
+                || self.references.borrow().scheme.kind_of(reference) != name.split_once(':').map(|(kind, _)| kind)
+                || kumi_common::js::string::utf16_len(reference) > 256
+            {
+                continue;
+            }
+            self.register_rows(&seen.kind, &rows, &args, None)?;
+            let fresh = self.references.borrow_mut().short_ref(reference);
+            for slot in slots {
+                slot.clone_from(&fresh);
+            }
+        }
+        Ok(())
+    }
+
     async fn open_endpoint(&self, signal: Signal) -> Result<Rc<dyn McpEndpoint>, RuntimeError> {
         if let Some(connect) = &self.options.connect {
             return connect(signal).await;
@@ -909,8 +1003,15 @@ impl LiveConnection {
             }
             let named = self.references.borrow().lengthen(&Value::Object(input));
             let named = context::object(&named)?;
-            let args = if name == "live_discover" { context::discovery_args(&named)? } else { named };
+            let mut args = if name == "live_discover" { context::discovery_args(&named)? } else { named };
             if name == "live_discover" {
+                if matches!(args["kind"].as_str(), Some("session-clip" | "arrangement-clip")) {
+                    if let Some(fields) = args.get_mut("fields").and_then(Value::as_array_mut) {
+                        if !fields.iter().any(|field| field == "objectIdentity") {
+                            fields.push(json!("objectIdentity"));
+                        }
+                    }
+                }
                 self.references.borrow().validate_parent_and_cursor(&args)?;
             } else {
                 self.references.borrow().require_fresh_references(&args)?;

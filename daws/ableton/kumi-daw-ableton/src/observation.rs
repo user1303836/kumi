@@ -51,7 +51,7 @@ const REUSE_MS: i64 = 60_000;
 /// what Live's events missed.
 const REUSES: u32 = 10;
 /// What the observation reads of each device, the Set's at once or one parent's.
-const DEVICE_FIELDS: [&str; 4] = ["parentRef", "name", "className", "chainList"];
+const DEVICE_FIELDS: [&str; 5] = ["parentRef", "name", "className", "chainList", "objectIdentity"];
 /// The Set's devices as a turn last had them whole, for the turns after it to reuse while Live tells of no change.
 #[derive(Clone)]
 struct KeptDevices {
@@ -86,8 +86,8 @@ struct Devices {
     shown: HashMap<String, Shown>,
     shown_in: Option<(f64, String)>,
 }
-/// A device's (or a chain's) name and class (a chain has none), as rows show it.
-type Shown = (String, Option<String>);
+/// A device's name, class and Live identity. A chain has only its name here.
+type Shown = (String, Option<String>, Option<String>);
 #[derive(Clone)]
 pub struct ObservedChange {
     pub record: ChangeRecord,
@@ -200,13 +200,16 @@ impl Observer {
             let devices = self.devices.borrow();
             let Some(kept) = devices.kept.as_ref() else { return Ok(()) };
             named.iter().find_map(|reference| {
-                let (name, class) = devices.shown.get(reference)?;
+                let (name, class, identity) = devices.shown.get(reference)?;
                 match describe(&kept.rows, reference) {
                     None => Some(format!(
                         "{name} isn't on the track any more (its devices changed since Kumi read them), so nothing was changed; read the track's devices again"
                     )),
-                    Some((now, now_class)) if now != *name || now_class != *class => Some(format!(
+                    Some((now, now_class, _)) if now != *name || now_class != *class => Some(format!(
                         "{name} is now {now} (the track's devices changed since Kumi read them), so nothing was changed; read the track's devices again"
+                    )),
+                    Some((_, _, current)) if identity.is_some() && current != *identity => Some(format!(
+                        "A different {name} is here now. Nothing was changed. Read the track's devices again."
                     )),
                     Some(_) => None,
                 }
@@ -366,6 +369,7 @@ impl Observer {
             if self.last_track_count.get() <= MIXER_TRACKS {
                 fields.push("mixer");
             }
+            fields.push("objectIdentity");
             let track_args = context::discovery_args(&object(
                 json!({"kind":"track","fields":fields,"limit":connection.page_limit(),"budget":connection.whole_budget()}),
             ))?;
@@ -373,7 +377,7 @@ impl Observer {
             // approval's "on Main", FOCUS's Main) and its devices show. Kumi's own look reads as it always has. A read
             // either can't make shows none of that kind; the look goes on.
             let every_track = hints.as_ref().is_some_and(|hints| hints.every_track);
-            let others: Vec<&str> = ["name", "kind", "mediaKind"].into_iter().chain(fields.iter().copied().filter(|field| *field == "mixer")).collect();
+            let others: Vec<&str> = ["name", "kind", "mediaKind", "objectIdentity"].into_iter().chain(fields.iter().copied().filter(|field| *field == "mixer")).collect();
             let return_args =
                 context::discovery_args(&object(json!({"kind":"return-track","fields":others,"limit":connection.page_limit()})))?;
             let main_args = context::discovery_args(&object(json!({"kind":"main-track","fields":others,"limit":1})))?;
@@ -1170,7 +1174,7 @@ fn shown(rows: &[JsonObject]) -> HashMap<String, Shown> {
         }
         for chain in row.get("chainList").and_then(Value::as_array).into_iter().flatten() {
             if let Some(reference) = chain.get("ref").and_then(Value::as_str) {
-                shown.insert(reference.to_owned(), (text(chain.get("name")), None));
+                shown.insert(reference.to_owned(), (text(chain.get("name")), None, None));
             }
         }
     }
@@ -1186,11 +1190,12 @@ fn describe(rows: &[JsonObject], reference: &str) -> Option<Shown> {
         chains
             .into_iter()
             .find(|chain| chain.get("ref").and_then(Value::as_str) == Some(reference))
-            .map(|chain| (text(chain.get("name")), None))
+            .map(|chain| (text(chain.get("name")), None, None))
     })
 }
 fn described(row: &JsonObject) -> Shown {
-    (text(row.get("name")), row.get("className").and_then(Value::as_str).map(str::to_owned))
+    let identity = row.get("objectIdentity").and_then(Value::as_str).filter(|id| id.starts_with("live:")).map(str::to_owned);
+    (text(row.get("name")), row.get("className").and_then(Value::as_str).map(str::to_owned), identity)
 }
 fn text(value: Option<&Value>) -> String {
     value.and_then(Value::as_str).unwrap_or_default().to_owned()

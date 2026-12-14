@@ -444,6 +444,53 @@ mod tests {
         assert_eq!(leads(0., 16.).await, 0., "a tap or an offline render starts at the part");
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn requested_feedback_describes_one_excerpt_and_never_votes_in_a_round() {
+        #[derive(Default)]
+        struct ListenerLog(Cell<usize>);
+        #[async_trait(?Send)]
+        impl Listener for ListenerLog {
+            fn name(&self) -> String {
+                "Studio".into()
+            }
+            async fn ask(&self, wav: &[u8], prompt: &str, _: Signal) -> Result<String, String> {
+                self.0.set(self.0.get() + 1);
+                assert!(prompt.contains("description") && !prompt.contains("closer"));
+                assert_eq!(&wav[..4], b"RIFF");
+                assert_eq!(wav.len(), 44 + 48000 * 2 * 2);
+                Ok(json!({"description":"The kick masks the bass.\nThe rhythm stays tight."}).to_string())
+            }
+        }
+        let host = Rc::new(Recording { lead: 0.5, dir: tempfile::tempdir().unwrap(), flag: ListenFlag::default() });
+        let model = Rc::new(ListenerLog::default());
+        let source: ListenerSource = Rc::new({
+            let model = model.clone();
+            move |_| {
+                let model: Rc<dyn Listener> = model.clone();
+                Box::pin(async move { Ok(Some(model)) })
+            }
+        });
+        let listening = Listening::new(host, None, None, Some(source), None, None);
+        let judge = |value: Value| {
+            let listening = listening.clone();
+            async move {
+                let request = crate::tools::judge_request(value.as_object().unwrap()).unwrap();
+                listening.judge(&request, Signal::new()).await.unwrap().unwrap()
+            }
+        };
+        let mut goal = json!({"goal":{"true_peak":-10.}, "track":"Bass", "from_beat":8, "beats":4});
+        assert!(judge(goal.clone()).await.listener.is_none());
+        assert_eq!(model.0.get(), 0);
+        goal["goal"]["describe"] = json!(true);
+        let start = judge(goal).await;
+        assert!(start.lines().iter().any(|line| line.contains("The kick masks the bass. The rhythm stays tight.")));
+        assert!(crate::tools::judge_reply(&start)["log"].to_string().contains("The kick masks"));
+        let judged = judge(json!({"change":"No change"})).await;
+        assert_eq!(judged.kept, Some(false));
+        assert!(judged.listener.is_none());
+        assert_eq!(model.0.get(), 1);
+    }
+
     /// A judged listen measures its takes together, each as it measures alone, and keeps each by a link where the volume
     /// allows one: the kept file is the capture itself under the judge's name, not a copy written again (a whole song's
     /// is 138 MB). A name kept already is kept again whole, the capture with it.

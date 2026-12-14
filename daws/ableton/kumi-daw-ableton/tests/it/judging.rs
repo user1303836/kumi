@@ -1,12 +1,11 @@
 //! A judged round's moves on a pretend Live: what a lost reading means, peaks judged at the loudness rebalancing
-//! brings back, two takes brought to one loudness, rebalancing heard and judged again, and a round taken back without
+//! brings back, rebalancing heard and judged again, and a round taken back without
 //! touching the producer's own devices.
 use async_trait::async_trait;
 use kumi_listening::{
     checklist::{Change, Checklist, Goal, Item, Quantity, Role, Target},
     detect,
-    judging::{decide, matched, predict, processing, rebalance, removable, renamed, take_back, Listen, Placed, RoundHost, Unheard},
-    listener::{Choice, Opinion},
+    judging::{decide, predict, processing, rebalance, removable, renamed, take_back, Listen, Placed, RoundHost, Unheard},
     measure::{measure_samples, Heard},
 };
 use std::cell::{Cell, RefCell};
@@ -169,15 +168,6 @@ fn a_style_is_guarded_only_against_a_listen_the_same_model_heard() {
     let after = listen(Some("sha256:swapped"), vec![0., 1.]);
     let verdict = checklist.verdict(None, &checklist.read(&before, None), &checklist.read(&after, None));
     assert!(verdict.hurt.iter().all(|id| id != "vibe"), "{verdict:#?}");
-}
-
-#[test]
-fn the_quieter_take_is_never_raised_to_meet_the_other() {
-    // The change made it 3 dB louder: that take goes down 3 dB.
-    assert_eq!(matched(Some(-14.), Some(-11.)), (0., -3.));
-    // The change made it 3 dB quieter: the take before goes down instead of this one going up.
-    assert_eq!(matched(Some(-14.), Some(-17.)), (-3., 0.));
-    assert_eq!(matched(None, Some(-17.)), (0., 0.));
 }
 
 #[test]
@@ -594,34 +584,23 @@ async fn a_round_is_decided_whole_kept_and_rebalanced_or_taken_back() {
     let live = Pretend::new(|gain| vec![Some(-12. + gain), Some(-3. + gain), Some(-1.), Some(0.)]);
     live.change("Loaded Limiter on Main", true);
     let after = live.listen();
-    let decided = decide(&live, &checklist, Some(PEAK), &whole, &whole, after, None, 1, &[]).await;
+    let decided = decide(&live, &checklist, Some(PEAK), &whole, &whole, after, 1, &[]).await;
     assert!(decided.verdict.kept, "{:?}", decided.verdict);
     assert_eq!((live.gain.get(), decided.whole[LOUDNESS], decided.listens), (-2., Some(-14.), 1));
     // Silence after the change: every reading lost, not kept, and taken back.
     let live = Pretend::new(|_| vec![None, None, None, None]);
     live.change("Utility · Mute on", true);
     let silent = heard_after(vec![None, None, None, None]);
-    let decided = decide(&live, &checklist, Some(PEAK), &whole, &whole, silent, None, 0, &[]).await;
+    let decided = decide(&live, &checklist, Some(PEAK), &whole, &whole, silent, 0, &[]).await;
     assert!(!decided.verdict.kept && decided.verdict.why.contains("couldn't be read"), "{:?}", decided.verdict);
     assert!(decided.verdict.why.contains("taken back: Utility · Mute on"), "{:?}", decided.verdict);
     assert!(live.history.borrow().iter().all(|entry| !entry.applied));
-    // The listening model hears it distorted both ways and prefers it before: not kept, whatever the meters say.
-    let live = Pretend::new(|gain| vec![Some(-14. + gain), Some(-1.5 + gain), Some(-1.), Some(0.)]);
-    live.change("Saturator · Drive 0 → 12 dB", true);
-    let after = live.listen();
-    let opinion = Opinion { closer: Some(Choice::Before), new_problems: vec!["distorted".into()], said: "first / second".into() };
-    let decided = decide(&live, &checklist, Some(PEAK), &whole, &whole, after, Some(&opinion), 0, &[]).await;
-    assert!(
-        !decided.verdict.kept && decided.verdict.why.starts_with("the listening model heard it distorted both ways"),
-        "{:?}",
-        decided.verdict
-    );
     // Three devices for a fifth of a step: the processing costs more than it earns.
     let live = Pretend::new(|gain| vec![Some(-14. + gain), Some(-1.04 + gain), Some(-1.), Some(0.)]);
     live.change("Loaded Compressor on Main", true);
     let after = live.listen();
     let edge = vec![Some(-14.), Some(-0.8), Some(-1.), Some(0.)];
-    let decided = decide(&live, &checklist, Some(PEAK), &edge, &edge, after, None, 3, &[]).await;
+    let decided = decide(&live, &checklist, Some(PEAK), &edge, &edge, after, 3, &[]).await;
     assert!(!decided.verdict.kept && decided.verdict.why.contains("less than the processing costs"), "{:?}", decided.verdict);
 }
 

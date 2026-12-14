@@ -323,10 +323,10 @@ impl ChangeContext for PreparationContext<'_> {
     }
     async fn mixer_for_display(
         &self,
-        track_ref: &str,
+        owner_ref: &str,
         asked: &serde_json::Value,
     ) -> Result<Result<serde_json::Value, String>, RuntimeError> {
-        self.parameters.mixer_for_display(track_ref, asked, self.signal.clone()).await
+        self.parameters.mixer_for_display(owner_ref, asked, self.signal.clone()).await
     }
 }
 impl PreparationContext<'_> {

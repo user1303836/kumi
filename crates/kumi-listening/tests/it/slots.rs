@@ -8,7 +8,7 @@ use base64::Engine;
 use kumi_ai::auth::store::{open_credential_store, CredentialStore};
 use kumi_common::abort::Signal;
 use kumi_listening::{
-    listener::{Answer, Listener},
+    listener::{parse_answer, Listener},
     slots::{self, command, fits, hears_known_clip, parse, Asked, Choice, Job, Said, Slots, SlotsContext, Wanted},
 };
 use std::{collections::HashMap, rc::Rc};
@@ -48,8 +48,8 @@ impl Listener for Ears {
     fn name(&self) -> String {
         if self.0 { "ears" } else { "deaf" }.into()
     }
-    async fn ask(&self, wav: &[u8], _aim: &str, _signal: Signal) -> Result<Answer, String> {
-        Ok(Answer { closer: if self.0 { brighter(wav) } else { "first" }.into(), first: vec![], second: vec![] })
+    async fn ask(&self, wav: &[u8], _aim: &str, _signal: Signal) -> Result<String, String> {
+        Ok(serde_json::json!({"closer": if self.0 { brighter(wav) } else { "first" }}).to_string())
     }
 }
 
@@ -292,7 +292,7 @@ async fn the_judges_listener_follows_the_slot_from_its_next_listen() {
             kept.switch(Job::Listening, Choice::Local { base: two.clone(), model: "ears-two".into() });
             kept.save(&context.file).unwrap();
             let answer = listener.ask(&slots::known_clip(true), slots::KNOWN_AIM, Signal::new()).await.unwrap();
-            assert_eq!((answer.closer.as_str(), listener.name()), ("second", "ears-two".to_string()));
+            assert_eq!((parse_answer(&answer).unwrap().closer.as_str(), listener.name()), ("second", "ears-two".to_string()));
             assert_eq!(heard_by_two.load(std::sync::atomic::Ordering::SeqCst), 1);
             // Swapped off, it's off at once: the judge skips it, and asked anyway, it sends nothing.
             kept.switch(Job::Listening, Choice::Off);
