@@ -360,6 +360,11 @@ impl Mutations {
         }
         // What the change will cut or delete, read first, so Kumi's undo can make it again (history v0).
         let cutting = super::cuts::before(history, kind, &args, &preview, under.as_deref(), &signal).await;
+        if self.judging.get() && main_lane && !super::cuts::can_undo_insert(&args, under.as_deref(), cutting.as_ref()) {
+            return Ok(ChangeOutcome::error(
+                "Kumi couldn't verify that it can put back every clip this insert might cut in a judged round. Try an empty track.",
+            ));
+        }
         if self.judging.get()
             && (matches!(kind.tool.as_str(), "clear_range" | "delete_clip") || kind.replaced(&preview).is_some())
             && !cutting.as_ref().is_some_and(super::cuts::Cut::can_restore)
@@ -777,7 +782,7 @@ impl Mutations {
     async fn arrangement_clips_of(&self, args: &JsonObject, signal: &Signal) -> Option<Vec<JsonObject>> {
         let track = args.get("trackRef").and_then(Value::as_str)?;
         let read = object(json!({"parent":track,"fields":["name","start","endTime","length","objectIdentity"]}));
-        self.parameters.history.connection.rows("arrangement-clip", read, signal.clone()).await.ok()
+        self.parameters.history.connection.read_rows("arrangement-clip", read, signal.clone(), true).await.ok()
     }
     async fn devices_of(&self, tracks: &[f64], signal: Signal) -> Result<Option<JsonObject>, RuntimeError> {
         let connection = &self.parameters.history.connection;

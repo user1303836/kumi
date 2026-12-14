@@ -645,7 +645,7 @@
   },
   {
     "name": "load_device",
-    "description": "Load an instrument, effect, Max for Live device or preset from Live's Browser onto a track (after its devices) or, with chainRef instead, into a rack's chain (after the chain's devices; a chain can hold a rack too). itemId is the Browser path, such as \"instruments/Drum Rack\", \"instruments/Operator\", \"audio_effects/Reverb\" or a modulator, \"modulators/LFO\" (and Shaper, Envelope Follower, Expression Control); live_browser_search finds others. A track or a chain takes one instrument: to layer instruments, load an Instrument Rack, add a chain for each with edit_rack, and load one into each. trackRef and chainRef come from discovery in this turn or an earlier step.",
+    "description": "Load an instrument, effect, Max for Live device or preset from Live's Browser onto a track (after its devices) or, with chainRef instead, into a rack's chain (after the chain's devices; a chain can hold a rack too). Use the exact id of an isDevice true result from live_browser_search as itemId (keep any #2 suffix), such as \"instruments/Drum Rack\", \"instruments/Operator\", \"audio_effects/Reverb\" or a modulator, \"modulators/LFO\" (and Shaper, Envelope Follower, Expression Control). A track or a chain takes one instrument: to layer instruments, load an Instrument Rack, add a chain for each with edit_rack, and load one into each. trackRef and chainRef come from discovery in this turn or an earlier step.",
     "inputSchema": {
       "type": "object"
     },
@@ -728,7 +728,7 @@
   },
   {
     "name": "set_chain_mixer",
-    "description": "Balance a rack's chains: one chain's volume (0 to 1; 0.85 is 0 dB), pan (-1 left to 1 right), or chainActivator false to switch the chain off (true on). chainRef comes from discovery in this turn or an earlier step.",
+    "description": "Balance a rack's chains: one chain's volume (0 to 1, 0.85 is 0 dB), pan (-1 left to 1 right) and sends, or volumeDb, panDisplay and sendsDb as Live shows them. Use chainActivator false to switch the chain off (true on). chainRef comes from discovery in this turn or an earlier step.",
     "inputSchema": {
       "type": "object"
     },
@@ -2535,6 +2535,21 @@
               "minLength": 1,
               "maxLength": 1024,
               "description": "A reference: one measured with the reference tool (its name), an audio file's path (~/…) or an audio clip's clipRef"
+            },
+            "describe": {
+              "type": "boolean",
+              "description": "When the producer asks for creative feedback, send one mono excerpt (up to 15 s) to the listening model for a description. Off by default. The meters decide changes."
+            },
+            "trace": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "description": "For mix harshness or resonance, name likely tracks to check together in one extra short pass. Check the reported source before cutting."
             },
             "problems": {
               "type": "boolean",

@@ -1105,6 +1105,16 @@ impl LiveConnection {
         }
     }
     pub async fn rows(&self, kind: &str, extra: JsonObject, signal: Signal) -> Result<Vec<JsonObject>, ReadError> {
+        self.read_rows(kind, extra, signal, false).await
+    }
+    /// A partial list can be shown, but can't establish that a stretch of the Arrangement is empty.
+    pub(crate) async fn read_rows(
+        &self,
+        kind: &str,
+        extra: JsonObject,
+        signal: Signal,
+        require_complete: bool,
+    ) -> Result<Vec<JsonObject>, ReadError> {
         if !self.available.get() || self.lost.get() || self.epoch.get().is_none() || self.tools().is_none() {
             return Err(observation(NO_CURRENT_LIVE));
         }
@@ -1123,6 +1133,9 @@ impl LiveConnection {
             return Err(observation(if text.is_empty() { "Live read failed" } else { &text }));
         }
         let page = context::discovery_payload(&read, kind, epoch)?;
+        if require_complete && (page["truncated"] != false || next_cursor(&page).is_some()) {
+            return Err(observation("Live returned only part of the requested list."));
+        }
         self.register_rows(kind, &object_rows(&views::rows(&page))?, &args, next_cursor(&page).as_deref())?;
         let slim = super::references::slim_mixers(&views::object(json!({"items":page["items"]})));
         let shown = self.references.borrow_mut().shorten(&Value::Object(slim));

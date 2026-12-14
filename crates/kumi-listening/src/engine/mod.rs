@@ -367,6 +367,14 @@ mod tests {
             for candidate in candidates {
                 let file = self.dir.path().join(format!("{}.wav", candidate.track));
                 noise(&file, start + part);
+                // Make the recorder's retained lead distinguishable from the requested audio.
+                if self.lead > 0. {
+                    let mut wave = std::fs::read(&file).unwrap();
+                    let first = 44 + (start * 48000.) as usize * 4;
+                    let lead = self.lead.min(part).min(window.from * 0.5);
+                    wave[first..first + (lead * 48000.) as usize * 4].fill(0);
+                    std::fs::write(&file, wave).unwrap();
+                }
                 files.insert(candidate.track.clone(), Render { file: file.to_string_lossy().into_owned(), start, seconds: Some(part) });
             }
             let sources = candidates.iter().map(|candidate| (candidate.track.clone(), false)).collect();
@@ -457,7 +465,8 @@ mod tests {
                 self.0.set(self.0.get() + 1);
                 assert!(prompt.contains("description") && !prompt.contains("closer"));
                 assert_eq!(&wav[..4], b"RIFF");
-                assert_eq!(wav.len(), 44 + 48000 * 2 * 2);
+                assert_eq!(wav.len(), 44 + 48000 * 3);
+                assert!(wav[44..144].iter().any(|byte| *byte != 0), "no recording lead");
                 Ok(json!({"description":"The kick masks the bass.\nThe rhythm stays tight."}).to_string())
             }
         }
@@ -489,6 +498,9 @@ mod tests {
         assert_eq!(judged.kept, Some(false));
         assert!(judged.listener.is_none());
         assert_eq!(model.0.get(), 1);
+        let feedback = judge(json!({"goal":{"describe":true,"problems":false},"track":"Bass","from_beat":8,"beats":4})).await;
+        assert!(feedback.met && feedback.next.is_none() && feedback.listener.is_some());
+        assert_eq!(model.0.get(), 2);
     }
 
     /// A judged listen measures its takes together, each as it measures alone, and keeps each by a link where the volume

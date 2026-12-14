@@ -286,7 +286,7 @@ impl Listening {
             problem.fix = detect::fix_in_words(&problem.fix, self.host.profile());
         }
         checklist.in_words(self.host.profile());
-        if !checklist.has_targets() {
+        if !checklist.has_targets() && !feedback && trace.is_empty() {
             return Ok(Err(format!(
                 "Nothing to work toward: {}. Give a target (a loudness, a true-peak ceiling, a reference or numbers), or tell the producer it already sounds right.",
                 if unreadable.is_empty() {
@@ -335,7 +335,7 @@ impl Listening {
         // Before anything changes, the excerpt's "before" is cut from what was just heard.
         let cut = self.cut_excerpt(&run, run.window, signal.clone()).await?;
         let listener = if feedback {
-            let message = self.feedback(&cut, tempo, signal.clone()).await;
+            let message = self.feedback(&cut, tempo, heard.lead, signal.clone()).await;
             signal.check()?;
             Some(message)
         } else {
@@ -739,7 +739,7 @@ impl Listening {
     }
 
     /// One descriptive listen on request. The meter decision has no input from this model.
-    async fn feedback(&self, cut: &Excerpt, tempo: f64, signal: Signal) -> String {
+    async fn feedback(&self, cut: &Excerpt, tempo: f64, lead: f64, signal: Signal) -> String {
         let listener = match self.listener(signal.clone()).await {
             Ok(Some(listener)) if listener.off() => return format!("{}, so nothing was sent", listener.off_why()),
             Ok(Some(listener)) => listener,
@@ -748,7 +748,9 @@ impl Listening {
         };
         self.tell(format!("Asking {} to describe the excerpt", listener.name()), None);
         let seconds = cut.window.beats * 60. / tempo;
-        match describe(listener.as_ref(), &cut.file, cut.start, seconds, signal).await {
+        // Recorders can keep a short lead before the requested bars. Exclude it without extending
+        // the end of the excerpt, even when the actual lead is shorter than the recorder's allowance.
+        match describe(listener.as_ref(), &cut.file, cut.start + lead, (seconds - lead).max(0.), signal).await {
             Ok(words) => format!("{} heard “{words}”", listener.name()),
             Err(why) => format!("{} couldn't describe the excerpt ({}). Using meters alone.", listener.name(), head(&why, 160)),
         }
@@ -1141,6 +1143,7 @@ impl Listening {
             }
         }
         Ok(Ok(JudgeHeard {
+            lead: pass.lead.min(window.from.max(0.) * 60. / tempo),
             main: heard_main,
             focus: heard_focus,
             file,
@@ -1443,6 +1446,8 @@ impl RoundHost for InHost<'_> {
 
 /// What the judge heard: the mix (or the run's track), the focus element, and the main file kept for later cuts.
 pub(crate) struct JudgeHeard {
+    /// Maximum recording lead inside the measured span, in seconds.
+    lead: f64,
     pub main: Heard,
     pub focus: Option<Heard>,
     /// The focus element's own capture and where its part starts, to cut excerpts from.
