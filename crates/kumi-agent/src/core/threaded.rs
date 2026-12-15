@@ -8,7 +8,7 @@
 use crate::core::{
     contracts::*,
     jobs::{JobDetail, JobStatus},
-    protocol::{Capabilities, ModelsView, Op, Reply, SessionHandle},
+    protocol::{op, Capabilities, ModelsView, Op, Reply, SessionHandle},
     view::BodyKind,
 };
 use async_trait::async_trait;
@@ -77,16 +77,16 @@ fn _shown(kind: BodyKind) {
 /// the event or reply that comes with it. Only what's cheap to read: a job's details come for the one watched alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
-    status: SessionStatus,
-    answering_fallback: Option<String>,
-    library: Option<LibraryStatus>,
-    open_set: Option<String>,
-    jobs: Vec<JobStatus>,
-    can_background: bool,
-    shows: Vec<BodyKind>,
-    models: Option<ModelsView>,
+    pub status: SessionStatus,
+    pub answering_fallback: Option<String>,
+    pub library: Option<LibraryStatus>,
+    pub open_set: Option<String>,
+    pub jobs: Vec<JobStatus>,
+    pub can_background: bool,
+    pub shows: Vec<BodyKind>,
+    pub models: Option<ModelsView>,
     /// The context windows of the model chosen and of the fallback, the two that answer.
-    windows: Vec<(String, f64)>,
+    pub windows: Vec<(String, f64)>,
 }
 
 impl Snapshot {
@@ -110,6 +110,8 @@ impl Snapshot {
 
 /// What goes down to the session's thread.
 enum Down {
+    /// A native front end asks for the session to close before its thread finishes.
+    Shutdown,
     Op {
         id: u64,
         op: Op,
@@ -121,7 +123,7 @@ enum Down {
 }
 
 /// What comes back up, in the order it happened.
-enum Back {
+pub enum Back {
     /// First, once the session is built: what it can do, and what its reads say.
     Hello {
         capabilities: Capabilities,
@@ -297,8 +299,14 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
             core.event(event);
         }
         // Each request served on its own, in the order they came, as the front end's thread served them.
+        let mut closed = true;
         while let Some(down) = down.recv().await {
             match down {
+                Down::Shutdown => {
+                    let close = handle.send(op::Close {}.into());
+                    closed = matches!(tokio::time::timeout(Duration::from_secs(6), close).await, Ok(Ok(_)));
+                    break;
+                }
                 Down::Op { id, op } => {
                     let (handle, core) = (handle.clone(), core.clone());
                     tokio::task::spawn_local(async move {
@@ -320,7 +328,7 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
         // Then the session goes (it holds where its events go, which holds this side: let go of it here, or neither
         // would ever drop).
         core.serving.borrow_mut().take();
-        finished
+        closed && finished
     });
     // What's still under way (a save, the log's last lines) is given its grace, as the front end's thread gives its own;
     // then the thread ends, and says whether everything finished in it.
@@ -378,6 +386,83 @@ impl Threaded {
 pub struct Starting {
     down: mpsc::UnboundedSender<Down>,
     back: mpsc::UnboundedReceiver<Back>,
+}
+
+/// A native event loop's handle. No Tokio runtime or LocalSet required on the caller's thread.
+/// Keep receiving updates while a request runs. Commands are independent so Cancel can interrupt Submit.
+/// Only an in-process, trusted front end should have this handle (requests include access to files and sign-in).
+pub struct NativeSession {
+    down: Option<mpsc::UnboundedSender<Down>>,
+    back: mpsc::UnboundedReceiver<Back>,
+    next: u64,
+    pending: usize,
+}
+
+impl NativeSession {
+    /// Start the same worker used by the terminal. Its first update is Hello or Fatal.
+    pub fn open(build: Build) -> Result<Self, RuntimeError> {
+        let Starting { down, back } = Threaded::start(build)?;
+        Ok(Self { down: Some(down), back, next: 1, pending: 0 })
+    }
+
+    /// Post without waiting. Match the returned number to Back::Reply. Close always goes through
+    /// [Self::close], including when all request slots are occupied.
+    pub fn post(&mut self, request: impl Into<Op>) -> Result<u64, RuntimeError> {
+        let op = request.into();
+        if matches!(op, Op::Close(_)) {
+            return Err(RuntimeError::plain("Use close() to end the session and its worker."));
+        }
+        if self.pending >= 64 {
+            return Err(RuntimeError::plain("Read pending replies before sending more requests."));
+        }
+        let id = self.next;
+        self.send(Down::Op { id, op })?;
+        self.pending += 1;
+        self.next += 1;
+        Ok(id)
+    }
+
+    /// Receive details of one background job as it changes, or stop watching.
+    pub fn watch_job(&self, job: Option<u32>) -> Result<(), RuntimeError> {
+        self.send(Down::Watch { job })
+    }
+
+    fn send(&self, message: Down) -> Result<(), RuntimeError> {
+        if self.down.as_ref().is_some_and(|down| down.send(message).is_ok()) {
+            Ok(())
+        } else {
+            Err(RuntimeError::plain("Kumi's session has ended"))
+        }
+    }
+
+    /// Receive in order, including snapshots before the events and replies they describe. Safe to
+    /// race against a UI command in select. Fatal and Ended finish all unanswered requests.
+    pub async fn recv(&mut self) -> Option<Back> {
+        let update = self.back.recv().await?;
+        match &update {
+            Back::Reply { .. } => self.pending -= 1,
+            Back::Fatal(_) | Back::Ended { .. } => {
+                self.close();
+                self.back.close();
+            }
+            _ => {}
+        }
+        Some(update)
+    }
+
+    /// Begin shutdown without blocking the UI. Keep receiving through Ended to know saves and
+    /// cleanup finished. Dropping the handle also requests shutdown.
+    pub fn close(&mut self) {
+        if let Some(down) = self.down.take() {
+            let _ = down.send(Down::Shutdown);
+        }
+    }
+}
+
+impl Drop for NativeSession {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 impl Starting {

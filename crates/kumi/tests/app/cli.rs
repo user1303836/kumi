@@ -477,6 +477,81 @@ async fn model_server(words: &'static [&'static str]) -> String {
     });
     url
 }
+/// The same production session as the terminal, driven entirely by an async host. The host
+/// doesn't need spawn_local, a terminal, or a polling loop on the UI thread.
+#[tokio::test]
+async fn desktop_streams_an_answer_before_its_reply_and_can_open_again_after_shutdown() {
+    use kumi::desktop::{op, open, KernelEvent, Reply, SessionEvent, Target, TurnState, Update};
+    let f = Fixture::new(false);
+    let url = model_server(&["A low shelf ", "lifts or cuts ", "everything below it."]).await;
+    f.settings(json!({"model": "tiny-server/tiny", "modelServers": [{"name": "Tiny Server", "baseURL": url}],
+        "updateCheck": false, "modelCatalog": false, "keepAwake": false, "libraryFolders": []}));
+    let mut session = open(Target::Chat, f.env.clone()).unwrap();
+    assert!(matches!(session.recv().await, Some(Update::Hello { .. })));
+    assert!(open(Target::Chat, f.env.clone()).is_err());
+    let start = session.post(op::Start {}).unwrap();
+    let mut answer = String::new();
+    let mut submission = None;
+    let mut complete = false;
+    loop {
+        match session.recv().await.expect("the worker stopped before answering") {
+            Update::Reply { id, reply } if id == start => {
+                assert!(matches!(reply.unwrap(), Reply::Start(())));
+                submission = Some(
+                    session
+                        .post(op::Submit {
+                            input: "What does a low shelf do?".into(),
+                            pinned: None,
+                            attachments: vec![],
+                            references: vec![],
+                        })
+                        .unwrap(),
+                );
+            }
+            Update::Event(SessionEvent::Kernel(KernelEvent::Text { text })) => answer.push_str(&text),
+            Update::Event(SessionEvent::TurnComplete { .. }) => complete = true,
+            Update::Reply { id, reply } => {
+                assert_eq!(Some(id), submission);
+                assert!(matches!(reply.unwrap(), Reply::Submit(())));
+                assert!(complete);
+                assert_eq!(answer, "A low shelf lifts or cuts everything below it.");
+                break;
+            }
+            Update::Fatal(why) => panic!("{why}"),
+            _ => {}
+        }
+    }
+    session.close();
+    assert!(session.post(op::Start {}).is_err());
+    let mut closed = false;
+    while let Some(update) = session.recv().await {
+        match update {
+            Update::Snapshot(snapshot) => closed |= snapshot.status.state == TurnState::Closed,
+            Update::Ended { drained } => {
+                assert!(drained && closed);
+                break;
+            }
+            Update::Fatal(why) => panic!("{why}"),
+            _ => {}
+        }
+    }
+    assert!(closed);
+    // Invalid settings fail on the worker and free the process slot too.
+    let mut bad = f.env.clone();
+    bad.insert("KUMI_MODEL".into(), "invalid".into());
+    let mut failed = open(Target::Chat, bad).unwrap();
+    assert!(matches!(failed.recv().await, Some(Update::Fatal(why)) if why.contains("KUMI_MODEL")));
+    let mut again = open(Target::Chat, f.env.clone()).unwrap();
+    again.close();
+    while let Some(update) = again.recv().await {
+        if let Update::Ended { drained } = update {
+            assert!(drained);
+            return;
+        }
+    }
+    panic!("no shutdown confirmation");
+}
+
 case!(print_answers_one_request_and_ends, async {
     let f = Fixture::new(false);
     let url = model_server(&["A low shelf ", "lifts or cuts ", "everything below it."]).await;
