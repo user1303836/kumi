@@ -364,6 +364,18 @@ async fn a_stop_that_comes_before_its_aside_still_stops_it_across_the_thread() {
 }
 
 #[tokio::test]
+async fn a_native_host_can_reopen_as_soon_as_it_hears_a_request_panicked() {
+    let lease = Arc::new(());
+    let held = Arc::downgrade(&lease);
+    let mut host = NativeSession::open(answers(Ways { refresh_panics: true, ..Default::default() }), lease).unwrap();
+    assert!(matches!(host.recv().await, Some(Back::Hello { .. })));
+    host.post(op::Refresh {}).unwrap();
+    assert!(matches!(host.recv().await, Some(Back::Fatal(why)) if why.starts_with("the DAW's read went wrong")));
+    assert!(held.upgrade().is_none());
+    assert!(host.recv().await.is_none());
+}
+
+#[tokio::test]
 async fn a_stalled_native_host_is_told_it_fell_behind_and_the_worker_closes() {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let build: Build = Box::new(move |emit| {
@@ -384,12 +396,15 @@ async fn a_stalled_native_host_is_told_it_fell_behind_and_the_worker_closes() {
         }
         .boxed_local()
     });
-    let mut host = NativeSession::open(build, ()).unwrap();
+    let lease = Arc::new(());
+    let held = Arc::downgrade(&lease);
+    let mut host = NativeSession::open(build, lease).unwrap();
     rx.await.expect("the worker shut down without waiting on the host");
     assert!(matches!(host.recv().await, Some(Back::Hello { .. })));
     while let Some(update) = host.recv().await {
         if let Back::Fatal(why) = update {
             assert!(why.contains("stopped reading"));
+            assert!(held.upgrade().is_none());
             assert!(host.recv().await.is_none());
             return;
         }

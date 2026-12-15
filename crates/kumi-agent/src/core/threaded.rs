@@ -19,7 +19,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -153,7 +153,7 @@ pub enum Back {
 #[derive(Clone)]
 enum Output {
     Terminal(mpsc::UnboundedSender<Back>),
-    Native { updates: mpsc::Sender<Back>, commands: mpsc::WeakUnboundedSender<Down> },
+    Native { updates: mpsc::Sender<Back>, commands: mpsc::WeakUnboundedSender<Down>, failure: Arc<OnceLock<String>> },
 }
 impl Output {
     fn send(&self, update: Back) {
@@ -161,16 +161,35 @@ impl Output {
             Self::Terminal(tx) => {
                 let _ = tx.send(update);
             }
-            Self::Native { updates, commands } => {
-                // All sends come from the worker thread.
-                if updates.capacity() == 1 && !matches!(update, Back::Ended { .. } | Back::Fatal(_)) {
-                    let _ = updates.try_send(Back::Fatal("The desktop stopped reading Kumi's updates. The session is closing.".into()));
-                    if let Some(tx) = commands.upgrade() {
-                        let _ = tx.send(Down::Shutdown);
-                    }
-                } else {
-                    let _ = updates.try_send(update);
+            Self::Native { updates, commands, failure } => {
+                // All sends come from the worker. Tokio catches a panic inside a task, so
+                // initiate shutdown here even if the host has stopped reading altogether.
+                if failure.get().is_some() {
+                    return;
                 }
+                let why = match update {
+                    Back::Fatal(why) => why,
+                    _ if updates.capacity() <= 1 => "The desktop stopped reading Kumi's updates. The session closed.".into(),
+                    _ => {
+                        let _ = updates.try_send(update);
+                        return;
+                    }
+                };
+                let _ = failure.set(why);
+                if let Some(tx) = commands.upgrade() {
+                    let _ = tx.send(Down::Shutdown);
+                }
+            }
+        }
+    }
+
+    /// Only the worker's last message is sent after the process resources are available for reuse.
+    fn finish(&self, end: Back) {
+        match self {
+            Self::Terminal(_) => self.send(end),
+            Self::Native { updates, failure, .. } => {
+                let last = failure.get().map(|why| Back::Fatal(why.clone())).unwrap_or(end);
+                let _ = updates.try_send(last);
             }
         }
     }
@@ -274,9 +293,9 @@ impl Core {
 fn session_thread(build: Build, down: mpsc::UnboundedReceiver<Down>, back: Output, guard: impl Send) {
     PANICS.with(|panics| *panics.borrow_mut() = Some(back.clone()));
     let _let_go = LetGo;
-    let end = serve(build, down, back.clone());
+    let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(build, down, back.clone())));
     drop(guard);
-    back.send(end);
+    back.finish(end.unwrap_or_else(|_| Back::Fatal("Kumi's session stopped unexpectedly".into())));
 }
 
 /// Lets go of where a panic went while the thread is whole, as `serve` returns or a panic unwinds it: the last sender's
@@ -440,7 +459,7 @@ impl NativeSession {
     pub fn open(build: Build, guard: impl Send + 'static) -> Result<Self, RuntimeError> {
         let (down, commands) = mpsc::unbounded_channel();
         let (updates, back) = mpsc::channel(4097);
-        Threaded::launch(build, commands, Output::Native { updates, commands: down.downgrade() }, guard)?;
+        Threaded::launch(build, commands, Output::Native { updates, commands: down.downgrade(), failure: Arc::default() }, guard)?;
         Ok(Self { down: Some(down), back: Some(back), next: 1, pending: 0, watches: Arc::new(tokio::sync::Semaphore::new(8)) })
     }
 
