@@ -14,7 +14,7 @@ use kumi_ai::{
 };
 use kumi_daw::process::{executable_name, run_program, Ran};
 use kumi_daw::provider::newer as newer_version;
-use kumi_daw_ableton::app::answers::{BridgeAfterUpdate, LiveRunning};
+use kumi_daw_ableton::app::answers::{BridgeAfterUpdate, LiveRunning, Lives};
 use kumi_daw_ableton::app::install::{finish_legacy_transition, only_the_host_differs};
 use kumi_types::system::{self, Env, SystemProgram};
 use serde_json::{json, Value};
@@ -84,7 +84,9 @@ fn env(dir: &Path) -> Env {
 }
 fn io(env: &Env) -> (InstalledIo, Rc<Out>) {
     let out = Rc::new(Out::default());
-    (InstalledIo::new(out.clone(), env.clone()), out)
+    let mut io = InstalledIo::new(out.clone(), env.clone());
+    io.answers = io.answers.with(Lives(Rc::new(Vec::new)));
+    (io, out)
 }
 fn put(path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
     let path = path.as_ref();

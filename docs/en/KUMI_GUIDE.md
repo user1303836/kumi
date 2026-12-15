@@ -279,7 +279,9 @@ and can restart Live for you.
 
 Kumi finds Live's Remote Scripts folder in your User Library, including one
 you moved elsewhere (it reads Live's own settings for that).
-`KUMI_REMOTE_SCRIPTS_DIR` overrides it.
+`KUMI_REMOTE_SCRIPTS_DIR` overrides it. If Kumi finds only Live 11 or earlier,
+`kumi bridge` and setup in Hermes stop before installing the Remote Script.
+Install Live 12 and open it once, then run setup again.
 
 **Kumi's Live extension.** On Live 12.4 and later, `kumi bridge` also puts Kumi's
 extension into Live's Extensions folder (on macOS
@@ -656,6 +658,10 @@ trusting them:
   tolerance. Kumi first hears the whole stretch and lists what's off: harsh or
   resonant frequencies, wide lows, rumble, DC, a loud bass note, overs and
   clipping, and what masks the element you name.
+- **Finding the source of a harsh or resonant peak.** When judging the mix,
+  ask Kumi to check one to four tracks by name (`goal.trace` in `judge`).
+  Kumi compares the same few bars on those tracks and names a likely source
+  only when one candidate stands out. Check that track before changing its EQ.
 - **Masking is read before Main's chain.** Kumi hears the element before
   Main's chain. With Max for Live it also hears the mix as it comes into Main's
   chain (a second Kumi Ears device, first on Main, taken off again after each
@@ -689,23 +695,23 @@ trusting them:
   change, the numbers before → after, kept or taken back and why, and what's
   next, with the listens so far. A target that resists two changes in a row
   waits while Kumi works on the next one.
-- **A listening model**, when there is one, hears before and after too, as a
-  mono mix (so it isn't asked about width or air). It can turn down a change it
-  hears as distorted, pumping or clipped when it also prefers the take before,
-  both ways round; the meters decide everything else. With a Gemini API key
-  (`GEMINI_API_KEY`) it's Gemini's newest Flash model, picked from Gemini's own
-  list; else, with an OpenAI API key, OpenAI's newest audio model.
-  `KUMI_LISTENER` names another (`<base URL>#<model>`, such as a model server on
-  your computer), and `KUMI_LISTENER=off` (or any value that isn't a model's
-  address) leaves the meters alone. A run's first round says which model will
-  listen.
+- **Creative feedback.** Ask Kumi to describe the mix or a track when it
+  starts a goal (`goal.describe` set to `true` in `judge`, off by default). The
+  listening model hears one mono excerpt of up to 15 seconds. Its comments
+  appear alongside the measurements in the conversation. It might point out
+  how the kick and bass fit together or how the section develops. It never
+  decides which changes to keep or undo.
+  By default Kumi looks for Gemini's newest Flash model with a Gemini API key,
+  then OpenAI's newest audio model with an OpenAI API key. `KUMI_LISTENER`
+  names another model (`<base URL>#<model>`, such as a server on your computer).
+  `KUMI_LISTENER=off` disables descriptions.
 - **Model slots.** `/slots` shows which model does each listening job: stems
   (Live's own splitter), transcription (Live's conversions), listening (the
   lookup above) and embeddings (Kumi's own: LAION-CLAP's music model for style,
   AFx-Rep for effects). Swap one in plain words, such as
   `/slots listening gemini`, `/slots listening off` (at once, mid-run too) or
   `/slots listening http://127.0.0.1:8080/v1#<model>`. A new listening model is
-  tried on a known clip first, and switched to only if it hears it right.
+  tested with synthetic tones and used only if it can tell them apart.
   `/slots back <job>` takes a swap back. Embeddings run in Kumi's own model
   runtime: `/slots embeddings ~/models/clap.onnx` (quote a path with spaces) or
   an https link to an `.onnx` file on any host (up to 4 GB; Esc stops the
@@ -1507,13 +1513,14 @@ says which need which.
 - **References** in words are looked up by name on MusicBrainz and ListenBrainz,
   a Spotify link on Spotify's public page (an artist's on MusicBrainz), and
   their audio comes from a YouTube search and is deleted once it's measured.
-- **Audio analysis** runs on your computer; only the numbers go to the model. A
-  listening model, when there is one, gets short excerpts (at most 10 seconds
-  each, mono) of the changes it weighs: Gemini with a Gemini API key, OpenAI
-  with an OpenAI API key, or the model in `KUMI_LISTENER` or the listening slot
-  (`/slots`), with `KUMI_LISTENER_KEY` when it's set. `KUMI_LISTENER=off` or
-  `/slots listening off` stops that; trying a new listening model sends it only
-  a known test tone.
+- **Audio analysis** runs locally. Kumi shares the measurements with your
+  conversation model. Only a `judge` goal with `goal.describe` set to `true`
+  sends audio to the listening model, once at the start of the goal. It gets
+  one mono excerpt of up to 15 seconds from the selected mix or track. Its
+  description goes into the conversation. Check `/slots` and any override in
+  `KUMI_LISTENER` for the provider (Gemini, OpenAI or a server you choose).
+  Use `/slots listening off` or `KUMI_LISTENER=off` to prevent this. Testing
+  a new slot sends synthetic tones only.
 - **Requested audio generation, editing and MIDI conversion** send supplied media and prompts
   to the provider chosen in `/audio`. Mirelo requires explicit onboarding and that task's
   **Allow Mirelo: On** permission; **Off** blocks even an explicit Mirelo request.
@@ -1629,7 +1636,7 @@ Environment variables (paths must be absolute):
 | `KUMI_LIBRARY_DIR` | What Kumi learned of your sounds, presets and Sets |
 | `OLLAMA_HOST`, `LM_API_TOKEN` | Where Ollama listens, as Ollama reads it; LM Studio's API token, when its server wants one |
 | `KUMI_EARS=0` | Hear the Set by recording, without Kumi Ears |
-| `KUMI_LISTENER`, `KUMI_LISTENER_KEY` | The listening model that judges changes beside the meters, as `<base URL>#<model>` (an OpenAI-compatible server that takes audio), and its key; `off` for none |
+| `KUMI_LISTENER`, `KUMI_LISTENER_KEY` | The model that describes an excerpt on request, as `<base URL>#<model>` (an OpenAI-compatible server that takes audio), and its key. `off` disables descriptions |
 | `GEMINI_API_KEY`, `GOOGLE_API_KEY` | A Gemini API key for the listening model (Gemini's newest Flash model, from its own list) |
 | `KUMI_FAST=0` | Set device parameters through the bridge's preview and apply, the slower way ([how a change works](KUMI_CHANGES.md#how-a-change-works)) |
 | `KUMI_YTDLP`, `KUMI_FFMPEG`, `KUMI_WHISPER`, `KUMI_WHISPER_MODEL` | Your own yt-dlp, ffmpeg, whisper.cpp (`whisper-cli`) or speech model (`ggml-*.bin`), by path |

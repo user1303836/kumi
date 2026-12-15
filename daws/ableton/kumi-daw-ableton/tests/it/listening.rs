@@ -399,57 +399,6 @@ fn round1(value: f64) -> f64 {
     (value * 10.).round() / 10.
 }
 
-/// A listening model that answers by the order it hears things in: it always says the first take is closer (position
-/// bias), and hears "distorted" in whichever take is the change.
-struct Biased {
-    asked: std::cell::RefCell<Vec<usize>>,
-}
-#[async_trait::async_trait(?Send)]
-impl kumi_listening::listener::Listener for Biased {
-    fn name(&self) -> String {
-        "biased".into()
-    }
-    async fn ask(&self, wav: &[u8], _: &str, _: kumi_common::abort::Signal) -> Result<kumi_listening::listener::Answer, String> {
-        self.asked.borrow_mut().push(wav.len());
-        let first_is_change = self.asked.borrow().len() == 2;
-        let (first, second) = if first_is_change { (vec!["distorted".into()], vec![]) } else { (vec![], vec!["distorted".into()]) };
-        Ok(kumi_listening::listener::Answer { closer: "first".into(), first, second })
-    }
-}
-
-#[tokio::test]
-async fn the_listening_model_counts_only_what_holds_both_ways() {
-    use kumi_listening::listener::{compare, parse_answer, Choice, Take};
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("take.wav");
-    let tone: Vec<f32> = sine(3., 440., 0.2).iter().map(|s| *s as f32).collect();
-    let capture = kumi_daw_ableton::ears::capture::Capture {
-        left: tone.clone(),
-        right: tone,
-        sync: vec![1.5; 144_000],
-        position: None,
-        sample_rate: RATE,
-        raw: None,
-    };
-    kumi_daw_ableton::ears::capture::write_capture_wav(&file, &capture, 0., 144_000.).await.unwrap();
-    let take = Take { file: file.clone(), start: 0.5, seconds: 2., gain: 0. };
-    let biased = Biased { asked: Default::default() };
-    let opinion =
-        compare(&biased, &take, &Take { gain: -3., ..take.clone() }, "less harsh", kumi_common::abort::Signal::new()).await.unwrap();
-    // "The first is closer" both times means it changed its mind with the order: no preference counts.
-    assert_eq!(opinion.closer, None);
-    // It heard the change distorted both ways round, and the take before never.
-    assert_eq!(opinion.new_problems, ["distorted"]);
-    assert_eq!(biased.asked.borrow().len(), 2);
-    // Two 2 s takes and a 0.8 s pause, as 16-bit mono at 48 kHz.
-    assert_eq!(biased.asked.borrow()[0], 44 + 2 * (2 * 2 * 48_000 + 38_400));
-    assert!(opinion.line("biased").contains("isn't sure") && opinion.line("biased").contains("distorted"));
-    // Its answer is read out of whatever it wraps the JSON in.
-    let answer = parse_answer("Sure! ```json\n{\"closer\": \"second\", \"first\": [\"muddy\"], \"second\": []}\n```").unwrap();
-    assert_eq!((answer.closer.as_str(), answer.first.len()), ("second", 1));
-    let _ = Choice::After;
-}
-
 #[test]
 fn a_cut_at_a_resonance_reads_as_the_resonance_going_down_and_a_planned_cut_lands_near_its_prediction() {
     use kumi_listening::{

@@ -39,6 +39,8 @@ pub struct GoalRequest {
     pub true_peak: Option<f64>,
     pub reference: Option<String>,
     pub problems: bool,
+    pub describe: bool,
+    pub trace: Vec<String>,
     pub focus: Option<String>,
     pub targets: Vec<Explicit>,
     /// A single sound against a reference sound (its envelope and tone on the checklist too).
@@ -406,7 +408,27 @@ pub fn judge_request(input: &JsonObject) -> Result<JudgeRequest, String> {
                 };
                 targets.push(Explicit { measure, target });
             }
+            let mut trace = Vec::new();
+            if let Some(given) = goal.get("trace") {
+                let names = given.as_array().filter(|a| (1..=4).contains(&a.len())).ok_or("Give one to four track names to trace.")?;
+                if text(&input, "track").is_some() {
+                    return Err("Trace problems on the mix, leaving out track.".into());
+                }
+                for name in names {
+                    let name = name
+                        .as_str()
+                        .map(trim)
+                        .filter(|s| !s.is_empty() && s.chars().count() <= 256 && *s != MIX_CANDIDATE)
+                        .ok_or("Give each track to trace by name.")?;
+                    if trace.iter().any(|given: &String| given.eq_ignore_ascii_case(name)) {
+                        return Err("Give each track to trace just once.".into());
+                    }
+                    trace.push(name.to_owned());
+                }
+            }
             Some(GoalRequest {
+                describe: goal.get("describe") == Some(&Value::Bool(true)),
+                trace,
                 loudness: number(goal, "loudness"),
                 true_peak: number(goal, "true_peak"),
                 reference: text(goal, "reference"),

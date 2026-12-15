@@ -10,7 +10,7 @@ use kumi_agent::core::{
     fold::fold_tracks_with,
     history::{next_change_id, Applied, ChangeHost, Entry, History, Restore, UndoResult},
     phrases::{instant_steps, parse, InstantVocab, PhraseTrack, Switch},
-    plan::{make_changes, ActionOutcome, ActionSummary, Batch, ChangeOutcome, PlanHost, StepKind},
+    plan::{make_changes, stream_changes, ActionOutcome, ActionSummary, Batch, ChangeOutcome, PlanHost, StepKind},
     project::{decide_project_with, ProjectRules},
     refs::{moved_index, Book, Moved, RefScheme, Shift},
 };
@@ -798,6 +798,27 @@ async fn the_tool_name_a_plans_refusal_says_back_is_cut_between_characters() {
             let result = make_changes(&daw, plan, Signal::new()).await.unwrap();
             assert!(result.text.contains(&format!("{} isn't one of Kumi's change tools", "a".repeat(63))), "{}", result.text);
             assert!(!result.text.contains('\u{FFFD}'), "{}", result.text);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_list_written_as_json_runs_once_and_other_text_never_runs() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let daw = FakeDaw::<false>::new(Answers { plan_steps: false, stops: false, reachable: true, batches: false, copies: false });
+            let list = json!([{"tool":"set_tempo","input":{"bpm":90}}]);
+            let input = steps(json!(list.to_string()));
+            let stream = stream_changes(&daw, Signal::new(), Rc::new(|| {}));
+            stream.push(&serde_json::to_string(&input).unwrap());
+            let result = stream.finish(Some(input)).await.unwrap();
+            assert!(!result.is_error, "{}", result.text);
+            assert_eq!(daw.history.entries.borrow().len(), 1);
+            for invalid in [json!("set tempo"), json!(list[0].to_string()), list[0].clone(), json!(3)] {
+                let result = make_changes(&daw, steps(invalid), Signal::new()).await.unwrap();
+                assert!(result.is_error && result.text.contains("`steps` must be a list"), "{}", result.text);
+            }
+            assert_eq!(daw.history.entries.borrow().len(), 1);
         })
         .await;
 }

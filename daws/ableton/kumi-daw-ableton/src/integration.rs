@@ -541,12 +541,19 @@ impl KernelTool for LiveTool {
             false => Some(owner.rendering.hold(&signal).await?),
         };
         if let Some(kind) = CHANGES.iter().find(|k| k.tool == self.name) {
-            let out = owner.mutations.change(kind, input, signal, false).await;
+            let out = owner.mutations.model_change(kind, input, signal, false).await;
             return Ok(ToolResult { text: out.text, is_error: out.is_error, ..Default::default() });
         }
         if let Some(kind) = ACTIONS.iter().find(|k| k.tool == self.name) {
             let out = owner.mutations.act(kind, input, signal, false).await;
             return Ok(ToolResult { text: out.text, is_error: out.is_error, ..Default::default() });
+        }
+        // Even eval can mutate Live. Refuse before recording an outside edit or dropping the turn's references.
+        // Kumi's own fixed scripts (reads, parameter transactions, snapshots and undo) use the bridge directly.
+        if self.name == "run_python" && owner.mutations.judging.get() {
+            return Ok(ToolResult::error(
+                "A judged round can't undo run_python. Use live_discover to read and make_changes to edit. For Drum Rack levels use set_chain_mixer with volumeDb, for Simpler use set_device_parameter, for dropouts use set_clip with muted or change_notes with mute, and build a new kit with load_device and load_sample_to_pad.",
+            ));
         }
         // What may change any device without Live telling (Python run in Live, a command, a plug-in, an undo): the
         // next turn reads them all.
@@ -592,6 +599,11 @@ impl KernelTool for LiveTool {
             name if name == owner.variations.name() => owner.variations.execute(input, signal).await,
             _ => Ok(owner.connection.invoke(&self.name, input, signal).await),
         };
+        if matches!(self.name.as_str(), "judge" | "tune") {
+            // A failed replacement goal can leave no run. Check what survived the call.
+            let active = owner.rendering.judged().is_some_and(|round| round.kind != kumi_listening::round::RoundKind::Done);
+            owner.mutations.judging.set(active);
+        }
         if unseen {
             owner.observer.forget_devices();
         }
@@ -674,6 +686,9 @@ impl ObservationHost for Ableton {
         self.history.changes_this_turn.set(0);
         self.mutations.samples.picked.borrow_mut().clear();
         self.mutations.names.borrow_mut().clear();
+        if !continuing {
+            self.mutations.judging.set(false);
+        }
         self.rendering.reset_turn(continuing);
     }
     fn changes(&self) -> Vec<ObservedChange> {
@@ -1157,6 +1172,26 @@ impl Integration for Ableton {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_judged_answer_keeps_python_and_permanent_steps_out_of_the_round() {
+        let live = Ableton::new(AbletonOptions::new(Rc::new(|_, _| {})));
+        let script = live.static_tool("run_python");
+        let input = object(&json!({"mode":"eval", "code":"obj.name", "ref":"1:track:0"})).unwrap();
+        live.mutations.judging.set(true);
+        live.reset_turn(true);
+        let reply = script.execute(input.clone(), Signal::new()).await.unwrap();
+        assert!(reply.is_error && reply.text.contains("make_changes"), "{}", reply.text);
+        let delete = live.tool("delete_device", "", JsonObject::new());
+        let reply = delete.execute(JsonObject::new(), Signal::new()).await.unwrap();
+        assert!(reply.is_error && reply.text.contains("switch_device"), "{}", reply.text);
+        assert!(live.history.outside.borrow().is_empty());
+        assert!(live.history.entries.borrow().is_empty());
+        // A new request can use Python again. Here its stale ref is refused by the ordinary script path.
+        live.reset_turn(false);
+        let reply = script.execute(input, Signal::new()).await.unwrap();
+        assert!(reply.is_error && reply.text.contains("discovery"), "{}", reply.text);
+    }
 
     #[test]
     fn a_command_that_finishes_the_request_is_said_by_kumi_when_final() {

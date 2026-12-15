@@ -149,6 +149,11 @@ pub trait PlanHost: 'static {
     fn batch_offered(&self, batch: &Batch) -> bool;
     /// The one change's input for a batch's steps' inputs.
     fn batch_input(&self, batch: &Batch, group: &[JsonObject]) -> JsonObject;
+    /// Refresh retired refs before checking which steps depend on a refused one. Return true when the step's
+    /// input changed, so execution and refusal both use the same current targets.
+    async fn refresh_refs(&self, _input: &mut JsonObject, _made: &IndexMap<String, String>, _signal: Signal) -> Result<bool, RuntimeError> {
+        Ok(false)
+    }
     async fn change(&self, kind: &'static Self::Change, input: JsonObject, signal: Signal, confirmed: bool) -> ChangeOutcome;
     async fn act(&self, action: &'static Self::Action, input: JsonObject, signal: Signal) -> ActionOutcome;
     /// A copy of the project as last saved, next to it: its path, when one was made.
@@ -210,9 +215,25 @@ pub fn expand_step(raw: &Value, index: usize) -> Result<Vec<Value>, String> {
         })
         .collect())
 }
-pub async fn make_changes<H: PlanHost>(host: &Rc<H>, input: JsonObject, signal: Signal) -> Result<ToolResult, RuntimeError> {
+
+/// Some models send the whole list encoded as a string. Decode just that layer, before expansion and the normal limits.
+fn plan_steps(input: &mut JsonObject) -> Result<Vec<Value>, &'static str> {
+    match input.remove("steps") {
+        None => Ok(vec![]),
+        Some(Value::Array(list)) => Ok(list),
+        Some(Value::String(text)) => serde_json::from_str(&text).map_err(|_| "`steps` must be a list, not a string."),
+        Some(Value::Object(_)) => Err("`steps` must be a list, not an object."),
+        Some(_) => Err("`steps` must be a list."),
+    }
+}
+
+pub async fn make_changes<H: PlanHost>(host: &Rc<H>, mut input: JsonObject, signal: Signal) -> Result<ToolResult, RuntimeError> {
+    let given = match plan_steps(&mut input) {
+        Ok(given) => given,
+        Err(why) => return Ok(ToolResult::error(why)),
+    };
     let mut steps = Vec::new();
-    for (index, raw) in input.get("steps").and_then(Value::as_array).into_iter().flatten().enumerate() {
+    for (index, raw) in given.iter().enumerate() {
         match expand_step(raw, index) {
             Ok(expanded) => steps.extend(expanded),
             Err(error) => return Ok(ToolResult::error(error)),
@@ -464,11 +485,17 @@ impl<H: PlanHost> Plan<H> {
                 },
                 None => reference,
             };
+            if let Some(identity) = book.scheme.track_identity(&reference) {
+                tracks.push(identity.into());
+            }
             let long = book.lengthen(&json!({"ref": reference}))["ref"].as_str().unwrap_or_default().to_owned();
             let Some(track) = book.scheme.track_of(&long) else {
                 continue;
             };
             let track = book.short_ref(&track);
+            if let Some(identity) = book.scheme.track_identity(&track) {
+                tracks.push(identity.into());
+            }
             if !tracks.contains(&track) {
                 tracks.push(track);
             }
@@ -544,9 +571,29 @@ impl<H: PlanHost> Plan<H> {
                     error: f.error.clone(),
                 }));
             };
-            let item = row(&raw);
+            let mut item = row(&raw);
             let step = index + 1;
-            if let Some(on) = self.hangs_on(&item, state) {
+            let mut blocked = self.hangs_on(&item, state);
+            if blocked.is_none() && item.get("tool").and_then(Value::as_str).and_then(|tool| self.host.change_kind(tool)).is_some() {
+                if let Some(input) = item.get_mut("input").and_then(Value::as_object_mut) {
+                    match self.host.refresh_refs(input, &state.made, self.signal.clone()).await {
+                        Ok(true) => {
+                            // The plan stores the refreshed input too. A later refusal reads these steps again.
+                            self.steps.borrow_mut()[index]["input"] = Value::Object(input.clone());
+                            blocked = self.hangs_on(&item, state);
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            return Ok(Some(Stop {
+                                step,
+                                tool: item.get("tool").cloned().unwrap_or(Value::Null),
+                                error: cut(&error.to_string(), 600).to_owned(),
+                            }))
+                        }
+                    }
+                }
+            }
+            if let Some(on) = blocked {
                 let tracks = self.tracks_in(item.get("input").unwrap_or(&Value::Null), &state.made);
                 state.held_back(step, &item, on, tracks, self.host.as_ref());
                 index += 1;

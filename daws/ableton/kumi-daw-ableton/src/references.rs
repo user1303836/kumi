@@ -12,14 +12,115 @@ use kumi_common::js::{json::stringify, string::utf16_len};
 use kumi_types::contracts::{JsonObject, ToolResult};
 use regex::Regex;
 use serde_json::{json, Value};
-use std::sync::LazyLock;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 /// The turn's refs, Live's.
 pub type References = Book<LiveRefs>;
 
 /// Live's refs, as its bridge spells them.
 #[derive(Default)]
-pub struct LiveRefs;
+pub struct LiveRefs {
+    scope: Option<(u64, f64, String)>,
+    /// The identity from discovery goes with the short name, even after Python retires that name.
+    /// An old name is only a hint for a fresh read. A number in a long ref is never an identity.
+    remembered: HashMap<String, Discovery>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Discovery {
+    pub kind: String,
+    pub identity: String,
+    pub parent: Option<String>,
+    name: Option<String>,
+    track_id: Option<String>,
+    class: Option<String>,
+}
+
+impl Discovery {
+    /// Live can reuse a deleted object's pointer. Check the other evidence too, as snapshots do. An ordinary
+    /// partial read may omit fields. A read authorizing a retired name has to confirm all the evidence.
+    pub(crate) fn matches(&self, row: &JsonObject, require_all: bool) -> bool {
+        let same = |field: &str, expected: &str| match row.get(field) {
+            Some(value) => value.as_str() == Some(expected),
+            None => !require_all,
+        };
+        if !same("objectIdentity", &self.identity) || self.parent.as_ref().is_some_and(|parent| !same("parentRef", parent)) {
+            return false;
+        }
+        if let Some(id) = &self.track_id {
+            if require_all || row.contains_key("kumiTrack") {
+                return same("kumiTrack", id);
+            }
+        }
+        self.name.as_ref().is_none_or(|name| same("name", name)) && self.class.as_ref().is_none_or(|class| same("className", class))
+    }
+}
+
+impl LiveRefs {
+    pub(crate) fn remember(book: &mut References, scope: (u64, f64, String), kind: &str, rows: &[JsonObject]) {
+        if book.scheme.scope.as_ref() != Some(&scope) {
+            if !book.scheme.remembered.is_empty() {
+                book.clear_names();
+                book.scheme.remembered.clear();
+            }
+            book.scheme.scope = Some(scope);
+        }
+        if !matches!(kind, "track" | "return-track" | "main-track" | "device" | "session-clip" | "arrangement-clip") {
+            return;
+        }
+        for row in rows {
+            let Some(reference) = row.get("ref").and_then(Value::as_str).filter(|r| book.refs.contains_key(*r)) else { continue };
+            let old = book.short.get(reference).and_then(|name| book.scheme.remembered.get(name));
+            let previous = match old {
+                Some(old) if old.kind != kind || !old.matches(row, false) => {
+                    book.unname(reference);
+                    None
+                }
+                previous => previous,
+            };
+            let field = |key: &str| row.get(key).and_then(Value::as_str).filter(|text| utf16_len(text) <= 256);
+            // A proxy address can be reused once the bridge drops the proxy.
+            let Some(identity) = field("objectIdentity").filter(|id| id.starts_with("live:") && id.len() > 5) else { continue };
+            let parent = if kind.ends_with("-clip") {
+                let Some(parent) = field("parentRef").filter(|p| !p.is_empty()) else { continue };
+                Some(parent.to_owned())
+            } else {
+                None
+            };
+            let track_id = if kind.ends_with("track") {
+                field("kumiTrack")
+                    .filter(|id| crate::track_ids::track_id(id))
+                    .map(str::to_owned)
+                    .or_else(|| previous.and_then(|old| old.track_id.clone()))
+            } else {
+                None
+            };
+            let name = field("name").map(str::to_owned).or_else(|| previous.and_then(|old| old.name.clone()));
+            if track_id.is_none() && name.is_none() {
+                continue;
+            }
+            let class = field("className").map(str::to_owned).or_else(|| previous.and_then(|old| old.class.clone()));
+            let short = book.short_ref(reference);
+            if short == reference {
+                continue;
+            }
+            // Bound retired hints separately. Discarding a current name's evidence would let a new occupant
+            // inherit that name on the next discovery.
+            if book.scheme.remembered.len() >= book.short.len() + 16_384 {
+                let current = book.short.values().collect::<HashSet<_>>();
+                book.scheme.remembered.retain(|name, _| current.contains(name));
+            }
+            book.scheme.remembered.insert(short, Discovery { kind: kind.into(), identity: identity.into(), parent, track_id, name, class });
+        }
+    }
+
+    pub(crate) fn rediscover(&self, scope: &(u64, f64, String), name: &str) -> Option<Discovery> {
+        self.remembered.get(name).filter(|_| self.scope.as_ref() == Some(scope)).cloned()
+    }
+}
 
 impl RefScheme for LiveRefs {
     fn positional(&self) -> bool {
@@ -67,6 +168,9 @@ impl RefScheme for LiveRefs {
             }
         }
         found
+    }
+    fn track_identity(&self, short: &str) -> Option<&str> {
+        self.remembered.get(short).filter(|row| row.kind.ends_with("track")).map(|row| row.identity.as_str())
     }
     fn track_of(&self, reference: &str) -> Option<String> {
         let (Some(epoch), Some(index)) = (reference.split(':').next().filter(|e| e.parse::<u64>().is_ok()), track_index_of(reference))

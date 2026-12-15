@@ -123,7 +123,7 @@ Kumi 通过它的桥接访问 Live：桥接由在 Live 内运行的 Remote Scrip
 
 在某一步按 Esc，会把这一步留到以后：Kumi 暂时在不连接 Live 的情况下聊天。Sign in 和 Connect to Live 下次会再次提出；Connect to Live 完成之后，只要 Live 应答，Kumi 就会自己连接。在放置桥接时退出 Kumi，它会等桥接放好后再退出。Live 关闭时，`kumi bridge` 在 shell 中做同样的事：它会请你确认（`--yes` 可预先确认；没有终端时，不加 `--yes` 就什么都不改），Live 正在运行时会拒绝执行，并且从不退出或启动 Live。两者都通过桥接自身的生命周期流程安装或更新桥接，带有检查、回执和回滚，并在更新之间保留它的设置和密钥。`kumi bridge` 最多等待十分钟让 Live 连接，连上时会告诉你。当 Live 中的桥接比 Kumi 自带的旧、且 Live 已关闭时，`kumi update` 会替你运行它（加 `--yes`，且不等待）。其他情况下，`kumi update` 和 `kumi doctor` 会请你运行 `kumi`：它会把桥接装入 Live，也可以替你重启 Live。
 
-Kumi 会在你的 User Library 中找到 Live 的 Remote Scripts 文件夹，包括你移到别处的 User Library（为此它会读取 Live 自己的设置）。`KUMI_REMOTE_SCRIPTS_DIR` 可以覆盖这个位置。
+Kumi 会在你的 User Library 中找到 Live 的 Remote Scripts 文件夹，包括你移到别处的 User Library（为此它会读取 Live 自己的设置）。`KUMI_REMOTE_SCRIPTS_DIR` 可以覆盖这个位置。如果只检测到 Live 11 或更早版本，`kumi bridge` 和 Hermes 的设置流程都会在安装 Remote Script 之前停止。请安装 Live 12 并打开一次，再重新设置。
 
 **Kumi 的 Live 扩展。** 在 Live 12.4 及更高版本上，`kumi bridge` 还会把 Kumi 的扩展放进 Live 的 Extensions 文件夹（macOS 上为 `~/Library/Application Support/Ableton/Extensions/kumi.kumi`；Windows 上 Kumi 使用 `%LOCALAPPDATA%\Ableton\Extensions`，这一路径在 Windows 上尚未确认）。Live 下次打开时会启动它。这个扩展可以把 MIDI 片段直接写进编曲视图、清空轨道上的一段区域、在不播放的情况下渲染轨道的片段，并在 Live 的右键菜单（**Extensions** 下）中加入 **Ask Kumi about this**，它会把你点击的对象附加到你的下一条消息中。开启 Developer Mode（Settings → Extensions）时，Live 不会启动任何扩展，所以由桥接自己启动 Kumi 的扩展。没有这个扩展 Kumi 也能工作，`kumi doctor` 会告诉你它是否已安装、是否在运行。
 
@@ -268,12 +268,13 @@ Kumi 能听音频文件和工程中的音频片段：参考曲、采样、并轨
 对于可以测量的工作（按响度做母带、压住刺耳的共振、让人声突出），Kumi 会判定自己的修改，而不是想当然：
 
 - **目标变成一张检查清单：** 响度和上限、平衡、参考曲的轮廓，或必须突出的元素，每一项都有容差。Kumi 先听整段，列出问题：刺耳或有共振的频率、过宽的低频、隆隆声、直流偏移、过响的贝斯音、过载和削波，以及遮蔽你指定元素的声音。
+- **查找刺耳峰值或共振的来源。** 判定混音时，可以按名称指定 1 到 4 条候选轨道，让 Kumi 排查（`judge` 的 `goal.trace`）。Kumi 会额外对比这些轨道上相同的几小节。只有某一条轨道明显突出时，才会指出它可能是问题的来源。调整 EQ 前请先检查这条轨道。
 - **遮蔽在 Main 的效果链之前测：** Kumi 在 Main 的效果链之前听你指定的元素。有 Max for Live 时，它也听进入 Main 效果链时的混音（放在 Main 最前面的第二个 Kumi Ears，每次听完就移除），所以无论 Main 上有什么，遮蔽都能公平地测：那里的限制器或 EQ 不会改变结果。没有 Max for Live 时，它只能听 Main 效果链之后的混音，所以只有当 Main 上的设备关闭、是表（Spectrum、Tuner），或是只调电平的 Utility（元素也按那个电平来听）时，遮蔽才在检查清单上。Main 上有其他设备时就不测，运行会说明：要让元素突出，先关掉 Main 上的设备来判定，之后再单独判定母线的响度和峰值。
 - **一次只改一处：** 每次修改后，Kumi 用轨道上最后一个 Live 的 Limiter（没有就用它加上的 Utility）把电平拉回应在的位置（目标响度，或原来的电平），所以修改前后是在相同响度下判定的。只有目标项变好、且其他方面没有听得出的变差时才保留修改（再也测不出的项目，比如变成静音，算作变差）；如果在这个电平下峰值又回来了或出现削波，这处修改也会撤回。不保留的修改，用 Kumi 自己的撤销撤回。
 - **数值由代码来选。** 改什么由 Kumi 决定，具体数值由代码以尽量少的试听找出：根据测量结果计算 EQ（压住共振所需的最小衰减，或向参考曲轮廓靠拢的频段）、把一个旋钮逐步逼近目标（调限制器增益直到响度合适、调去齿音器的阈值），在一个旋钮的整个范围内探测（七个设置在轨道的临时副本上并排、一次听完，再把它设在反应达到目标的位置），或者把几个相互影响的旋钮按小规模的代数搜索，每一代都用同样的方式来听。探测和搜索需要在一条轨道上判定的运行（`judge` 带 `track`），不能用于整个混音。一个旋钮在某条轨道上起了什么作用会记住一个月，下次在那里逐步逼近它时就从那里开始。每增加一个设备、每一处改动，都必须物有所值。
 - **轮次记录**把每一轮显示在对话里：目标、修改、修改前 → 后的数值、保留还是撤回及原因、下一步，以及到目前为止的试听次数。连续两次修改都无效的项目会先放一放，Kumi 转去处理下一个。
-- **聆听模型**（如果有）也会听修改前后，听的是单声道（所以不会问它声场宽度或高频空气感）。如果它听出失真、抽吸（pumping）或削波，并且两种顺序下都更喜欢修改前的那一版，就可以否决这处修改；其余判断由仪表决定。有 Gemini API 密钥（`GEMINI_API_KEY`）时使用从 Gemini 自己的列表中选出的最新 Flash 模型；否则有 OpenAI API 密钥时使用 OpenAI 最新的音频模型；`KUMI_LISTENER` 可以指定其他模型（`<base URL>#<model>`，例如你电脑上的模型服务器），`KUMI_LISTENER=off`（或任何不是模型地址的值）则只用仪表。每次运行的第一轮会说明由哪个模型来听。
-- **模型槽位。**`/slots` 显示每项聆听工作由哪个模型负责：分轨（Live 自己的分轨）、扒谱（Live 的转换）、聆听（上面的查找顺序）和嵌入（Kumi 自己的：风格用 LAION-CLAP 的音乐模型，效果用 AFx-Rep）。可以用平常的话替换，例如 `/slots listening gemini`、`/slots listening off`（立即生效，运行中也一样）或 `/slots listening http://127.0.0.1:8080/v1#<model>`。新的聆听模型会先在一段已知的片段上测试，只有听对了才切换。`/slots back <job>` 撤回替换。嵌入在 Kumi 自己的模型运行时里运行：`/slots embeddings ~/models/clap.onnx`（含空格的路径请加引号）或指向任意主机上 `.onnx` 文件的 https 链接（最大 4 GB，按 Esc 可停止下载）会先用两个已知的音测试，能分辨它们才会使用；它会取代风格模型，效果模型仍是 Kumi 自己的。之后文件若不见了，会改用 Kumi 自己的模型，并只提示一次。`/slots embeddings off` 关闭嵌入。分轨和扒谱暂时还不接受模型文件。Kumi 读不了的 `slots.json` 会让聆听保持关闭。设置了 `KUMI_LISTENER` 时，它优先于聆听槽位，但 `/slots listening off` 仍能关闭它。
+- **创作反馈。** 开始一个目标时，可以请 Kumi 描述混音或某条轨道听起来怎么样（将 `judge` 的 `goal.describe` 设为 `true`，默认关闭）。聆听模型只听一段最长 15 秒的单声道音频，描述底鼓和贝斯的配合、段落的展开等。反馈和测量结果一起显示在对话里。聆听模型无权决定保留或撤销修改。默认情况下，Kumi 先用 Gemini API 密钥查找最新的 Flash 模型，再用 OpenAI API 密钥查找最新的音频模型。可以用 `KUMI_LISTENER` 指定其他模型（`<base URL>#<model>`，例如本机服务器），用 `KUMI_LISTENER=off` 关闭描述功能。
+- **模型槽位。**`/slots` 显示每项聆听工作由哪个模型负责：分轨（Live 自己的分轨）、扒谱（Live 的转换）、聆听（上面的查找顺序）和嵌入（Kumi 自己的：风格用 LAION-CLAP 的音乐模型，效果用 AFx-Rep）。可以用平常的话替换，例如 `/slots listening gemini`、`/slots listening off`（立即生效，运行中也一样）或 `/slots listening http://127.0.0.1:8080/v1#<model>`。Kumi 会先让新的聆听模型辨别合成的测试音，只有答对才切换。`/slots back <job>` 撤回替换。嵌入在 Kumi 自己的模型运行时里运行：`/slots embeddings ~/models/clap.onnx`（含空格的路径请加引号）或指向任意主机上 `.onnx` 文件的 https 链接（最大 4 GB，按 Esc 可停止下载）会先用两个已知的音测试，能分辨它们才会使用；它会取代风格模型，效果模型仍是 Kumi 自己的。之后文件若不见了，会改用 Kumi 自己的模型，并只提示一次。`/slots embeddings off` 关闭嵌入。分轨和扒谱暂时还不接受模型文件。Kumi 读不了的 `slots.json` 会让聆听保持关闭。设置了 `KUMI_LISTENER` 时，它优先于聆听槽位，但 `/slots listening off` 仍能关闭它。
 - **用户请求的 MIDI 转换与音频生成**在 `/audio` 选择提供方，不在 `/slots` 设置。
 - **由模型来听的风格和效果。**有参考曲时，Kumi 的风格模型（LAION-CLAP）会听参考曲以及这次运行的每次聆听，让声音离参考曲的风格更远的修改会被撤回。对声音目标，效果模型（AFx-Rep）也对声音的效果做同样的事。它们在第一次需要、且磁盘空间足够时下载一次到 Kumi 文件夹里的 `models`（`~/.kumi/models`，或 `KUMI_HOME` 下）（ONNX Runtime 约 10 MB，Windows 上约 80 MB；模型约 245 MB，每个都用校验和验证）。
 
@@ -588,7 +589,7 @@ Kumi 会在启动时检查是否有新版本，每天最多一次；没有新版
 - **网络搜索和阅读**会发送到上面提到的搜索服务，Kumi 读取的网页也会看到它的请求。Kumi 不会读取带有密钥或令牌的地址。
 - **下载**来自 GitHub（Kumi 的发布版本和更新检查、yt-dlp、ffmpeg 和 whisper.cpp、ONNX Runtime 和 Kumi 自己的模型）、Hugging Face（语音模型）、你为槽位的模型给出的任意 https 地址，以及你指定的视频网站。
 - 用文字指定的**参考**会按名字在 MusicBrainz 和 ListenBrainz 上查找，Spotify 链接从 Spotify 的公开页面读取（艺人链接从 MusicBrainz），音频通过 YouTube 搜索获取，测量完即删除。
-- **音频**在你的电脑上分析；只有数字会发送给模型。如果有聆听模型，它会收到所判定修改的简短片段（每段最长 10 秒，单声道）：有 Gemini API 密钥时发给 Gemini，有 OpenAI API 密钥时发给 OpenAI，或发给 `KUMI_LISTENER` 或聆听槽位（`/slots`）指定的模型（设置了 `KUMI_LISTENER_KEY` 时连同它一起）。`KUMI_LISTENER=off` 或 `/slots listening off` 可以关闭；试用新的聆听模型时只会发送一段已知的测试音。
+- **音频分析**在本地进行，Kumi 会把测量结果发给对话模型。只有将 `judge` 的 `goal.describe` 设为 `true` 时，Kumi 才会在目标开始时将所选混音或轨道的一段单声道音频发给聆听模型，最长 15 秒，只发送一次。模型的描述会进入对话。可在 `/slots` 查看接收方（Gemini、OpenAI 或你指定的服务器），还要检查优先级更高的 `KUMI_LISTENER` 设置。使用 `/slots listening off` 或 `KUMI_LISTENER=off` 可以停止发送。测试新槽位时只会发送合成的测试音。
 - **用户请求的音频生成、编辑和 MIDI 转换**会把媒体与提示词发给 `/audio` 的提供方。Mirelo 须先明确确认接入，并将该任务设为 **Allow Mirelo: On**；**Off** 也拒绝明确指定的请求。本机服务器让媒体留在本地，远程服务器会收到媒体。`/slots listening off` 不会禁用这些请求；`listen` 的扒谱分析始终在本地进行。
 - **你的声音**在你的电脑上转写，录音随即删除；只有你发送时的文字会离开。
 - **你的素材库**在你的电脑上学习；只有手册的页面来自网络。
@@ -662,7 +663,7 @@ Kumi 把一切都保存在 `~/.kumi` 中。`~/.kumi/settings.json` 包含：
 | `KUMI_LIBRARY_DIR` | Kumi 学到的你的声音、预设和工程 |
 | `OLLAMA_HOST`、`LM_API_TOKEN` | Ollama 的监听地址（按 Ollama 自己的读法）；LM Studio 的服务器需要时的 API 令牌 |
 | `KUMI_EARS=0` | 不用 Kumi Ears，改为录音后再聆听工程 |
-| `KUMI_LISTENER`、`KUMI_LISTENER_KEY` | 与仪表一起判定修改的聆听模型（`<base URL>#<model>`，可接收音频的 OpenAI 兼容服务器）及其密钥；`off` 表示不用 |
+| `KUMI_LISTENER`、`KUMI_LISTENER_KEY` | 按需描述音频片段的聆听模型（`<base URL>#<model>`，可接收音频的 OpenAI 兼容服务器）及其密钥；`off` 表示不用 |
 | `GEMINI_API_KEY`、`GOOGLE_API_KEY` | 聆听模型用的 Gemini API 密钥（从 Gemini 自己的列表中选出的最新 Flash 模型） |
 | `KUMI_FAST=0` | 通过桥接的预览和应用这条较慢的路来设置设备参数（[一项修改如何进行](KUMI_CHANGES.md#一项修改如何进行)） |
 | `KUMI_YTDLP`、`KUMI_FFMPEG`、`KUMI_WHISPER`、`KUMI_WHISPER_MODEL` | 按路径指定你自己的 yt-dlp、ffmpeg、whisper.cpp（`whisper-cli`）或语音模型（`ggml-*.bin`） |

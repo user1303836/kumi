@@ -72,6 +72,7 @@ struct Look {
 
 impl Look {
     fn read(io: &DawIo, home: &Path) -> Result<Look, String> {
+        super::live_app::check_live_version(&io.env, io.answers.get())?;
         let bundled = bridge_setup::bundled_bridge_version().ok_or("This Kumi brings no bridge for Live.")?;
         let scripts = remote_scripts_dir(&io.env);
         let config = find_bridge_config(&io.env);
@@ -585,6 +586,7 @@ async fn put_script(io: &DawIo, look: &Look) -> Result<(), ApplyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::answers::Lives;
     use futures::FutureExt;
     use kumi_daw::process::Ran;
     use kumi_types::system::Env;
@@ -660,6 +662,7 @@ mod tests {
             let mut io = DawIo::new(env);
             io.answers = io
                 .answers
+                .with(Lives(Rc::new(Vec::new)))
                 .with(PreparedBridge(self.prepared.display().to_string()))
                 .with(LiveRunning(Rc::new(|| async { false }.boxed_local())))
                 .with(BundledEars { bytes: bytes.to_vec(), version: version.into() });

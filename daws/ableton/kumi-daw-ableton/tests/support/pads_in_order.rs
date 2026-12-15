@@ -34,6 +34,11 @@ const SINCE: &[(&str, &str)] = &[
     (r#"e.g. {"sample": ["…/Kick.wav", "…/Snare.wav", "…/Hat.wav"]},"#, r#"e.g. {"note": [36, 37, 38, 39]},"#),
     // (make_changes' line for it, the fields it takes: a note may be left out)
     ("in a new Simpler on… (deviceRef, sample, note?, instrument?)", "in a new Simpler on… (deviceRef, note, sample, instrument?)"),
+    // Live's typed alternatives to Python for judged changes, and exact Browser IDs (#1351).
+    (r#"Use typed tools first. During a judged run use make_changes so Kumi can take a change back. For Drum Rack levels use set_chain_mixer with chainRef and volumeDb. For a Simpler filter use set_device_parameter with the Simpler's deviceRef, its exact parameter name and a value like "800 Hz". For dropouts mute whole Arrangement clips with set_clip (muted true), or individual MIDI notes by id with change_notes (mute true). A clear_range cut can lose details such as note expression. Rebuild a kit on a fresh MIDI track with load_device and load_sample_to_pad, keeping the original intact. Outside judged runs use run_python when available for what typed tools do not cover."#, r#"Use typed tools first. For anything they do not cover, or when one script does in a single reply what would take several, use run_python when available to run Python inside Live."#),
+    ("Use the exact id of an isDevice true result from live_browser_search as itemId (keep any #2 suffix), such as", "itemId is the Browser path, such as"),
+    ("Envelope Follower, Expression Control). A track or a chain", "Envelope Follower, Expression Control); live_browser_search finds others. A track or a chain"),
+    ("one chain's volume (0 to 1, 0.85 is 0 dB), pan (-1 left to 1 right) and sends, or volumeDb, panDisplay and sendsDb as Live shows them. Use chainActivator", "one chain's volume (0 to 1; 0.85 is 0 dB), pan (-1 left to 1 right), or chainActivator"),
 ];
 
 /// The paragraph after the one on arranging, which arrange's own description carries since #324: it's sent only when

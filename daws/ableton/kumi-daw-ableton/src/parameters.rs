@@ -126,9 +126,9 @@ impl Parameters {
         };
         Ok(value_for_display(&map, text))
     }
-    /// [`super::changes::ChangeContext::mixer_for_display`]: Live's own reading of the track's mixer, by a fixed
+    /// [`super::changes::ChangeContext::mixer_for_display`]: Live's reading of a track or rack chain's mixer, by a fixed
     /// read-only script.
-    pub async fn mixer_for_display(&self, track_ref: &str, asked: &Value, signal: Signal) -> Result<Result<Value, String>, RuntimeError> {
+    pub async fn mixer_for_display(&self, owner_ref: &str, asked: &Value, signal: Signal) -> Result<Result<Value, String>, RuntimeError> {
         let connection = &self.history.connection;
         if !at_least(connection.version().as_deref(), PYTHON_BRIDGE) || !connection.has("live_run_python") {
             return Ok(Err(format!(
@@ -136,8 +136,8 @@ impl Parameters {
                 *KUMI
             )));
         }
-        let named = connection.references.borrow().lengthen(&json!({"trackRef":track_ref}));
-        let long = named["trackRef"].as_str().unwrap_or(track_ref).to_owned();
+        let named = connection.references.borrow().lengthen(&json!({"ref":owner_ref}));
+        let long = named["ref"].as_str().unwrap_or(owner_ref).to_owned();
         let code = super::fast::with_args("mixer-display", asked, MIXER_DISPLAY_SCRIPT);
         let read = connection
             .call(
@@ -149,7 +149,7 @@ impl Parameters {
         let done = if read.is_error == Some(true) { None } else { Some(context::payload(&read)?) };
         Ok(match done.filter(|done| done.get("ok") == Some(&Value::Bool(true))) {
             Some(done) => Ok(done.get("result").cloned().unwrap_or(Value::Null)),
-            None => Err("Kumi couldn't read how Live shows this track's mixer; give volume, pan and sends as numbers from 0 to 1.".into()),
+            None => Err("Kumi couldn't read how Live shows this mixer. Give volume and sends from 0 to 1, and pan from -1 to 1.".into()),
         })
     }
     pub async fn fast_parameters(&self, kind: &ChangeKind, input: &JsonObject, signal: Signal) -> Result<ChangeOutcome, RuntimeError> {

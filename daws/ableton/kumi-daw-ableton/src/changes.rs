@@ -75,18 +75,22 @@ pub trait ChangeContext {
     async fn drum_pads(&self, _device_ref: &str) -> Option<Vec<DrumPad>> {
         None
     }
-    /// The values at which Live shows `asked`'s labels on the track `track_ref`'s mixer (`{"volume": "-6.0 dB",
+    /// The values at which Live shows `asked`'s labels on a track or rack chain's mixer (`{"volume": "-6.0 dB",
     /// "pan": "25L", "sends": ["-inf dB"]}`), as Live itself reads them: each `{"value", "shown"}`, `{"near": [below,
-    /// above]}` when Live shows no such label, `{"missing": true}` for a control the track hasn't, or `{"unread": true}`.
-    async fn mixer_for_display(&self, _track_ref: &str, _asked: &Value) -> Result<Result<Value, String>, RuntimeError> {
+    /// above]}` when Live shows no such label, `{"missing": true}` for a missing control, or `{"unread": true}`.
+    async fn mixer_for_display(&self, _owner_ref: &str, _asked: &Value) -> Result<Result<Value, String>, RuntimeError> {
         Ok(Err("Give volume, pan and sends as numbers here: Kumi can't read how Live shows this mixer.".into()))
     }
 }
 pub use super::notes::DrumPad;
-/// `set_mixer`'s levels as Live shows them (`volumeDb`, `panDisplay`, `sendsDb`) turned into the values Live shows them
+/// A track or rack chain's levels as Live shows them (`volumeDb`, `panDisplay`, `sendsDb`) turned into the values Live shows them
 /// at, read from Live itself: its volume curve isn't linear, so +2 dB is wherever Live says "2.0 dB". A label Live
 /// shows nowhere is refused with the nearest it shows; the input is as given when it names none.
-async fn mixer_from_display(input: &JsonObject, context: &dyn ChangeContext) -> Result<Result<JsonObject, String>, RuntimeError> {
+async fn mixer_from_display(
+    input: &JsonObject,
+    owner_field: &str,
+    context: &dyn ChangeContext,
+) -> Result<Result<JsonObject, String>, RuntimeError> {
     const SHOWN: [(&str, &str); 3] = [("volumeDb", "volume"), ("panDisplay", "pan"), ("sendsDb", "sends")];
     if !SHOWN.iter().any(|(shown, _)| input.contains_key(*shown)) {
         return Ok(Ok(input.clone()));
@@ -115,10 +119,15 @@ async fn mixer_from_display(input: &JsonObject, context: &dyn ChangeContext) -> 
         };
         asked["sends"] = Value::Array(labels);
     }
-    let Some(track) = input.get("trackRef").and_then(Value::as_str) else {
-        return Ok(Err("trackRef is the track whose mixer changes.".into()));
+    let Some(owner) = input.get(owner_field).and_then(Value::as_str) else {
+        return Ok(Err(if owner_field == "chainRef" {
+            "chainRef is the rack chain whose mixer changes."
+        } else {
+            "trackRef is the track whose mixer changes."
+        }
+        .into()));
     };
-    let found = match context.mixer_for_display(track, &asked).await? {
+    let found = match context.mixer_for_display(owner, &asked).await? {
         Ok(found) => found,
         Err(why) => return Ok(Err(why)),
     };
@@ -127,7 +136,7 @@ async fn mixer_from_display(input: &JsonObject, context: &dyn ChangeContext) -> 
             return Ok(json!(value));
         }
         if found.get("missing") == Some(&Value::Bool(true)) {
-            return Err(format!("{field}: this track has no such control in Live."));
+            return Err(format!("{field}: this mixer has no such control in Live."));
         }
         if let Some([below, above]) = found.get("near").and_then(Value::as_array).map(Vec::as_slice) {
             let (below, above) = (below.as_str().unwrap_or("?"), above.as_str().unwrap_or("?"));
@@ -428,7 +437,7 @@ async fn resolve_parameters(given: &JsonObject, context: &dyn ChangeContext) -> 
             return Ok(Err(missing(name)));
         };
         input.insert("parameterRef".into(), json!(found.reference));
-        return Ok(Ok(input));
+        return displayed(input, context).await;
     }
     let mut values = Vec::new();
     for item in array(input.get("values")) {
@@ -491,7 +500,8 @@ impl ChangeKind {
         }
         let out = match self.tool.as_str() {
             "set_device_parameter" | "set_device_parameters" => return resolve_parameters(input, context).await,
-            "set_mixer" => return mixer_from_display(input, context).await,
+            "set_mixer" => return mixer_from_display(input, "trackRef", context).await,
+            "set_chain_mixer" => return mixer_from_display(input, "chainRef", context).await,
             "load_sample" | "load_sample_to_pad" => {
                 let found = match sample_for(input.get("sample"), context).await? {
                     Ok(found) => found,
@@ -782,7 +792,7 @@ impl ChangeKind {
                 }
             }
             schema["properties"] = Value::Object(properties);
-        } else if self.tool == "set_mixer" {
+        } else if self.tool == "set_mixer" || (self.tool == "set_chain_mixer" && schema["properties"].get("chainRef").is_some()) {
             // Levels as Live shows them, besides its own 0 to 1 values: Live's volume curve isn't linear.
             let level = json!({"anyOf":[{"type":"number","maximum":6},{"type":"string","const":"-inf"}]});
             if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
@@ -795,10 +805,12 @@ impl ChangeKind {
                     "panDisplay".into(),
                     json!({"type":"string","pattern":"^(C|[1-9][0-9]?[LR])$","description":"The pan as Live shows it (\"25L\", \"C\", \"50R\"), instead of pan"}),
                 );
-                properties.insert(
-                    "sendsDb".into(),
-                    json!({"type":"array","minItems":1,"maxItems":12,"items":level,"description":"Send levels as Live shows them, in dB, for return tracks A, B, … in order (a shorter list leaves the rest), instead of sends"}),
-                );
+                let sends = if self.tool == "set_chain_mixer" {
+                    "Send levels in dB, in the chain's send order, instead of sends"
+                } else {
+                    "Send levels as Live shows them, in dB, for return tracks A, B, … in order (a shorter list leaves the rest), instead of sends"
+                };
+                properties.insert("sendsDb".into(), json!({"type":"array","minItems":1,"maxItems":12,"items":level,"description":sends}));
             }
         } else if self.tool == "set_audio_clip" {
             // Live's API has no clip fades (12.4.15b5): the bridge's fields for them change nothing.

@@ -453,11 +453,11 @@ pub enum Quantity {
 }
 
 impl Quantity {
-    /// A value the whole stretch is predicted at, from what the excerpt moved: counts and found problems (how far a
-    /// peak stands out, how much of the time a part is buried) don't go below nothing.
+    /// Predict the whole stretch from the excerpt's change. Masking is a percentage, other problems are measured in dB.
     pub fn moved(&self, whole: f64, before: f64, after: f64) -> f64 {
         let moved = whole + (after - before);
         match self {
+            Quantity::Problem { problem: ProblemKind::Masking, .. } => moved.clamp(0., 100.),
             Quantity::Clipped | Quantity::Problem { .. } => moved.max(0.),
             _ => moved,
         }
@@ -1607,6 +1607,16 @@ pub fn plan_cut(heard: &Heard, low: f64, high: f64, steady: bool, wanted: f64, q
 #[cfg(test)]
 mod word_tests {
     use super::*;
+
+    #[test]
+    fn predicted_masking_stays_a_percentage_even_when_the_excerpt_moves_further() {
+        let problem = |problem| Quantity::Problem { problem, low: 40., high: 120., steady: true, focus: None };
+        let masking = problem(ProblemKind::Masking);
+        assert_eq!(masking.moved(89., 85., 99.), 100.);
+        assert_eq!(masking.moved(89., 85., 80.), 84.);
+        assert_eq!(masking.moved(5., 85., 60.), 0.);
+        assert_eq!(problem(ProblemKind::Harshness).moved(95., 4., 12.), 103.);
+    }
 
     #[test]
     fn the_fixes_name_the_dawss_devices_and_lives_stay_as_they_were() {

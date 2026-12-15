@@ -103,7 +103,33 @@ pub async fn before(
     Some(Cut { anchor, clips, host_undo })
 }
 
+/// A main-lane insert can cut a clip even when the preview lists no replacements. Live only reports the length of
+/// imported audio after applying it, so a judged insert must be able to restore every clip it could reach. Match the
+/// captures against the preflight read, including each clip's actual end (a loop's length doesn't give its end).
+pub fn can_undo_insert(args: &JsonObject, under: Option<&[JsonObject]>, cutting: Option<&Cut>) -> bool {
+    let (Some(start), Some(under)) = (beats(args.get("position")), under) else { return false };
+    let end = beats(args.get("length")).map_or(f64::INFINITY, |length| start + length);
+    let mut held: std::collections::HashMap<_, _> =
+        cutting.into_iter().flat_map(|cut| &cut.clips).map(|clip| (clip.identity.as_str(), clip)).collect();
+    for row in under {
+        let (Some(from), Some(to)) = (beats(row.get("start")), beats(row.get("endTime"))) else { return false };
+        if from >= end - 1e-6 || to <= start + 1e-6 {
+            continue;
+        }
+        let Some(clip) = row.get("objectIdentity").and_then(Value::as_str).and_then(|id| held.remove(id)) else { return false };
+        if clip.span() != Some((from, to)) || !clip.short_of().is_empty() {
+            return false;
+        }
+    }
+    held.is_empty()
+}
+
 impl Cut {
+    /// A judged cut needs every clip and the settings Kumi knows would be lost (for example, fades).
+    pub fn can_restore(&self) -> bool {
+        self.clips.iter().all(|clip| clip.short_of().is_empty())
+    }
+
     /// What Live left, read once the change is applied: `made` is the clip the change put there (a new clip, or the
     /// moved one: its ref, to find the track by, and its identity, which isn't a remnant), and `span` where it is.
     /// The kept clips (with their objects' hashes, from `keep`) go into the Material.
@@ -162,4 +188,34 @@ pub fn kept(clips: &[Captured], objects: &[String]) -> Vec<KeptClip> {
             hash: Some(clip.hash.clone()),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_judged_insert_needs_complete_snapshots_of_every_clip_it_can_reach_before_apply() {
+        let audio = json!({"position": 8, "kind": "audio"});
+        let midi = json!({"position": 8, "kind": "midi", "length": 4});
+        let (audio, midi) = (audio.as_object().unwrap(), midi.as_object().unwrap());
+        let row = |id: &str, from: i32, to: i32| json!({"objectIdentity":id,"start":from,"endTime":to}).as_object().unwrap().clone();
+        let under = [row("before", 0, 8), row("later", 12, 20)];
+        // A failed discovery isn't an empty lane. MIDI ends just before the later clip, audio could reach it.
+        assert!(!can_undo_insert(midi, None, None));
+        assert!(!can_undo_insert(audio, None, None));
+        assert!(can_undo_insert(midi, Some(&under), None));
+        assert!(can_undo_insert(audio, Some(&under[..1]), None));
+        assert!(!can_undo_insert(audio, Some(&under), None));
+        let clip = serde_json::from_value(json!({
+            "identity":"later","track":"keys","where":{"start":12,"end":20},"hash":"hash","leaf":{"name":"Verse"}
+        }))
+        .unwrap();
+        let mut captured = Cut { anchor: None, clips: vec![clip], host_undo: true };
+        assert!(can_undo_insert(audio, Some(&under), Some(&captured)));
+        assert!(!can_undo_insert(audio, Some(&[row("other", 12, 20)]), Some(&captured)));
+        assert!(!can_undo_insert(audio, Some(&[row("later", 12, 20), row("another", 21, 25)]), Some(&captured)));
+        captured.clips[0].leaf["partial"] = json!(["fades"]);
+        assert!(!can_undo_insert(audio, Some(&under), Some(&captured)));
+    }
 }

@@ -133,8 +133,11 @@ impl PlanHost for Mutations {
         input.insert(if batch.tool == "load_sample_to_pad" { "pads" } else { "values" }.into(), json!(values));
         input
     }
+    async fn refresh_refs(&self, input: &mut JsonObject, made: &IndexMap<String, String>, signal: Signal) -> Result<bool, RuntimeError> {
+        self.refresh_change_refs(input, made, signal).await
+    }
     async fn change(&self, kind: &'static ChangeKind, input: JsonObject, signal: Signal, confirmed: bool) -> ChangeOutcome {
-        Mutations::change(self, kind, input, signal, confirmed).await
+        self.prepared_change(kind, input, signal, confirmed).await
     }
     async fn act(&self, action: &'static ActionKind, input: JsonObject, signal: Signal) -> ActionOutcome {
         Mutations::act(self, action, input, signal, false).await

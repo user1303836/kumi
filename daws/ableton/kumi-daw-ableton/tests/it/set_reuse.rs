@@ -34,10 +34,11 @@ use std::{
 #[derive(Clone)]
 struct Device {
     name: String,
+    identity: Option<&'static str>,
     chains: Vec<(String, Vec<Device>)>,
 }
 fn device(name: &str) -> Device {
-    Device { name: name.into(), chains: vec![] }
+    Device { name: name.into(), identity: None, chains: vec![] }
 }
 /// A Live whose tracks hold devices, as discovery lists them; `events` is whether it offers Live's events.
 struct Live {
@@ -62,7 +63,7 @@ struct Live {
 }
 impl Live {
     fn new(events: bool) -> Rc<Self> {
-        let rack = Device { name: "Rack".into(), chains: vec![("Low".into(), vec![device("Operator")])] };
+        let rack = Device { name: "Rack".into(), identity: None, chains: vec![("Low".into(), vec![device("Operator")])] };
         Rc::new(Self {
             events,
             refuses: Cell::new(false),
@@ -93,7 +94,7 @@ impl Live {
                     .enumerate()
                     .map(|(chain, (name, _))| json!({"ref":format!("7:chain:{index}:{at}:{chain}"),"name":name}))
                     .collect();
-                rows.push(json!({"ref":reference,"parentRef":format!("7:track:{index}"),"name":device.name,"className":device.name,"chainList":chains}));
+                rows.push(json!({"ref":reference,"parentRef":format!("7:track:{index}"),"name":device.name,"className":device.name,"objectIdentity":device.identity,"chainList":chains}));
                 for (chain, (_, inner)) in device.chains.iter().enumerate() {
                     for (place, inner) in inner.iter().enumerate() {
                         rows.push(json!({"ref":format!("7:device:{index}:{at}:{chain}:{place}"),"parentRef":format!("7:chain:{index}:{at}:{chain}"),"name":inner.name,"className":inner.name,"chainList":[]}));
@@ -478,12 +479,16 @@ async fn a_change_naming_a_device_that_isnt_the_one_the_turn_showed_is_refused()
     tokio::task::LocalSet::new()
         .run_until(async {
             let session = session(true).await;
+            session.live.tracks.borrow_mut()[2].1[0].identity = Some("live:1");
             session.turn().await;
             let (observer, live) = (&session.observer, &session.live);
             let check = |track: &str, named: &str| {
                 let (track, named) = (vec![track.to_owned()], vec![named.to_owned()]);
                 async move { observer.refresh_devices(&track, &named, Signal::new()).await }
             };
+            // Even a replacement with the same name and class has a different Live identity.
+            live.tracks.borrow_mut()[2].1[0].identity = Some("live:2");
+            assert!(check("7:track:2", "7:device:2:0").await.is_err());
             // The pad's Utility swapped for Echo in place, with no word from Live: its ref now names Echo.
             live.rename(2, 0, "Echo");
             let refused = check("7:track:2", "7:device:2:0").await.unwrap_err();

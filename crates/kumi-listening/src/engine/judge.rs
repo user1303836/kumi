@@ -6,11 +6,11 @@
 
 use super::Listening;
 use crate::{
-    checklist::{masking_unfair_in, note_stretch, worst_stretch, Checklist, Goal, Profile, Quantity, Row, REGIONS},
+    checklist::{masking_unfair_in, note_stretch, worst_stretch, Checklist, Goal, Profile, Quantity, Row},
     detect::{self, Problem, ProblemKind},
     embed,
     judging::{self, Listen, Placed, RoundHost, Unheard},
-    listener::{compare, Listener, Opinion, Take},
+    listener::{describe, Listener},
     measure::{measure_file, percentile, Embedding, Heard, MeasureOptions},
     references::{store::KeptReference, tool::MEASURED},
     renderer::{Captured, Window},
@@ -38,8 +38,6 @@ pub(crate) struct Excerpt {
     pub values: Vec<Option<f64>>,
     pub file: PathBuf,
     pub start: f64,
-    /// Its integrated loudness, to play it level with another take.
-    pub loudness: Option<f64>,
 }
 
 /// The first round's word when no listening model is found (and none was turned off: that says why instead).
@@ -214,6 +212,7 @@ impl Listening {
             return Ok(Err(why));
         }
         // Tracks by name, so the log says "Vocal Main", not a ref.
+        let (feedback, trace) = (goal.describe, &goal.trace);
         let mut goal = goal.clone();
         if let Some(named) = goal.focus.clone() {
             goal.focus = Some(self.host.track_name(&named, signal.clone()).await.unwrap_or(named));
@@ -287,7 +286,7 @@ impl Listening {
             problem.fix = detect::fix_in_words(&problem.fix, self.host.profile());
         }
         checklist.in_words(self.host.profile());
-        if !checklist.has_targets() {
+        if !checklist.has_targets() && !feedback && trace.is_empty() {
             return Ok(Err(format!(
                 "Nothing to work toward: {}. Give a target (a loudness, a true-peak ceiling, a reference or numbers), or tell the producer it already sounds right.",
                 if unreadable.is_empty() {
@@ -335,7 +334,23 @@ impl Listening {
         run.window = self.excerpt_for(&run);
         // Before anything changes, the excerpt's "before" is cut from what was just heard.
         let cut = self.cut_excerpt(&run, run.window, signal.clone()).await?;
+        let listener = if feedback {
+            let message = self.feedback(&cut, tempo, heard.lead, signal.clone()).await;
+            signal.check()?;
+            Some(message)
+        } else {
+            None
+        };
         run.excerpts.push(cut);
+        let traced = if trace.is_empty() || !problems.iter().any(detect::traceable) {
+            None
+        } else {
+            let note = self.trace(&main, heard.lead, &mut problems, span, trace, tempo, signal.clone()).await;
+            signal.check()?;
+            run.listens += 1;
+            run.problems.clone_from(&problems);
+            note
+        };
         let rows: Vec<Row> = run
             .checklist
             .items
@@ -353,22 +368,6 @@ impl Listening {
                 change: crate::checklist::Change::Same,
             })
             .collect();
-        // Said once a run: whether a listening model will hear the changes beside the meters, and which one, since what
-        // it hears leaves the computer; or why none will.
-        let alone = match self.listener(signal.clone()).await {
-            (Some(listener), _) if listener.off() => {
-                Some(format!("{}: judging by Kumi's meters alone, and nothing is sent", listener.off_why()))
-            }
-            (Some(listener), _) => Some(format!(
-                "{} will hear 10 s of each change, before and after, beside the meters; /slots listening off stops it",
-                listener.name()
-            )),
-            // A key is there but the model couldn't be reached: that, not the key, is what to say.
-            (None, Some((why, _))) => {
-                Some(format!("The listening model couldn't be reached ({why}): judging by Kumi's meters alone for now"))
-            }
-            (None, None) => Some(NO_LISTENER.to_string()),
-        };
         let round = Round {
             round: 0,
             kind: RoundKind::Start,
@@ -382,11 +381,11 @@ impl Listening {
                 let unread = (!unreadable.is_empty()).then(|| {
                     format!("Kumi can't read {} in what it heard, so it's left off the checklist", unreadable.join(", ").to_lowercase())
                 });
-                let notes: Vec<String> = [unread, unguarded, masking_off].into_iter().flatten().collect();
+                let notes: Vec<String> = [unread, unguarded, masking_off, traced].into_iter().flatten().collect();
                 (!notes.is_empty()).then(|| notes.join(". "))
             },
             rebalanced: None,
-            listener: alone,
+            listener,
             problems,
             next: self.next_step(&run),
             met: run.target.is_none(),
@@ -436,34 +435,14 @@ impl Listening {
                 Err(why) => return Ok(Err(why)),
             },
         };
-        let (after, target_label, aim) = {
+        let (after, target_label) = {
             let mut guard = self.judge.borrow_mut();
             let run = guard.as_mut().unwrap();
             run.round += 1;
             // Silence after the change reads nothing: every reading lost, so it's taken back.
             let after = heard.read(&run.checklist);
-            let aim = match target.map(|index| &run.checklist.items[index]) {
-                Some(item) => format!("{} toward {}, with nothing else getting worse", item.label, item.wanted()),
-                None => "a better-sounding mix with nothing getting worse".into(),
-            };
-            (after, target.map(|index| run.checklist.items[index].label.clone()), aim)
+            (after, target.map(|index| run.checklist.items[index].label.clone()))
         };
-        // The listening model hears the change too: advice, unless it hears an obvious artifact both ways. One that hears
-        // a mono downmix at a low rate isn't asked about width or the top octave.
-        let width_or_air = target.is_some_and(|index| {
-            let run = self.judge.borrow();
-            match run.as_ref().unwrap().checklist.items[index].quantity {
-                Quantity::LowWidth => true,
-                Quantity::Region { region } => crate::measure::THIRDS[REGIONS[region].2] >= 8_000.,
-                _ => false,
-            }
-        });
-        // Silence is taken back anyway: no one is asked about it.
-        let heard_by = match heard.silent {
-            Some(_) => None,
-            None => self.listen_to_change(&before, &heard, &aim, width_or_air, signal.clone()).await,
-        };
-        let listener = heard_by.as_ref().map(|(line, _)| line.clone());
         // Main's chain now holds something that moves the mix but not the focus, which is heard before it: masking can't
         // be read across it, so it reads as it was this round (as clipping does across a rebalance), and goes off the
         // checklist from here if the round is kept.
@@ -483,18 +462,7 @@ impl Listening {
             (run.checklist.clone(), run.whole.clone())
         };
         let made = self.host.devices_made(&changes);
-        let decided = judging::decide(
-            &host,
-            &checklist,
-            target,
-            &whole,
-            &before.values,
-            excerpt,
-            heard_by.as_ref().and_then(|(_, opinion)| opinion.as_ref()),
-            made,
-            &checkpoint,
-        )
-        .await;
+        let decided = judging::decide(&host, &checklist, target, &whole, &before.values, excerpt, made, &checkpoint).await;
         self.judge.borrow_mut().as_mut().unwrap().listens += decided.listens;
         let judging::Decided { mut verdict, rebalanced, whole: whole_now, excerpt, stopped, stayed, .. } = decided;
         if verdict.kept {
@@ -505,7 +473,7 @@ impl Listening {
             run.state += 1;
             let state = run.state;
             run.excerpts.retain(|excerpt| excerpt.state == state);
-            run.excerpts.push(Excerpt { window, state, values: excerpt.values, file, start: excerpt.start, loudness: excerpt.loudness });
+            run.excerpts.push(Excerpt { window, state, values: excerpt.values, file, start: excerpt.start });
         }
         let ids = self.applied_ids();
         let next_window = {
@@ -549,7 +517,7 @@ impl Listening {
                 kept: Some(verdict.kept),
                 why: Some(verdict.why),
                 rebalanced,
-                listener,
+                listener: None,
                 problems: vec![],
                 next: self.next_step(run),
                 met: run.target.is_none(),
@@ -665,7 +633,7 @@ impl Listening {
             };
             run.state += 1;
             let state = run.state;
-            run.excerpts = vec![Excerpt { window, state, values, file, start: heard.start, loudness: heard.main.measures.integrated }];
+            run.excerpts = vec![Excerpt { window, state, values, file, start: heard.start }];
             run.checkpoint = ids;
             run.outside = self.host.outside();
             run.stale = false;
@@ -759,7 +727,7 @@ impl Listening {
         }
         let values = heard.read(&run.checklist);
         let state = run.state;
-        run.excerpts.push(Excerpt { window, state, values, file, start: heard.start, loudness: heard.main.measures.integrated });
+        run.excerpts.push(Excerpt { window, state, values, file, start: heard.start });
         Ok(Ok(()))
     }
 
@@ -770,15 +738,32 @@ impl Listening {
         }
     }
 
-    /// The listening model: one found is kept; a definite none (no provider has one) is believed for ten minutes, to
-    /// notice a key added since; a lookup that failed (the network, the service) for a minute, so a round doesn't wait
-    /// on it each time. With why it failed, and whether that's news (to say it once a round).
-    async fn listener(&self, signal: Signal) -> (Option<Rc<dyn Listener>>, Option<(String, bool)>) {
+    /// One descriptive listen on request. The meter decision has no input from this model.
+    async fn feedback(&self, cut: &Excerpt, tempo: f64, lead: f64, signal: Signal) -> String {
+        let listener = match self.listener(signal.clone()).await {
+            Ok(Some(listener)) if listener.off() => return format!("{}, so nothing was sent", listener.off_why()),
+            Ok(Some(listener)) => listener,
+            Ok(None) => return NO_LISTENER.into(),
+            Err(why) => return format!("The listening model couldn't be reached ({}). Using meters alone.", head(&why, 160)),
+        };
+        self.tell(format!("Asking {} to describe the excerpt", listener.name()), None);
+        let seconds = cut.window.beats * 60. / tempo;
+        // Recorders can keep a short lead before the requested bars. Exclude it without extending
+        // the end of the excerpt, even when the actual lead is shorter than the recorder's allowance.
+        match describe(listener.as_ref(), &cut.file, cut.start + lead, (seconds - lead).max(0.), signal).await {
+            Ok(words) => format!("{} heard “{words}”", listener.name()),
+            Err(why) => format!("{} couldn't describe the excerpt ({}). Using meters alone.", listener.name(), head(&why, 160)),
+        }
+    }
+
+    /// Keep a listener when found, retry a missing key after ten minutes and a failed lookup after one.
+    async fn listener(&self, signal: Signal) -> Result<Option<Rc<dyn Listener>>, String> {
         if let Some((known, at)) = self.listener.borrow().clone() {
-            match known {
-                Ok(Some(found)) => return (Some(found), None),
-                Ok(None) if now_ms() - at < 600_000 => return (None, None),
-                Err(why) if now_ms() - at < 60_000 => return (None, Some((why, false))),
+            let age = now_ms() - at;
+            match &known {
+                Ok(Some(_)) => return known,
+                Ok(None) if age < 600_000 => return known,
+                Err(_) if age < 60_000 => return known,
                 _ => {}
             }
         }
@@ -786,53 +771,46 @@ impl Listening {
             Some(source) => source(signal.clone()).await,
             None => Ok(None),
         };
-        // Esc isn't the listener failing: nothing is kept.
-        if signal.aborted() {
-            return (None, None);
+        if !signal.aborted() {
+            *self.listener.borrow_mut() = Some((found.clone(), now_ms()));
         }
-        let was_failing = self.listener.borrow().as_ref().is_some_and(|(known, _)| known.is_err());
-        *self.listener.borrow_mut() = Some((found.clone(), now_ms()));
-        match found {
-            Ok(found) => (found, None),
-            Err(why) => (None, Some((why, !was_failing))),
-        }
+        found
     }
 
-    /// What the listening model makes of the change: the excerpt before and after, level-matched, both ways.
-    async fn listen_to_change(
-        &self,
-        before: &Excerpt,
-        after: &JudgeHeard,
-        aim: &str,
-        width_or_air: bool,
+    /// Compare short simultaneous track captures with the same bars of the mix. Only trace where the peak is present.
+    async fn trace(
+        self: &Rc<Self>,
+        mix: &Heard,
+        mix_lead: f64,
+        problems: &mut [Problem],
+        span: Window,
+        names: &[String],
+        tempo: f64,
         signal: Signal,
-    ) -> Option<(String, Option<Opinion>)> {
-        let listener = match self.listener(signal.clone()).await {
-            (Some(listener), _) => listener,
-            (None, Some((why, true))) => {
-                return Some((format!("the listening model couldn't be reached ({why}); judging by the meters alone for now"), None))
-            }
-            (None, _) => return None,
+    ) -> Option<String> {
+        let length = span.beats.min(tempo * 12. / 60.);
+        let peak = problems.iter().filter(|p| detect::traceable(p)).find_map(|p| p.at.first().map(|at| at[0] * tempo / 60.));
+        let from =
+            (peak.unwrap_or(span.from + span.beats / 2.) - length / 2.).clamp(span.from, (span.from + span.beats - length).max(span.from));
+        let window = Window { from, beats: length };
+        let tracks = match self.hear_takes(names, window, "checking which tracks carry the peak", signal.clone()).await {
+            Ok(Ok(tracks)) if tracks.len() == names.len() => tracks,
+            _ => return Some("Couldn't hear every requested track to trace the peaks".into()),
         };
-        // Turned off since it was found (the listening slot): not asked, as with no listening model.
-        if listener.off() {
-            return None;
+        let mut heard = vec![];
+        for (name, (take, lead)) in tracks {
+            let Some(gain) = self.host.fader_of(&name, signal.clone()).await else {
+                return Some("Couldn't read every track level to trace the peaks".into());
+            };
+            heard.push((name, take.gained(gain), lead));
         }
-        if !listener.hears_width() && width_or_air {
-            return None;
+        for problem in problems.iter_mut().filter(|p| detect::traceable(p)) {
+            problem.source = detect::likely_source(problem, mix, (from - span.from) * 60. / tempo + mix_lead, &heard);
         }
-        let tempo = self.host.tempo().unwrap_or(120.);
-        let seconds = before.window.beats * 60. / tempo;
-        // Ten seconds from the middle of the excerpt.
-        let skip = ((seconds - 10.) / 2.).max(0.);
-        // Level-matched by turning the louder take down: raising the quieter one could clip it, which the model would
-        // hear as the change's fault.
-        let (first_gain, second_gain) = judging::matched(before.loudness, after.main.measures.integrated);
-        let first = Take { file: before.file.clone(), start: before.start + skip, seconds: seconds.min(10.), gain: first_gain };
-        let second = Take { file: after.file.clone(), start: after.start + skip, seconds: seconds.min(10.), gain: second_gain };
-        match compare(listener.as_ref(), &first, &second, aim, signal).await {
-            Ok(opinion) => Some((opinion.line(&listener.name()), Some(opinion))),
-            Err(why) => Some((format!("{} couldn't be asked ({why})", listener.name()), None)),
+        if problems.iter().any(|p| p.source.is_some()) {
+            None
+        } else {
+            Some("No single track stood out for the peaks in those bars".into())
         }
     }
 
@@ -1166,6 +1144,7 @@ impl Listening {
             }
         }
         Ok(Ok(JudgeHeard {
+            lead: pass.lead.min(window.from.max(0.) * 60. / tempo),
             main: heard_main,
             focus: heard_focus,
             file,
@@ -1185,6 +1164,7 @@ impl Listening {
     pub(crate) async fn prune_kept(&self) {
         let stored: Vec<PathBuf> = match self.judge.borrow().as_ref() {
             Some(run) => std::iter::once(run.span_file.0.clone())
+                .chain(run.span_premix.iter().map(|(file, _)| file.clone()))
                 .chain(run.span_focus.iter().map(|(file, _)| file.clone()))
                 .chain(run.excerpts.iter().map(|excerpt| excerpt.file.clone()))
                 .collect(),
@@ -1286,7 +1266,7 @@ impl Listening {
             None => None,
         };
         let values = run.checklist.read_with(&heard, focus.as_ref(), premix.as_ref());
-        Ok(Excerpt { window, state: run.state, values, file, start: start + into, loudness: heard.measures.integrated })
+        Ok(Excerpt { window, state: run.state, values, file, start: start + into })
     }
 
     fn describe(&self, window: Window, run: &JudgeRun) -> String {
@@ -1467,6 +1447,8 @@ impl RoundHost for InHost<'_> {
 
 /// What the judge heard: the mix (or the run's track), the focus element, and the main file kept for later cuts.
 pub(crate) struct JudgeHeard {
+    /// Maximum recording lead inside the measured span, in seconds.
+    lead: f64,
     pub main: Heard,
     pub focus: Option<Heard>,
     /// The focus element's own capture and where its part starts, to cut excerpts from.

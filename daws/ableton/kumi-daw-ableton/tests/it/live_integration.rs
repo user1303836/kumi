@@ -137,6 +137,14 @@ async fn complete_public_tool_catalog_matches_source_versions_capabilities_and_s
                 let (description,schema) = if tool.name()=="plugin" { plugin_catalog::legacy(tool.description(),&json!(tool.input_schema())) }
                     else if tool.name()=="make_device" { device_from_existing::legacy(tool.description(),&json!(tool.input_schema())) }
                     else if tool.name()=="set_mixer" { crate::mixer_in_db::legacy(tool.description(),&json!(tool.input_schema())) }
+                    // Older tools didn't offer the optional descriptive listen or track attribution.
+                    else if tool.name()=="judge" {
+                        let mut schema = json!(tool.input_schema());
+                        let goal = schema["properties"]["goal"]["properties"].as_object_mut().unwrap();
+                        goal.shift_remove("describe");
+                        goal.shift_remove("trace");
+                        (tool.description().to_owned(),schema)
+                    }
                     else { (tool.description().to_string(),json!(tool.input_schema())) };
                 crate::pads_in_order::legacy_json(&json!({"name":tool.name(),"description":description,"inputSchema":schema,"stream":tool.stream(Signal::new(),Rc::new(||{})).is_some()}))
             }).collect();

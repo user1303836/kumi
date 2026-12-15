@@ -113,7 +113,9 @@ impl Round {
             lines.push(format!("  {}", moved.join(" · ")));
         }
         for problem in self.problems.iter().take(6) {
-            lines.push(format!("  found: {}", problem.what));
+            let source =
+                problem.source.as_deref().map(|name| format!(" · likely source among the tracks checked: {name}")).unwrap_or_default();
+            lines.push(format!("  found: {}{source}", problem.what));
         }
         match self.kept {
             Some(true) => lines.push(format!("  kept: {}", self.why.clone().unwrap_or_default())),

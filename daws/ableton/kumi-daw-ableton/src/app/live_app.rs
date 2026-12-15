@@ -223,6 +223,24 @@ pub fn installed_with(env: &Env, platform: &str, lives: &[InstalledLive]) -> Liv
     decide(lives, &opened_versions(&super::folders::live_preferences_dir(env)), &libraries)
 }
 
+/// Check Live before planning or writing its Remote Script, including when the producer named a custom
+/// Remote Scripts folder. Only a known older Live stops setup. A Live installed elsewhere can still use
+/// its User Library, and a supported Live alongside an older one can take the script.
+pub(super) fn check_live_version(env: &Env, lives: Option<&super::answers::Lives>) -> Result<(), String> {
+    let lives = match lives {
+        Some(lives) => (lives.0)(),
+        None if runs_on(system::platform()) => installed_lives(env, system::platform()),
+        None => return Ok(()),
+    };
+    let opened = opened_versions(&super::folders::live_preferences_dir(env));
+    if let LiveInstalled::Older(version) = decide(&lives, &opened, &[]) {
+        return Err(format!(
+            "Kumi found only Live {version}. Kumi needs Live {MIN_LIVE_MAJOR} or later. Install and open it once, then try setup again."
+        ));
+    }
+    Ok(())
+}
+
 /// The versions Live has been opened as here, from its settings folders ("Live 12.4.15b6"): newest major first.
 fn opened_versions(settings: &str) -> Vec<(u32, String)> {
     static OPENED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^Live ((\d+)[0-9A-Za-z.]*)$").unwrap());

@@ -1,12 +1,9 @@
-//! A judged round's moves, apart from Live: the whole stretch predicted from an excerpt, the two takes a listener
-//! compares brought to one loudness, a kept change rebalanced (each step heard, then the round judged again at the
+//! A judged round's moves, apart from Live: the whole stretch predicted from an excerpt,
+//! a kept change rebalanced (each step heard, then the round judged again at the
 //! loudness it ends at), and a round taken back (what Live wouldn't undo removed only when it's a device the round
 //! itself made, known by Live's identity for it). Rendering does these in Live; a test does them on a pretend Set.
 
-use super::{
-    checklist::{Checklist, Item, Quantity, Verdict},
-    listener::{Choice, Opinion},
-};
+use super::checklist::{Checklist, Item, Quantity, Verdict};
 use async_trait::async_trait;
 use kumi_common::js::number::to_string;
 use std::path::PathBuf;
@@ -93,16 +90,6 @@ pub fn predict(checklist: &Checklist, whole: &[Option<f64>], before: &[Option<f6
         .collect()
 }
 
-/// The gains (dB) that bring two takes to one loudness by turning the louder one down: raising the quieter one could
-/// clip it, which a listener would hear as the change's fault.
-pub fn matched(before: Option<f64>, after: Option<f64>) -> (f64, f64) {
-    let louder = match (before, after) {
-        (Some(before), Some(after)) => after - before,
-        _ => 0.,
-    };
-    (louder.min(0.), -louder.max(0.))
-}
-
 /// What a heard change comes to: the verdict (with what was taken back, when it wasn't kept), what rebalancing did,
 /// the whole stretch and the excerpt as things stand in Live when it was kept, the listens it took, and whether Esc
 /// stopped it.
@@ -122,7 +109,6 @@ pub struct Decided {
 /// A round's decision once its change is heard (`after`, on the excerpt whose "before" read `before`):
 /// - the whole stretch predicted from what the excerpt moved;
 /// - peaks and clipping judged at the loudness rebalancing will bring back;
-/// - the listening model's veto when it hears an artifact both ways (`opinion`);
 /// - the cost of the devices the change made (`made`);
 /// - rebalancing, and the round judged again as it ends up.
 ///
@@ -135,7 +121,6 @@ pub async fn decide(
     whole: &[Option<f64>],
     before: &[Option<f64>],
     after: Listen,
-    opinion: Option<&Opinion>,
     made: usize,
     checkpoint: &[String],
 ) -> Decided {
@@ -147,18 +132,6 @@ pub async fn decide(
         _ => 0.,
     };
     let mut verdict = checklist.verdict(target, whole, &checklist.at_level(whole, &predicted, level));
-    if let Some(opinion) = opinion {
-        let artifacts: Vec<&str> = opinion
-            .new_problems
-            .iter()
-            .map(String::as_str)
-            .filter(|problem| ["distorted", "pumping", "clipped"].contains(problem))
-            .collect();
-        if verdict.kept && opinion.closer == Some(Choice::Before) && !artifacts.is_empty() {
-            verdict.kept = false;
-            verdict.why = format!("the listening model heard it {} both ways", artifacts.join(" and "));
-        }
-    }
     let target_id = target.map(|index| checklist.items[index].id.clone());
     if let (true, Some(why)) = (verdict.kept, processing(&verdict, target_id.as_deref(), made)) {
         verdict.kept = false;

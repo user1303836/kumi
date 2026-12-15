@@ -71,6 +71,7 @@ pub struct BridgeSetupIo {
     pub wait_ms: Option<u64>,
     pub run: Option<Run>,
     pub live_running: Option<AsyncBool>,
+    pub lives: Option<super::answers::Lives>,
     pub remote_script_answers: Option<Rc<dyn Fn(String) -> LocalBoxFuture<'static, bool>>>,
     pub sleep: Option<Rc<dyn Fn(u64) -> LocalBoxFuture<'static, ()>>>,
     pub bridge_dir: Option<String>,
@@ -92,6 +93,7 @@ impl BridgeSetupIo {
             wait_ms: None,
             run: None,
             live_running: None,
+            lives: None,
             remote_script_answers: None,
             sleep: None,
             bridge_dir: None,
@@ -632,6 +634,12 @@ async fn put_back_current(
 pub async fn setup_bridge(io: BridgeSetupIo) -> Result<i32, RuntimeError> {
     let say = |line: &str| io.out.write(&format!("{line}\n"));
     let run = io.run.clone().unwrap_or_else(default_run);
+    // After an update or rollback Kumi itself has changed, so leaving the bridge for later is a success.
+    let after_update = io.env.get("KUMI_BRIDGE_AFTER").is_some_and(|value| value == "1");
+    if let Err(why) = super::live_app::check_live_version(&io.env, io.lives.as_ref()) {
+        say(&why);
+        return Ok(if after_update { 0 } else { 1 });
+    }
     let bridge_dir = bridge_dir_in(&io.bridge_dir.clone().unwrap_or_else(bundled_bridge_dir));
     let mut scripts = remote_scripts_dir(&io.env);
     let Some(bundled) = (match &io.bridge_dir {
@@ -691,7 +699,6 @@ pub async fn setup_bridge(io: BridgeSetupIo) -> Result<i32, RuntimeError> {
         };
         let kept = kept.root;
         say(&format!("The bridge in Live is {newer}, from a newer Kumi. It works with this one; this Kumi's own, {bundled}, is kept and can go back."));
-        let after_update = io.env.get("KUMI_BRIDGE_AFTER").is_some_and(|value| value == "1");
         let later = |what: &str| {
             say(&format!("The bridge {newer} stays for now: {what}, then run: {} bridge", *KUMI));
             Ok(0)
@@ -755,10 +762,6 @@ pub async fn setup_bridge(io: BridgeSetupIo) -> Result<i32, RuntimeError> {
         let connected = format!("Live is connected through this Kumi's bridge again. Run: {}", *KUMI_START);
         return Ok(wait_for_live(&io, config.clone(), &activate, &connected).await);
     }
-    // An update's or a rollback's last step (Kumi's updater, or an older Kumi's through the migration
-    // shim): Kumi itself has changed, so a bridge left for later isn't the command failing. The update has said which
-    // bridge Live has and which this Kumi brings.
-    let after_update = io.env.get("KUMI_BRIDGE_AFTER").is_some_and(|value| value == "1");
     say(&match &config {
         Some(_) if after_update => "Updating it takes a minute.".into(),
         Some(_) => format!(

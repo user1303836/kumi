@@ -107,7 +107,7 @@ Kumi is free and open source (MIT). You choose the model:
 <details>
 <summary><b>Does my audio leave my computer?</b></summary>
 
-Audio analysis runs locally; the model gets the measurements. Your library and music collection are indexed locally too. With a Gemini or OpenAI API key, a listening model also hears mono excerpts (10 seconds at most) of the changes it judges; `/slots listening off` turns it off. Requested generation, editing and MIDI conversion use the provider in `/audio`. Mirelo requires onboarding and permission for that task; switch it **Off** and choose a server on your computer to keep media local. [Privacy](docs/en/KUMI_GUIDE.md#privacy-what-leaves-your-computer) covers the rest.
+Kumi analyzes audio and indexes your library and music collection locally. Your chat model gets the measurements. When a `judge` goal requests a description, Kumi sends one mono excerpt of up to 15 seconds to the listening model at the start. This can be Gemini, OpenAI or a server you choose. Use `/slots listening off` to disable this. Requested generation, editing and MIDI conversion use the provider in `/audio`. Mirelo requires onboarding and permission for that task. Switch it **Off** and choose a server on your computer to keep media local. [Privacy](docs/en/KUMI_GUIDE.md#privacy-what-leaves-your-computer) covers the rest.
 
 </details>
 

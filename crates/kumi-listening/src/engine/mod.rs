@@ -367,6 +367,14 @@ mod tests {
             for candidate in candidates {
                 let file = self.dir.path().join(format!("{}.wav", candidate.track));
                 noise(&file, start + part);
+                // Make the recorder's retained lead distinguishable from the requested audio.
+                if self.lead > 0. {
+                    let mut wave = std::fs::read(&file).unwrap();
+                    let first = 44 + (start * 48000.) as usize * 4;
+                    let lead = self.lead.min(part).min(window.from * 0.5);
+                    wave[first..first + (lead * 48000.) as usize * 4].fill(0);
+                    std::fs::write(&file, wave).unwrap();
+                }
                 files.insert(candidate.track.clone(), Render { file: file.to_string_lossy().into_owned(), start, seconds: Some(part) });
             }
             let sources = candidates.iter().map(|candidate| (candidate.track.clone(), false)).collect();
@@ -442,6 +450,57 @@ mod tests {
         assert_eq!(leads(0.5, 0.).await, 0., "the part starts the song: nothing before it");
         assert_eq!(leads(0.5, 0.5).await, 0.25, "a quarter second of song before the part");
         assert_eq!(leads(0., 16.).await, 0., "a tap or an offline render starts at the part");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn requested_feedback_describes_one_excerpt_and_never_votes_in_a_round() {
+        #[derive(Default)]
+        struct ListenerLog(Cell<usize>);
+        #[async_trait(?Send)]
+        impl Listener for ListenerLog {
+            fn name(&self) -> String {
+                "Studio".into()
+            }
+            async fn ask(&self, wav: &[u8], prompt: &str, _: Signal) -> Result<String, String> {
+                self.0.set(self.0.get() + 1);
+                assert!(prompt.contains("description") && !prompt.contains("closer"));
+                assert_eq!(&wav[..4], b"RIFF");
+                assert_eq!(wav.len(), 44 + 48000 * 3);
+                assert!(wav[44..144].iter().any(|byte| *byte != 0), "no recording lead");
+                Ok(json!({"description":"The kick masks the bass.\nThe rhythm stays tight."}).to_string())
+            }
+        }
+        let host = Rc::new(Recording { lead: 0.5, dir: tempfile::tempdir().unwrap(), flag: ListenFlag::default() });
+        let model = Rc::new(ListenerLog::default());
+        let source: ListenerSource = Rc::new({
+            let model = model.clone();
+            move |_| {
+                let model: Rc<dyn Listener> = model.clone();
+                Box::pin(async move { Ok(Some(model)) })
+            }
+        });
+        let listening = Listening::new(host, None, None, Some(source), None, None);
+        let judge = |value: Value| {
+            let listening = listening.clone();
+            async move {
+                let request = crate::tools::judge_request(value.as_object().unwrap()).unwrap();
+                listening.judge(&request, Signal::new()).await.unwrap().unwrap()
+            }
+        };
+        let mut goal = json!({"goal":{"true_peak":-10.}, "track":"Bass", "from_beat":8, "beats":4});
+        assert!(judge(goal.clone()).await.listener.is_none());
+        assert_eq!(model.0.get(), 0);
+        goal["goal"]["describe"] = json!(true);
+        let start = judge(goal).await;
+        assert!(start.lines().iter().any(|line| line.contains("The kick masks the bass. The rhythm stays tight.")));
+        assert!(crate::tools::judge_reply(&start)["log"].to_string().contains("The kick masks"));
+        let judged = judge(json!({"change":"No change"})).await;
+        assert_eq!(judged.kept, Some(false));
+        assert!(judged.listener.is_none());
+        assert_eq!(model.0.get(), 1);
+        let feedback = judge(json!({"goal":{"describe":true,"problems":false},"track":"Bass","from_beat":8,"beats":4})).await;
+        assert!(feedback.met && feedback.next.is_none() && feedback.listener.is_some());
+        assert_eq!(model.0.get(), 2);
     }
 
     /// A judged listen measures its takes together, each as it measures alone, and keeps each by a link where the volume
