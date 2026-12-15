@@ -3,6 +3,22 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.84 — 2026-12-14
+
+Ships with bridge 1.0.108, as 1.24.83 did.
+
+- Scheduled library scans wait while playback has paused learning. Kumi builds the sound index when
+  you need it.
+- Library searches use less memory and no longer miss entries after an interrupted refresh.
+- Conversation lists pick up renamed projects even when another window saved the name.
+- Kumi does less disk work while following playback in REAPER and Renoise.
+- Closing Kumi stops outstanding sign-in and listening checks and lets the sound and music learners
+  finish together.
+- The Hermes plugin now installs Kumi 1.24.83, which warns when only an older Live is installed.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
 ## 1.24.83 — 2026-12-14
 
 Ships with bridge 1.0.108, as 1.24.82 did.
