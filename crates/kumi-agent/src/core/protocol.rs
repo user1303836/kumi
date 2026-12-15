@@ -713,8 +713,10 @@ impl Session {
         let session = self;
         // A posted request can first run after the session has closed. Starting a job then
         // would miss the shutdown interrupt, and a queued edit could outlive its window.
-        if side.closed.get() && !matches!(op, Op::Close(_)) {
-            return Err(RuntimeError::plain("Session is closed"));
+        // After the last save, the terminal still reads the conversation id for the resume hint
+        // and for restarting after an update.
+        if side.closed.get() && !matches!(op, Op::Close(_) | Op::ConversationNow(_)) {
+            return Err(RuntimeError::plain("Kumi's session has ended"));
         }
         match op {
             Op::AudioStatus(request) => {
