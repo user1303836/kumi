@@ -257,11 +257,12 @@ pub(crate) fn traceable(problem: &Problem) -> bool {
 /// Look for the mix peak at the same time and frequency in the tracks, at their fader levels.
 /// Require a prominent peak within 6 dB of the mix and a clear lead (3 dB) over the other candidates
 /// on most of the affected frames. Leave shared peaks and weak evidence unattributed.
-pub(crate) fn likely_source(problem: &Problem, mix: &Heard, offset: f64, tracks: &[(String, Heard)]) -> Option<String> {
+pub(crate) fn likely_source(problem: &Problem, mix: &Heard, offset: f64, tracks: &[(String, Heard, f64)]) -> Option<String> {
     let [low, high] = problem.hz?;
     let frames = &mix.frames;
+    // The requested bars begin at "offset" in the mix. Each recorder can have its own
+    // lead before those bars, including no lead at all at the beginning of a song.
     let first = (offset / frames.hop).round() as usize;
-    let count = tracks.iter().map(|(_, track)| track.frames.fine.len()).min()?;
     let bins: Vec<_> = (1..FINE_BINS - 1).filter(|&b| (low..=high).contains(&fine_hz(b))).collect();
     let peak = |row: &[f32; FINE_BINS]| {
         let power = row.map(|db| 10f64.powf(db as f64 / 10.));
@@ -270,15 +271,25 @@ pub(crate) fn likely_source(problem: &Problem, mix: &Heard, offset: f64, tracks:
     };
     let mut hits = 0;
     let mut votes = vec![0; tracks.len()];
-    for frame in active(frames).into_iter().filter(|&i| (first..first + count).contains(&i)) {
-        let at = frame - first;
+    let mut rows = Vec::with_capacity(tracks.len());
+    for frame in active(frames).into_iter().filter(|&i| i >= first) {
+        let into = frame as f64 * frames.hop - offset;
+        rows.clear();
+        for (_, track, lead) in tracks {
+            let at = ((into + lead) / track.frames.hop).round() as usize;
+            let Some(row) = track.frames.fine.get(at) else { break };
+            rows.push(row);
+        }
+        if rows.len() != tracks.len() {
+            break;
+        }
         let row = &frames.fine[frame];
         let Some(bin) = peak(row) else { continue };
         hits += 1;
-        let level = |index: usize| tracks[index].1.frames.fine[at][bin];
+        let level = |index: usize| rows[index][bin];
         let best = (0..tracks.len()).max_by(|&a, &b| level(a).total_cmp(&level(b)))?;
         if (level(best) - row[bin]).abs() <= 6.
-            && peak(&tracks[best].1.frames.fine[at]) == Some(bin)
+            && peak(rows[best]) == Some(bin)
             && (0..tracks.len()).all(|i| i == best || level(i) <= level(best) - 3.)
         {
             votes[best] += 1;
@@ -632,7 +643,7 @@ mod tests {
         };
         let mix = tone(2200.);
         let problem = harshness(&mix).into_iter().find(|p| p.kind == ProblemKind::Harshness).unwrap();
-        let mut tracks = [("Pad".into(), tone(440.)), ("Lead".into(), mix.clone())];
+        let mut tracks = [("Pad".into(), tone(440.), 0.), ("Lead".into(), mix.clone(), 0.)];
         assert_eq!(likely_source(&problem, &mix, 0., &tracks).as_deref(), Some("Lead"));
         tracks[0].1 = mix.clone();
         assert_eq!(likely_source(&problem, &mix, 0., &tracks), None);
@@ -650,5 +661,17 @@ mod tests {
         tracks[1].1 = mix.clone();
         tracks[1].1.frames.fine[..split].fill([-110.; FINE_BINS]);
         assert_eq!(likely_source(&problem, &section, 0., &tracks).as_deref(), Some("Lead"));
+
+        // The mix starts at beat zero, but a shorter take later in the song includes a lead.
+        // The Pad plays just before the same hit. Ignoring the lead would name it instead.
+        let mut hit = mix.clone();
+        hit.frames.fine.fill([-110.; FINE_BINS]);
+        hit.frames.fine[16..20].copy_from_slice(&mix.frames.fine[16..20]);
+        let hop = hit.frames.hop;
+        tracks[0] = ("Pad".into(), hit.clone(), 5. * hop);
+        tracks[0].1.frames.fine.rotate_left(10);
+        tracks[1] = ("Lead".into(), hit.clone(), 5. * hop);
+        tracks[1].1.frames.fine.rotate_left(5);
+        assert_eq!(likely_source(&problem, &hit, 10. * hop, &tracks).as_deref(), Some("Lead"));
     }
 }

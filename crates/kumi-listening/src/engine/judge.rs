@@ -345,7 +345,7 @@ impl Listening {
         let traced = if trace.is_empty() || !problems.iter().any(detect::traceable) {
             None
         } else {
-            let note = self.trace(&main, &mut problems, span, trace, tempo, signal.clone()).await;
+            let note = self.trace(&main, heard.lead, &mut problems, span, trace, tempo, signal.clone()).await;
             signal.check()?;
             run.listens += 1;
             run.problems.clone_from(&problems);
@@ -781,6 +781,7 @@ impl Listening {
     async fn trace(
         self: &Rc<Self>,
         mix: &Heard,
+        mix_lead: f64,
         problems: &mut [Problem],
         span: Window,
         names: &[String],
@@ -792,19 +793,19 @@ impl Listening {
         let from =
             (peak.unwrap_or(span.from + span.beats / 2.) - length / 2.).clamp(span.from, (span.from + span.beats - length).max(span.from));
         let window = Window { from, beats: length };
-        let tracks = match self.hear_tracks(names, window, "checking which tracks carry the peak", signal.clone()).await {
+        let tracks = match self.hear_takes(names, window, "checking which tracks carry the peak", signal.clone()).await {
             Ok(Ok(tracks)) if tracks.len() == names.len() => tracks,
             _ => return Some("Couldn't hear every requested track to trace the peaks".into()),
         };
         let mut heard = vec![];
-        for (name, take) in tracks {
+        for (name, (take, lead)) in tracks {
             let Some(gain) = self.host.fader_of(&name, signal.clone()).await else {
                 return Some("Couldn't read every track level to trace the peaks".into());
             };
-            heard.push((name, take.gained(gain)));
+            heard.push((name, take.gained(gain), lead));
         }
         for problem in problems.iter_mut().filter(|p| detect::traceable(p)) {
-            problem.source = detect::likely_source(problem, mix, (from - span.from) * 60. / tempo, &heard);
+            problem.source = detect::likely_source(problem, mix, (from - span.from) * 60. / tempo + mix_lead, &heard);
         }
         if problems.iter().any(|p| p.source.is_some()) {
             None
