@@ -79,6 +79,36 @@ async fn a_stop_that_comes_before_its_aside_starts_still_stops_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn closing_stops_side_requests_and_keeps_queued_ones_from_starting() {
+    use kumi_agent::{core::protocol::op, create_session, SessionOptions};
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let folder = tempfile::tempdir().unwrap();
+            let mut options =
+                SessionOptions::new(Rc::new(|_| panic!("no model needed")), Box::new(|_| panic!("no DAW needed")), Rc::new(|_| {}));
+            options.slots = Some(Rc::new(slots_in(folder.path())));
+            let session = create_session(options).unwrap();
+            let side = HandleSide::new();
+            let heard = heard(&side);
+            let mut asking = std::pin::pin!(side.aside(4, |on_text, signal| async move {
+                signal.cancelled().await;
+                on_text("late words");
+                Ok(String::new())
+            }));
+            assert!(futures::poll!(&mut asking).is_pending());
+            let queued = session.answer(op::Slots { id: 5, words: String::new() }.into(), &side);
+            let job = session.answer(op::RunJobAgain { id: 3 }.into(), &side);
+            session.answer(op::Close {}.into(), &side).await.unwrap();
+            assert!(job.await.is_err(), "queued jobs are rejected before dispatch");
+            session.answer(op::Close {}.into(), &side).await.unwrap();
+            asking.now_or_never().expect("closing stopped the aside").unwrap();
+            assert!(heard.borrow().is_empty(), "no late words reach the closed window");
+            assert!(queued.await.is_err(), "no new slot request during shutdown");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_request_nobody_waits_for_runs_at_once_as_far_as_it_goes() {
     tokio::task::LocalSet::new()
         .run_until(async {

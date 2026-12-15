@@ -9,7 +9,7 @@ use kumi_agent::core::{
     contracts::*,
     jobs::{JobDetail, JobStatus},
     protocol::{cloud_provider, op, provider_name, Capabilities, HandleSide, ModelsView, Op, Reply, SessionHandle},
-    threaded::{Build, Built, Threaded},
+    threaded::{Back, Build, Built, NativeSession, Threaded},
 };
 use kumi_ai::providers::ProviderId;
 use kumi_common::abort::Signal;
@@ -363,6 +363,79 @@ async fn a_stop_that_comes_before_its_aside_still_stops_it_across_the_thread() {
     .await;
 }
 
+#[tokio::test]
+async fn a_native_host_can_reopen_as_soon_as_it_hears_a_request_panicked() {
+    let lease = Arc::new(());
+    let held = Arc::downgrade(&lease);
+    let mut host = NativeSession::open(answers(Ways { refresh_panics: true, ..Default::default() }), lease).unwrap();
+    assert!(matches!(host.recv().await, Some(Back::Hello { .. })));
+    host.post(op::Refresh {}).unwrap();
+    assert!(matches!(host.recv().await, Some(Back::Fatal(why)) if why.starts_with("the DAW's read went wrong")));
+    assert!(held.upgrade().is_none());
+    assert!(host.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn a_stalled_native_host_is_told_it_fell_behind_and_the_worker_closes() {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let build: Build = Box::new(move |emit| {
+        async move {
+            let mut built = answers(Ways::default())(emit.clone()).await?;
+            tokio::task::spawn_local(async move {
+                for _ in 0..4200 {
+                    emit(SessionEvent::Notice { message: "update".into() });
+                }
+            });
+            built.ending = Some(
+                async move {
+                    let _ = tx.send(());
+                }
+                .boxed_local(),
+            );
+            Ok(built)
+        }
+        .boxed_local()
+    });
+    let lease = Arc::new(());
+    let held = Arc::downgrade(&lease);
+    let mut host = NativeSession::open(build, lease).unwrap();
+    rx.await.expect("the worker shut down without waiting on the host");
+    assert!(matches!(host.recv().await, Some(Back::Hello { .. })));
+    while let Some(update) = host.recv().await {
+        if let Back::Fatal(why) = update {
+            assert!(why.contains("stopped reading"));
+            assert!(held.upgrade().is_none());
+            assert!(host.recv().await.is_none());
+            return;
+        }
+    }
+    panic!("no overflow notice");
+}
+
+#[tokio::test]
+async fn a_native_host_can_stop_asides_even_when_its_requests_are_full() {
+    let mut host = NativeSession::open(answers(Ways::default()), ()).unwrap();
+    assert!(matches!(host.recv().await, Some(Back::Hello { .. })));
+    for id in 0..64 {
+        host.post(op::Aside { id, question: "why?".into() }).unwrap();
+    }
+    assert!(host.post(op::Start {}).is_err());
+    for id in 0..64 {
+        let stop = host.post(op::StopAside { id }).unwrap();
+        let (mut stopped, mut answered) = (false, false);
+        while !(stopped && answered) {
+            let Some(Back::Reply { id: request, reply }) = host.recv().await else { panic!("missing reply") };
+            match reply.unwrap() {
+                Reply::StopAside(()) if request == stop => stopped = true,
+                Reply::Aside(text) if text == "stopped" => answered = true,
+                _ => panic!("unexpected reply"),
+            }
+        }
+    }
+    host.close();
+    assert!(matches!(host.recv().await, Some(Back::Ended { drained: true })));
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn a_jobs_details_come_for_the_one_watched() {
     local(async {
@@ -446,11 +519,12 @@ async fn what_is_still_under_way_as_the_thread_ends_has_its_grace_and_no_more() 
     local(async {
         let threaded = Threaded::spawn(answers(Ways { close_hangs: true, ..Default::default() })).await.unwrap();
         let session: Rc<dyn SessionHandle> = threaded.clone();
-        // A close that never finishes, left under way.
-        session.tell(op::Close {}.into());
-        let began = std::time::Instant::now();
+        // A close that never finishes, with a caller still waiting on the reply.
+        let mut closing = std::pin::pin!(session.op(op::Close {}));
+        assert!(futures::poll!(&mut closing).is_pending());
         assert!(!threaded.close_thread().await, "something was still under way");
-        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        assert!(!threaded.close_thread().await, "a second caller hears the same outcome");
+        assert!(closing.now_or_never().expect("the caller heard the thread ended").is_err());
     })
     .await;
 }

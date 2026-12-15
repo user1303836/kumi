@@ -318,6 +318,18 @@ async fn the_index_made_again_from_the_files_is_the_one_kept() {
     other.save(A, "mv66me0m3fa91c", &said("make the bass wider, and mono below 120 Hz", 50)).await.unwrap();
     let row = store.all().await.unwrap().into_iter().find(|r| r.id == "mv66me0m3fa91c").unwrap();
     assert_eq!((row.saved_at, row.pinned, row.set.as_deref()), (50, true, Some("Night Drive")));
+    // Another window names the project independently of the baseline. Even a rename in the same file system tick
+    // must show when listing, and saving a conversation must keep the new name in the index too.
+    let place = dir.path().join(A).join("place.json");
+    other.note_place(A, kumi_types::daw::DawId::Ableton, "Early Light").await.unwrap();
+    assert_eq!(store.list(A).await.unwrap()[0].set.as_deref(), Some("Early Light"));
+    let written = std::fs::metadata(&place).unwrap().modified().unwrap();
+    std::fs::write(&place, r#"{"version":1,"name":"First Light"}"#).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&place).unwrap().set_modified(written).unwrap();
+    store.save(A, "mv66me0m3fa91c", &said("listen again", 60)).await.unwrap();
+    assert_eq!(entries(&std::fs::read_to_string(&file).unwrap())["places"][A]["name"], "First Light");
+    std::fs::remove_file(&place).unwrap();
+    assert_eq!(store.list(A).await.unwrap()[0].set.as_deref(), Some("Night Drive"));
 }
 
 #[tokio::test(flavor = "current_thread")]

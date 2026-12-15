@@ -8,7 +8,7 @@
 //! this way can have its session anywhere else.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
     task::Context,
@@ -493,6 +493,7 @@ pub struct InProcess {
 pub struct HandleSide {
     this: Weak<HandleSide>,
     on_event: RefCell<Option<Rc<dyn Fn(SessionEvent)>>>,
+    closed: Cell<bool>,
     /// The asides under way, by id, and what stops each.
     asides: RefCell<HashMap<u32, Signal>>,
     /// The same for /slots' fetches and checks.
@@ -506,6 +507,7 @@ impl HandleSide {
         Rc::new_cyclic(|this| HandleSide {
             this: this.clone(),
             on_event: RefCell::new(None),
+            closed: Cell::new(false),
             asides: RefCell::new(HashMap::new()),
             slots: RefCell::new(HashMap::new()),
             sign_ins: RefCell::new(HashMap::new()),
@@ -585,6 +587,16 @@ impl HandleSide {
     /// [`op::StopSignIn`].
     pub fn stop_sign_in(&self, id: u32) {
         under_way(&self.sign_ins, id).cancel();
+    }
+    /// These requests have their own signals, independent of the turn the session stops as it closes.
+    fn close(&self) {
+        self.closed.set(true);
+        self.on_event.take();
+        for requests in [&self.asides, &self.slots, &self.sign_ins] {
+            for signal in requests.take().into_values() {
+                signal.cancel();
+            }
+        }
     }
 }
 
@@ -699,6 +711,13 @@ impl Session {
     /// Answers `op`. Every request has its arm here, so a new one doesn't build until the session answers it.
     pub async fn answer(&self, op: Op, side: &HandleSide) -> Result<Reply, RuntimeError> {
         let session = self;
+        // A posted request can first run after the session has closed. Starting a job then
+        // would miss the shutdown interrupt, and a queued edit could outlive its window.
+        // After the last save, the terminal still reads the conversation id for the resume hint
+        // and for restarting after an update.
+        if side.closed.get() && !matches!(op, Op::Close(_) | Op::ConversationNow(_)) {
+            return Err(RuntimeError::plain("Kumi's session has ended"));
+        }
         match op {
             Op::AudioStatus(request) => {
                 answered(request, |op::AudioStatus {}| async move {
@@ -786,7 +805,10 @@ impl Session {
             }
             Op::StopAside(request) => answered(request, |op::StopAside { id }| async move { Ok(side.stop_aside(id)) }).await,
             Op::Cancel(request) => answered(request, |op::Cancel {}| async move { session.cancel().await }).await,
-            Op::Close(request) => answered(request, |op::Close {}| async move { session.close().await }).await,
+            Op::Close(request) => {
+                side.close();
+                answered(request, |op::Close {}| async move { session.close().await }).await
+            }
             Op::Undo(request) => answered(request, |op::Undo { id }| async move { session.undo(id.as_deref()).await }).await,
             Op::TakeBackPlan(request) => answered(request, |op::TakeBackPlan {}| async move { session.take_back_plan().await }).await,
             Op::TakeBack(request) => answered(request, |op::TakeBack { to }| async move { session.take_back(to).await }).await,

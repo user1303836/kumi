@@ -245,16 +245,12 @@ async fn write_private(path: &Path, text: &str) -> io::Result<()> {
     file.flush().await
 }
 
-/// A log's bytes as text, in place when they're UTF-8 (a copy, with U+FFFD, only when they aren't).
-fn text_of(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
-}
-
 fn as_io(error: serde_json::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
-async fn read_header(file: &Path) -> Option<Header> {
+/// Read the header and the entries through the same handle, even if a learner replaces the file meanwhile.
+async fn open_log(file: &Path) -> Option<(Header, tokio::fs::File)> {
     let mut handle = tokio::fs::File::open(file).await.ok()?;
     let mut buffer = vec![0u8; 512];
     let mut filled = 0;
@@ -272,10 +268,8 @@ async fn read_header(file: &Path) -> Option<Header> {
     let version = value.get("version")?.as_f64()?;
     let generation = value.get("generation")?.as_str()?.to_string();
     let created = value.get("created").and_then(Value::as_i64).unwrap_or(0);
-    if version.fract() != 0.0 || version < 0.0 || version > u32::MAX as f64 {
-        return Some(Header { kumi_library, version: u32::MAX, generation, created });
-    }
-    Some(Header { kumi_library, version: version as u32, generation, created })
+    let version = if version.fract() != 0.0 || version < 0.0 || version > u32::MAX as f64 { u32::MAX } else { version as u32 };
+    Some((Header { kumi_library, version, generation, created }, handle))
 }
 
 /// A log of entries of one kind, at one version: an older version's log is started afresh.
@@ -292,24 +286,13 @@ impl<T: LogEntry> Log<T> {
         Log { file: file.into(), kind: kind.to_string(), version, entry: PhantomData }
     }
 
-    fn is_mine(&self, header: &Option<Header>) -> bool {
-        header.as_ref().is_some_and(|header| header.kumi_library == self.kind && header.version == self.version)
-    }
-
     /// What stands in the log now, by path.
     pub async fn load(&self) -> Entries<T> {
-        let header = read_header(&self.file).await;
-        if !self.is_mine(&header) {
+        let mut reader = LogReader::new(&self.file, &self.kind, self.version);
+        if reader.read(true).await.is_err() {
             return Entries::new();
         }
-        let text = tokio::fs::read(&self.file).await.map(text_of).unwrap_or_default();
-        let mut entries = Entries::new();
-        let body = match text.find('\n') {
-            Some(at) => &text[at + 1..],
-            None => &text,
-        };
-        apply_lines(body, &mut entries);
-        entries
+        reader.entries
     }
 
     /// Add entries (learned, or gone) at the end; a log that isn't this version's is started first.
@@ -317,8 +300,7 @@ impl<T: LogEntry> Log<T> {
         if entries.is_empty() {
             return Ok(());
         }
-        let header = read_header(&self.file).await;
-        if !self.is_mine(&header) {
+        if !open_log(&self.file).await.is_some_and(|(header, _)| header.kumi_library == self.kind && header.version == self.version) {
             self.write(std::iter::empty()).await?;
         }
         let mut text = String::new();
@@ -524,7 +506,7 @@ fn apply_lines<T: LogEntry>(text: &str, entries: &mut Entries<T>) {
 }
 
 /// What a reader's refresh found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Refreshed {
     pub changed: bool,
     pub reloaded: bool,
@@ -539,71 +521,82 @@ pub struct LogReader<T> {
     pub version: u32,
     generation: Option<String>,
     offset: u64,
+    /// Work already applied, still to report if a caller stopped waiting between chunks.
+    pending: Refreshed,
     pub entries: Entries<T>,
 }
 
 impl<T: LogEntry> LogReader<T> {
     pub fn new(file: impl Into<PathBuf>, kind: &str, version: u32) -> Self {
-        LogReader { file: file.into(), kind: kind.to_string(), version, generation: None, offset: 0, entries: Entries::new() }
+        LogReader {
+            file: file.into(),
+            kind: kind.to_string(),
+            version,
+            generation: None,
+            offset: 0,
+            pending: Refreshed::default(),
+            entries: Entries::new(),
+        }
     }
 
     pub async fn refresh(&mut self) -> io::Result<Refreshed> {
-        let header = read_header(&self.file).await;
-        let Some(header) = header.filter(|header| header.kumi_library == self.kind && header.version == self.version) else {
-            let had = !self.entries.is_empty();
+        self.read(false).await
+    }
+
+    /// A one-time load can take a valid last line without a newline. A reader following appends must wait for it.
+    async fn read(&mut self, final_line: bool) -> io::Result<Refreshed> {
+        let log = open_log(&self.file).await;
+        let Some((header, mut handle)) = log.filter(|(header, _)| header.kumi_library == self.kind && header.version == self.version)
+        else {
+            let had = self.pending.changed || !self.entries.is_empty();
             self.entries.clear();
             self.generation = None;
             self.offset = 0;
+            self.pending = Refreshed::default();
             return Ok(Refreshed { changed: had, reloaded: had });
         };
-        let size = tokio::fs::metadata(&self.file).await.map(|info| info.len()).unwrap_or(0);
-        let reloaded = self.generation.as_deref() != Some(header.generation.as_str()) || size < self.offset;
-        if reloaded {
+        let size = handle.metadata().await?.len();
+        if self.generation.as_deref() != Some(header.generation.as_str()) || size < self.offset {
             self.entries.clear();
             self.offset = 0;
-            self.generation = Some(header.generation.clone());
+            self.generation = Some(header.generation);
+            self.pending = Refreshed { changed: true, reloaded: true };
         }
-        if size == self.offset {
-            return Ok(Refreshed { changed: reloaded, reloaded });
+        if size > self.offset {
+            handle.seek(SeekFrom::Start(self.offset)).await?;
+            self.apply_chunks(handle, size - self.offset, final_line).await?;
         }
-        let mut handle = tokio::fs::File::open(&self.file).await?;
-        handle.seek(SeekFrom::Start(self.offset)).await?;
-        let mut buffer = vec![0u8; (size - self.offset) as usize];
-        let mut filled = 0;
-        while filled < buffer.len() {
-            let count = handle.read(&mut buffer[filled..]).await?;
+        Ok(std::mem::take(&mut self.pending))
+    }
+
+    /// Keep one chunk and any unfinished line. Commit the offset with the entries, before yielding to the screen.
+    async fn apply_chunks(&mut self, mut input: impl tokio::io::AsyncRead + Unpin, mut left: u64, final_line: bool) -> io::Result<()> {
+        const CHUNK: u64 = 1 << 20;
+        let mut buffer = Vec::with_capacity(left.min(CHUNK) as usize);
+        while left > 0 {
+            let start = buffer.len();
+            let count = (&mut input).take(left.min(CHUNK)).read_to_end(&mut buffer).await?;
             if count == 0 {
                 break;
             }
-            filled += count;
+            left -= count as u64;
+            let end = if final_line && left == 0 {
+                buffer.len()
+            } else {
+                memchr::memrchr(b'\n', &buffer[start..]).map_or(0, |at| start + at + 1)
+            };
+            if end > 0 {
+                let from = if self.offset == 0 { memchr::memchr(b'\n', &buffer[..end]).map_or(0, |at| at + 1) } else { 0 };
+                apply_lines(&String::from_utf8_lossy(&buffer[from..end]), &mut self.entries);
+                self.offset += end as u64;
+                self.pending.changed = true;
+                buffer.drain(..end);
+            }
+            if left > 0 {
+                tokio::task::yield_now().await;
+            }
         }
-        // Only whole lines: one being written now is read next time.
-        let Some(end) = buffer[..filled].iter().rposition(|byte| *byte == b'\n') else {
-            return Ok(Refreshed { changed: reloaded, reloaded });
-        };
-        buffer.truncate(end + 1);
-        let text = text_of(buffer);
-        // The header, skipped where it is.
-        let from = if self.offset == 0 { text.find('\n').map(|at| at + 1).unwrap_or(0) } else { 0 };
-        self.offset += end as u64 + 1;
-        apply_chunked(&text[from..], &mut self.entries).await;
-        Ok(Refreshed { changed: true, reloaded })
-    }
-}
-
-/// Big logs are read a few thousand lines at a time, so the screen keeps drawing meanwhile.
-async fn apply_chunked<T: LogEntry>(text: &str, entries: &mut Entries<T>) {
-    const CHUNK: usize = 1 << 20;
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    while at < bytes.len() {
-        let from = (at + CHUNK).min(bytes.len() - 1);
-        let end = bytes[from..].iter().position(|byte| *byte == b'\n').map(|found| from + found).unwrap_or(bytes.len() - 1);
-        apply_lines(&text[at..=end], entries);
-        at = end + 1;
-        if at < bytes.len() {
-            tokio::task::yield_now().await;
-        }
+        Ok(())
     }
 }
 
@@ -870,6 +863,37 @@ mod tests {
         log.write(std::iter::empty()).await.unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.ends_with("}\n") && text.matches('\n').count() == 1, "{text}");
+    }
+
+    #[tokio::test]
+    async fn stopping_between_chunks_leaves_the_next_refresh_to_finish_the_log() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sounds.jsonl");
+        let log: Log<Sound> = Log::new(&file, "sounds", 1);
+        log.append(&[sound("/a.wav", "kick")]).await.unwrap();
+        let mut reader = LogReader::<Sound>::new(&file, "sounds", 1);
+        reader.refresh().await.unwrap();
+        // A complete line, one spanning chunks and one waiting for its newline.
+        let more = [sound("/b.wav", "hat"), sound("/c.wav", &"音".repeat(400_000)), sound("/d.wav", "tom")]
+            .map(|entry| serde_json::to_string(&entry).unwrap())
+            .join("\n");
+        let mut appending = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        appending.write_all(more.as_bytes()).unwrap();
+        {
+            // A slice always reads immediately, so the first yield is between chunks.
+            let mut applying = std::pin::pin!(reader.apply_chunks(more.as_bytes(), more.len() as u64, false));
+            assert!(futures::poll!(&mut applying).is_pending());
+        }
+        assert_eq!(reader.entries.keys().collect::<Vec<_>>(), ["/a.wav", "/b.wav"]);
+        assert_eq!(reader.refresh().await.unwrap(), Refreshed { changed: true, reloaded: false });
+        assert_eq!(reader.entries.keys().collect::<Vec<_>>(), ["/a.wav", "/b.wav", "/c.wav"]);
+        assert!(!reader.refresh().await.unwrap().changed);
+        let loaded = log.load().await;
+        assert_eq!(loaded.keys().collect::<Vec<_>>(), ["/a.wav", "/b.wav", "/c.wav", "/d.wav"]);
+        appending.write_all(b"\n").unwrap();
+        assert!(reader.refresh().await.unwrap().changed);
+        assert_eq!(found(&reader.entries), found(&loaded));
     }
 
     #[tokio::test]
