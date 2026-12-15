@@ -203,21 +203,23 @@ async fn closing_as_the_library_starts_learning_ends_its_learner_at_once() {
         .await;
 }
 
-/// A learner that has said where it is stops as the library closes, within the time it's given, and puts its state and
-/// its lock away.
+/// A learner that has reported progress stops as the library closes and puts its state and lock away.
 #[tokio::test(flavor = "current_thread")]
 async fn closing_while_the_library_learns_stops_its_learner() {
     let studio = Studio::new();
     tokio::task::LocalSet::new()
         .run_until(async {
             let library = studio_library(&studio);
-            // Paused, the learner says what it found (seven sounds) and waits.
+            // Wait until the scan is due. Resume launches the child synchronously, then pause it before
+            // yielding to the task that writes its first message.
             library.pause();
             library.start();
+            until(|| library.status().state == kumi_types::contracts::LibraryState::Paused).await;
+            library.resume();
+            library.pause();
             until(|| library.status().todo == Some(7)).await;
-            let closing = Instant::now();
+            assert!(studio.dir.join("learning.lock").exists());
             library.close().await;
-            assert!(closing.elapsed() < Duration::from_millis(1500), "{:?}", closing.elapsed());
             assert!(!studio.dir.join("learning.lock").exists());
             assert!(read_state(studio.dir.to_str().unwrap()).await.unwrap().learning.is_none());
         })

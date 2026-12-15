@@ -633,13 +633,13 @@ struct Entry {
     #[serde(flatten)]
     later: serde_json::Map<String, Value>,
 }
-/// A place's Set name, as its baseline said when Kumi read it, with when the baseline was written.
+/// A place's name. Only a name from the legacy baseline carries its modification time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct PlaceName {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     modified: u64,
-    /// What a later Kumi keeps of it, kept as it is until the baseline changes.
+    /// What a later Kumi keeps of it, kept as it is until the name or its source changes.
     #[serde(flatten)]
     later: serde_json::Map<String, Value>,
 }
@@ -763,23 +763,40 @@ impl FileConversationStore {
         names.sort();
         names
     }
-    /// A saved place's name: as `note_place` kept it, else (a Set from before) read from the start of Live's baseline
-    /// (the pages after it can be megabytes).
-    async fn set_name(&self, place: &str) -> Option<String> {
+    /// Another window can write the small place file without touching the baseline, even twice in the same clock tick.
+    /// Cache only the fallback from the baseline, which can be megabytes.
+    async fn set_name(&self, place: &str, known: Option<&PlaceName>) -> (Option<String>, u64) {
         if matches!(self.places.parse(place), Some(Place::Unsaved(_)) | None) {
-            return None;
+            return (None, 0);
         }
-        if let Ok(text) = tokio::fs::read_to_string(self.folder(place).ok()?.join(PLACE_FILE)).await {
+        let Ok(folder) = self.folder(place) else { return (None, 0) };
+        if let Ok(text) = tokio::fs::read_to_string(folder.join(PLACE_FILE)).await {
             if let Some(name) = serde_json::from_str::<PlaceFile>(&text).ok().map(|file| file.name).filter(|name| !trim(name).is_empty()) {
-                return Some(name);
+                return (Some(name), 0);
             }
         }
-        let file = tokio::fs::File::open(self.folder(place).ok()?.join("last-seen.json")).await.ok()?;
+        let baseline = folder.join("last-seen.json");
+        let Ok(metadata) = tokio::fs::metadata(&baseline).await else { return (None, 0) };
+        let modified = stamp_of(&metadata);
+        if let Some(known) = known.filter(|entry| modified != 0 && entry.modified == modified) {
+            return (known.name.clone(), modified);
+        }
+        (Self::baseline_name(&baseline).await, modified)
+    }
+    async fn baseline_name(baseline: &Path) -> Option<String> {
+        let file = tokio::fs::File::open(baseline).await.ok()?;
         let mut start = Vec::with_capacity(16 * 1024);
         file.take(16 * 1024).read_to_end(&mut start).await.ok()?;
         let text = String::from_utf8_lossy(&start);
         let quoted = BASELINE_NAME.captures(&text)?.get(1)?.as_str();
         serde_json::from_str::<String>(quoted).ok().filter(|name| !trim(name).is_empty())
+    }
+    async fn refresh_place(&self, index: &mut Index, place: &str) {
+        let known = index.places.get(place);
+        let (name, modified) = self.set_name(place, known).await;
+        if known.is_none_or(|entry| entry.modified != modified || entry.name != name) {
+            index.places.insert(place.to_owned(), PlaceName { name, modified, later: serde_json::Map::new() });
+        }
     }
     /// A place keeps its current conversation, its 20 newest, the pinned ones, any another Kumi has open, and every one
     /// used in the last `keep_days` days (all of them, at 0): every conversation an earlier Kumi kept, and more.
@@ -1128,19 +1145,11 @@ impl FileConversationStore {
                 index.gone.remove(&oldest);
             }
         }
-        // Each place's Set name, read again when its baseline was written since.
+        // The name of each place with a kept conversation.
         let places: HashSet<String> = index.conversations.keys().filter_map(|key| self.place_of(key).map(|(place, _)| place)).collect();
         index.places.retain(|place, _| places.contains(place));
         for place in places {
-            let modified = match self.folder(&place) {
-                Ok(folder) => tokio::fs::metadata(folder.join("last-seen.json")).await.map(|m| stamp_of(&m)).unwrap_or(0),
-                Err(_) => 0,
-            };
-            if index.places.get(&place).is_some_and(|known| known.modified == modified) {
-                continue;
-            }
-            let name = self.set_name(&place).await;
-            index.places.insert(place, PlaceName { name, modified, later: serde_json::Map::new() });
+            self.refresh_place(&mut index, &place).await;
         }
         if let Some(file) = file.filter(|_| index != before && !(files.is_empty() && index.gone.is_empty())) {
             self.write_index(file, &index).await;
@@ -1179,15 +1188,7 @@ impl FileConversationStore {
             },
         );
         index.gone.remove(id);
-        // The place's Set name, as `index` keeps it: read again when its baseline was written since.
-        let modified = match self.folder(place) {
-            Ok(folder) => tokio::fs::metadata(folder.join("last-seen.json")).await.map(|m| stamp_of(&m)).unwrap_or(0),
-            Err(_) => 0,
-        };
-        if !index.places.get(place).is_some_and(|known| known.modified == modified) {
-            let name = self.set_name(place).await;
-            index.places.insert(place.to_owned(), PlaceName { name, modified, later: serde_json::Map::new() });
-        }
+        self.refresh_place(&mut index, place).await;
         if index != before {
             self.write_index(file, &index).await;
         }
@@ -1509,7 +1510,7 @@ impl ConversationStore for FileConversationStore {
             if let Some((_, name)) = names.iter().find(|(place, _)| *place == hit.place) {
                 hit.set = name.clone();
             } else {
-                let name = self.set_name(&hit.place).await;
+                let (name, _) = self.set_name(&hit.place, None).await;
                 names.push((hit.place.clone(), name.clone()));
                 hit.set = name;
             }

@@ -132,6 +132,8 @@ pub struct Library {
     progress: RefCell<Option<LearnProgress>>,
     saved: RefCell<Option<LibraryState>>,
     paused: Cell<bool>,
+    /// A scan came due during playback. Start it once the DAW stops.
+    deferred: Cell<bool>,
     closed: Cell<bool>,
     timer: RefCell<Option<JoinHandle<()>>>,
     last_told: Cell<i64>,
@@ -164,6 +166,7 @@ pub fn create_library(options: LibraryOptions) -> Rc<Library> {
         progress: RefCell::new(None),
         saved: RefCell::new(None),
         paused: Cell::new(false),
+        deferred: Cell::new(false),
         closed: Cell::new(false),
         timer: RefCell::new(None),
         last_told: Cell::new(0),
@@ -261,7 +264,7 @@ impl Library {
         ));
         let running = progress.as_ref().filter(|p| p.phase != LearnPhase::Done);
         LibraryStatus {
-            state: if running.is_some() {
+            state: if running.is_some() || self.deferred.get() {
                 if self.paused.get() {
                     StatusState::Paused
                 } else {
@@ -327,6 +330,7 @@ impl Library {
             }
         })
     }
+    /// Start learning after the initial delay. The first search builds the index for the DAW that asked for it.
     pub fn start(self: &Rc<Self>) {
         if self.closed.get() {
             return;
@@ -339,7 +343,6 @@ impl Library {
             if let Some(library) = weak.upgrade() {
                 library.timer.borrow_mut().take();
                 library.start_now();
-                let _ = library.sound_index().await;
             }
         }));
     }
@@ -351,7 +354,11 @@ impl Library {
         self.notify();
     }
     pub fn resume(&self) {
-        if !self.paused.replace(false) {
+        if self.closed.get() || !self.paused.replace(false) {
+            return;
+        }
+        if self.deferred.replace(false) {
+            self.start_now();
             return;
         }
         self.tell_child(LearnerMessage::Resume);
@@ -367,6 +374,12 @@ impl Library {
             return;
         }
         cancel_timer(&self.timer);
+        // The learner reads all three logs and walks the folders before it can pause at a file to learn.
+        if self.paused.get() {
+            self.deferred.set(true);
+            self.notify();
+            return;
+        }
         *self.source_cache.borrow_mut() = None;
         let status = self.status();
         *self.progress.borrow_mut() = Some(LearnProgress {
@@ -419,8 +432,13 @@ impl Library {
         *self.learner.borrow_mut() = Some(LearnerHandle { id, input: tx, done, kill, heard, pid });
         let weak = self.weak.clone();
         tokio::task::spawn_local(async move {
+            let starting = weak.clone();
             let writer = tokio::task::spawn_local(async move {
-                while let Some(message) = rx.recv().await {
+                while let Some(mut message) = rx.recv().await {
+                    // Playback may have started between spawning the child and sending its first message.
+                    if let LearnerMessage::Learn { options } = &mut message {
+                        options.paused = starting.upgrade().is_some_and(|library| library.paused.get());
+                    }
                     let text = format!("{}\n", serde_json::to_string(&message).unwrap());
                     if input.write_all(text.as_bytes()).await.is_err() || input.flush().await.is_err() {
                         break;
@@ -532,7 +550,7 @@ impl Library {
         // Another DAW's library is never offered here, even where a folder offered here holds it (a Live Place around
         // Renoise's User Library): what that library's own walk reads stays out of this index.
         let hidden: Vec<Source> = hidden.into_iter().filter(Source::is_daw_library).collect();
-        // Live's when none is known, as `offered_in` reads it: the warm-up's index (built with none) is Live's own.
+        // Live's when none is known, as `offered_in` reads it.
         let key =
             format!("{:?}\n{}", daw.unwrap_or(DawId::Ableton), current.iter().map(|s| s.path.as_str()).collect::<Vec<_>>().join("\n"));
         // While a learn goes on, what it learns shows at most every 3 s; once it's done (its logs written), at once.
@@ -683,6 +701,7 @@ impl Library {
     }
     pub async fn close(&self) {
         self.closed.set(true);
+        self.deferred.set(false);
         cancel_timer(&self.timer);
         cancel_timer(&self.told_timer);
         self.listeners.borrow_mut().clear();

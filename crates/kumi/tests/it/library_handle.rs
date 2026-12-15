@@ -81,7 +81,7 @@ async fn full_library_learns_searches_compares_files_describes_sets_and_remember
             let again = library.sound_index().await.unwrap();
             assert!(Rc::ptr_eq(&known, &again), "unchanged readers retain the in-memory index");
             let live = library.sound_index_in(Some(DawId::Ableton)).await.unwrap();
-            assert!(Rc::ptr_eq(&known, &live), "Live's searches use the index the warm-up built, with no rebuild");
+            assert!(Rc::ptr_eq(&known, &live), "Live's searches reuse the default index");
             let wavetable = result(&tools, "find_presets", json!({"device":"Wavetable"})).await;
             assert_eq!(wavetable["presets"][0]["browser"], "user_library/Presets/Instruments/Wavetable/Rolling Bass.adv");
             let night = result(&tools, "my_sets", json!({"set":"night drive"})).await;
@@ -125,27 +125,36 @@ async fn background_learning_holds_while_paused_notifies_and_closes_native_child
             library.pause();
             library.start();
             wait(|| statuses.borrow().contains(&LibraryState::Paused)).await;
-            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert_eq!(library.status().todo, None, "the scan waits to start until playback stops");
             assert_eq!(library.status().sounds, 0);
+            assert!(!studio.dir.join("learning.lock").exists());
             library.resume();
-            wait(|| library.status().state == LibraryState::Ready).await;
+            assert_eq!(library.status().state, LibraryState::Learning);
+            wait(|| statuses.borrow().contains(&LibraryState::Ready)).await;
             assert_eq!([library.status().sounds, library.status().presets, library.status().sets], [7, 4, 2]);
-            assert!(statuses.borrow().contains(&LibraryState::Learning));
+            assert_eq!(library.sound_indexes_built(), 0, "learning alone needs no search index in the app");
+            let index = library.sound_index_in(Some(DawId::Reaper)).await.unwrap();
+            assert!(index.entries.iter().any(|sound| sound.path.ends_with("Dusty Snare.wav")));
+            assert_eq!(library.sound_indexes_built(), 1);
             unsubscribe();
             let count = statuses.borrow().len();
+            let notified = Rc::new(std::cell::Cell::new(false));
+            let received = notified.clone();
+            let stop = library.on_status(Rc::new(move |_| received.set(true)));
             library.pause();
-            tokio::time::sleep(Duration::from_millis(450)).await;
+            wait(|| notified.get()).await;
             assert_eq!(statuses.borrow().len(), count);
+            stop();
             library.close().await;
-            // A sound the first run didn't learn, so the paused learner has a file to hold at: with nothing left to
-            // learn it finishes at once, paused or not, and Paused can come and go between two looks.
-            put(&studio.extra.join("Late Kick.wav"), fixture::wav(&[fixture::kick(50., 0.2)], 44100));
+            // A pending rescan must not outlive the session.
             let paused = make(&studio, true);
             paused.pause();
             paused.start();
             wait(|| paused.status().state == LibraryState::Paused).await;
             paused.close().await;
-            wait(|| !studio.dir.join("learning.lock").exists()).await;
+            paused.resume();
+            assert_ne!(paused.status().state, LibraryState::Learning);
+            assert!(!studio.dir.join("learning.lock").exists());
         })
         .await;
 }

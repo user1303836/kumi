@@ -5,7 +5,7 @@
 mod common;
 
 use common::{golden, Session};
-use daw_bridge::files::ensure_secret;
+use daw_bridge::files::{ensure_secret, write_discovery};
 use daw_bridge::paths::BridgePaths;
 use daw_bridge::Daw;
 use daw_mcp_server::reaper::simulator::ReaperScript;
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 const FRAME_BOUND: usize = 256 * 1024;
 
 struct Lab {
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
     session: Session,
     script: ReaperScript,
     simulator: Simulator,
@@ -34,7 +34,7 @@ impl Lab {
         let simulator = Simulator::start(config).await.unwrap();
         let mut session = Session::start(Daw::Reaper, home.path());
         session.hide_port(simulator.address().port(), "<port>");
-        Lab { _home: home, session, script, simulator, next_id: 100 }
+        Lab { home, session, script, simulator, next_id: 100 }
     }
 
     async fn tool(&mut self, name: &str, arguments: Value) -> (Value, bool) {
@@ -182,6 +182,26 @@ async fn rows_too_big_even_one_at_a_time_are_refused_in_words() {
     // A snapshot has no page to shrink: it is refused, not passed on.
     let (answer, is_error) = lab.tool("snapshot", json!({})).await;
     assert!(is_error && answer["error"].as_str().unwrap().contains("256 KiB"), "{answer}");
+}
+
+#[tokio::test]
+async fn focus_reuses_the_connection_and_status_counts_instances_opened_since() {
+    let mut lab = Lab::start(3, 0).await;
+    assert_eq!(lab.tool("status", json!({})).await.0["instances"], 1);
+    let dir = BridgePaths::new(lab.home.path(), Daw::Reaper).discovery();
+    let mut second = lab.simulator.discovery();
+    second.resource = "/lab/REAPER portable".into();
+    write_discovery(&dir, &second).unwrap();
+    // A scan removes a stale file, so its presence tells us whether the poll scanned.
+    let mut stale = lab.simulator.discovery();
+    stale.pid = u32::MAX;
+    let stale = write_discovery(&dir, &stale).unwrap();
+    assert!(!lab.tool("focus", json!({})).await.1);
+    assert!(stale.exists());
+    let (status, _) = lab.tool("status", json!({})).await;
+    assert_eq!(status["instances"], 2);
+    assert_eq!(status["resource"], "/lab/REAPER");
+    assert!(!stale.exists());
 }
 
 #[tokio::test]

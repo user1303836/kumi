@@ -67,7 +67,7 @@ pub fn class_for_word(word: &str) -> Option<SoundClass> {
     });
     WORDS.get(&plain_word(word)).copied()
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Measure {
     Brightness,
     Flatness,
@@ -85,6 +85,15 @@ struct Descriptor {
     measure: Measure,
     high: bool,
     says: &'static str,
+}
+impl Descriptor {
+    fn place(self, rank: f64) -> f64 {
+        if self.high {
+            rank
+        } else {
+            1. - rank
+        }
+    }
 }
 fn descriptor(word: &str) -> Option<Descriptor> {
     let (measure, high, says) = match plain_word(word).as_str() {
@@ -623,7 +632,7 @@ impl SoundIndex {
         let folders = query.folders.as_ref();
         let like = query.like.as_ref().map(|like| self.normalized(&like.vector));
         let spread = (2. * self.weights.iter().map(|w| *w as f64 * *w as f64).sum::<f64>()).sqrt();
-        let (mut rows, mut scores, mut closeness) = (vec![], vec![], HashMap::new());
+        let (mut rows, mut scores, mut closeness) = (vec![], vec![], vec![]);
         let mut in_folder: Vec<_> = naming.iter().map(|_| InFolder::unseen()).collect();
         for (row, entry) in self.entries.iter().enumerate() {
             if query.kind.is_some_and(|k| entry.kind != Some(k))
@@ -674,31 +683,33 @@ impl SoundIndex {
                     .sum::<f64>();
                 let close = 100. * (-2. * (distance.sqrt() / spread).powi(2)).exp();
                 score += close;
-                closeness.insert(row, close);
+                closeness.push(close);
             }
             rows.push(row);
             scores.push(score);
         }
-        let ranks: Vec<HashMap<usize, f64>> = describing
-            .iter()
-            .map(|describe| {
+        // Rank each measure once, by position among the matches. Synonyms and opposites share those ranks,
+        // while every word still contributes to the score and reasons in the order asked.
+        let mut ranks = HashMap::new();
+        for describe in &describing {
+            let ranked = ranks.entry(describe.measure).or_insert_with(|| {
                 let mut values: Vec<_> = rows.iter().filter_map(|row| measure_of(&self.entries[*row], describe.measure)).collect();
-                values.sort_by(|a, b| compare(*a, *b));
-                let mut rank = HashMap::new();
-                if values.is_empty() {
-                    return rank;
+                values.sort_unstable_by(|a, b| compare(*a, *b));
+                let last = values.len().saturating_sub(1).max(1) as f64;
+                rows.iter()
+                    .map(|row| {
+                        // Ranks are in [0, 1]. A missing measurement contributes nothing in either direction.
+                        measure_of(&self.entries[*row], describe.measure)
+                            .map_or(-1., |value| values.partition_point(|v| *v < value) as f64 / last)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for (score, &rank) in scores.iter_mut().zip(ranked.iter()) {
+                if rank >= 0. {
+                    *score += describe.place(rank) * 12.;
                 }
-                for (index, row) in rows.iter().enumerate() {
-                    let Some(value) = measure_of(&self.entries[*row], describe.measure) else { continue };
-                    let low = values.partition_point(|v| *v < value);
-                    let place = low as f64 / values.len().saturating_sub(1).max(1) as f64;
-                    let place = if describe.high { place } else { 1. - place };
-                    scores[index] += place * 12.;
-                    rank.insert(*row, place);
-                }
-                rank
-            })
-            .collect();
+            }
+        }
         let mut order: Vec<_> = (0..rows.len()).collect();
         let chosen = if query.random {
             order.shuffle(&mut rand::rng());
@@ -774,9 +785,9 @@ impl SoundIndex {
                             ));
                         }
                     }
-                    for (describe, rank) in describing.iter().zip(&ranks) {
+                    for describe in &describing {
                         if let Some(value) = measure_of(entry, describe.measure) {
-                            if (!indexed || value.is_finite()) && rank.get(&row).copied().unwrap_or(0.) >= 0.6 {
+                            if (!indexed || value.is_finite()) && describe.place(ranks[&describe.measure][at]) >= 0.6 {
                                 why.push(format!(
                                     "{}{}: {}",
                                     if indexed { "measured " } else { "" },
@@ -786,7 +797,7 @@ impl SoundIndex {
                             }
                         }
                     }
-                    let close = closeness.get(&row).copied();
+                    let close = closeness.get(at).copied();
                     if let (Some(close), Some(like)) = (close, &query.like) {
                         if !indexed {
                             why.insert(0, format!("{}% like {}{}", to_string(round(close)), like.name, differences(entry, like)));
@@ -1138,6 +1149,30 @@ mod tests {
             vector: Some(pack_vector(&numbers)),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn repeated_descriptors_rank_only_the_matches_and_keep_ties_and_missing_measurements() {
+        let source = Source { path: "/L".into(), label: "Samples".into(), kind: SourceKind::Folder };
+        let entries = [Some(50.), Some(100.), Some(200.), Some(200.), Some(400.), None]
+            .into_iter()
+            .enumerate()
+            .map(|(i, brightness)| SoundEntry { brightness, seconds: Some(i as f64), ..sound(&format!("/L/{i}.wav"), i as f32) });
+        let index = SoundIndex::of_every_source(entries, &[source]);
+        let mut query = SoundQuery {
+            words: ["dark", "bright", "warm", "dark"].map(str::to_owned).into(),
+            min_seconds: Some(1.),
+            limit: 5,
+            ..Default::default()
+        };
+        let found = index.search_indexed(&query);
+        let scores: Vec<_> = found.hits.iter().map(|hit| (hit.name.as_str(), hit.score, hit.why.len())).collect();
+        assert_eq!(scores, [("1", 36., 3), ("2", 28., 3), ("3", 28., 3), ("4", 12., 1), ("5", 0., 0)]);
+        // A filter skipped the first row. Similarity must still follow each match through the sort.
+        query.like = Some(LikeSound { vector: (0..VECTOR_LENGTH).map(|i| (i + 4) as f64).collect(), ..Default::default() });
+        let found = index.search_indexed(&query);
+        let same = found.hits.iter().find(|hit| hit.name == "4").unwrap();
+        assert_eq!((same.closeness, same.score), (Some(100.), 112.));
     }
 
     /// Every row as the index keeps it (its entry, source, what was prepared, its standardized numbers), and the rest.

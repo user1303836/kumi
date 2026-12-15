@@ -401,10 +401,10 @@ impl Host {
         (instances, gone)
     }
 
-    /// The chosen instance's connection, made if there isn't one, and how many instances run. A DAW whose bridge the host
+    /// The chosen instance's connection, and how many instances were found if it had to be made. A DAW whose bridge the host
     /// starts has it started first, if the DAW runs, without the lock on the connection held: other calls go on. The
     /// call's waits for its bridge share one deadline.
-    async fn connected(&self, pick: &Pick) -> Result<(tokio::sync::MutexGuard<'_, Option<Current>>, usize), String> {
+    async fn connected(&self, pick: &Pick) -> Result<(tokio::sync::MutexGuard<'_, Option<Current>>, Option<usize>), String> {
         let deadline = self.spawn.as_ref().map(Spawn::deadline);
         let mut gone = false;
         loop {
@@ -423,16 +423,19 @@ impl Host {
     }
 
     /// Makes `current` the chosen instance's connection: the one already connected if it fits the pick, else the only
-    /// running one, the one the pick names, or the newest. Returns how many instances run, or why none can be used.
-    async fn ensure_connected(&self, current: &mut Option<Current>, pick: &Pick) -> Result<usize, Unconnected> {
+    /// running one, the one the pick names, or the newest. Only status needs a fresh count on an existing connection.
+    async fn ensure_connected(&self, current: &mut Option<Current>, pick: &Pick) -> Result<Option<usize>, Unconnected> {
         let reusable = current.as_ref().is_some_and(|open| {
             !open.client.is_closed()
                 && pick.pid.is_none_or(|pid| pid == open.pid)
                 && pick.resource.as_ref().is_none_or(|r| *r == open.resource)
                 && pick.started.is_none_or(|started| started == open.started_ms)
         });
-        let (alive, _, _) = self.instances();
-        if !reusable {
+        if reusable {
+            // FOCUS polls several times a second. Leave discovery files alone while the connection serves the pick.
+            Ok(None)
+        } else {
+            let (alive, _, _) = self.instances();
             let secret = self.secret().map_err(Unconnected::Why)?;
             // (a pick that matches nothing leaves the connection there is: the calls without a pick go on using it)
             let Some(discovery) = alive.iter().find(|discovery| pick.matches(discovery)) else {
@@ -459,8 +462,8 @@ impl Host {
                 Some(Err(why)) => return Err(Unconnected::Why(why)),
                 None => return Err(Unconnected::Gone),
             }
+            Ok(Some(alive.len()))
         }
-        Ok(alive.len())
     }
 
     /// The bridge's events go on to the MCP client while this connection lasts.
@@ -520,7 +523,7 @@ impl Host {
             "resource": open.resource,
             "project": identity.project,
             "busy": false,
-            "instances": alive.max(1),
+            "instances": alive.unwrap_or_else(|| self.instances().0.len()).max(1),
         });
         match open.client.request("status", json!({}), STATUS_TIMEOUT).await {
             Ok(status) => {

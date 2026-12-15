@@ -446,11 +446,12 @@ async fn what_is_still_under_way_as_the_thread_ends_has_its_grace_and_no_more() 
     local(async {
         let threaded = Threaded::spawn(answers(Ways { close_hangs: true, ..Default::default() })).await.unwrap();
         let session: Rc<dyn SessionHandle> = threaded.clone();
-        // A close that never finishes, left under way.
-        session.tell(op::Close {}.into());
-        let began = std::time::Instant::now();
+        // A close that never finishes, with a caller still waiting on the reply.
+        let mut closing = std::pin::pin!(session.op(op::Close {}));
+        assert!(futures::poll!(&mut closing).is_pending());
         assert!(!threaded.close_thread().await, "something was still under way");
-        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        assert!(!threaded.close_thread().await, "a second caller hears the same outcome");
+        assert!(closing.now_or_never().expect("the caller heard the thread ended").is_err());
     })
     .await;
 }

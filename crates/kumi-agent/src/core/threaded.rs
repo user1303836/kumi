@@ -12,7 +12,7 @@ use crate::core::{
     view::BodyKind,
 };
 use async_trait::async_trait;
-use futures::future::LocalBoxFuture;
+use futures::future::{FutureExt, LocalBoxFuture, Shared};
 use kumi_ai::providers::ProviderId;
 use kumi_types::{contracts::LibraryStatus, errors::RuntimeError};
 use std::{
@@ -265,7 +265,7 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
     };
     let local = tokio::task::LocalSet::new();
     let sends = back.clone();
-    local.block_on(&runtime, async move {
+    let finished = local.block_on(&runtime, async move {
         let back = sends;
         let core = Rc::new(Core {
             back: back.clone(),
@@ -284,7 +284,7 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
             Ok(built) => built,
             Err(error) => {
                 let _ = back.send(Back::Fatal(error.message()));
-                return;
+                return false;
             }
         };
         // What the handle says of its own (an aside's words, a sign-in's code) goes back as the session's events do.
@@ -313,19 +313,21 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
             }
         }
         // The front end has let go: what the session does as it ends, while it's whole (and never longer than it may).
-        if let Some(ending) = ending {
-            let _ = tokio::time::timeout(ENDING, ending).await;
-        }
+        let finished = match ending {
+            Some(ending) => tokio::time::timeout(ENDING, ending).await.is_ok(),
+            None => true,
+        };
         // Then the session goes (it holds where its events go, which holds this side: let go of it here, or neither
         // would ever drop).
         core.serving.borrow_mut().take();
+        finished
     });
     // What's still under way (a save, the log's last lines) is given its grace, as the front end's thread gives its own;
     // then the thread ends, and says whether everything finished in it.
     let began = Instant::now();
     let drained = runtime.block_on(async { tokio::time::timeout(GRACE, local).await.is_ok() });
     runtime.shutdown_timeout(GRACE.saturating_sub(began.elapsed()));
-    let _ = back.send(Back::Ended { drained });
+    let _ = back.send(Back::Ended { drained: finished && drained });
 }
 
 /// The front end's side of a session on its own thread.
@@ -348,8 +350,8 @@ pub struct Threaded {
     ended: RefCell<Option<String>>,
     /// The front end let the thread end ([`Threaded::close_thread`]): its end is no surprise.
     closing: Cell<bool>,
-    /// Whether everything under way finished as the thread ended, once it has.
-    thread_end: RefCell<Option<oneshot::Receiver<bool>>>,
+    /// Everyone waiting for shutdown sees the same result, even if the first caller stops waiting.
+    thread_end: Shared<oneshot::Receiver<bool>>,
 }
 
 impl Threaded {
@@ -403,7 +405,7 @@ impl Starting {
             on_fatal: RefCell::new(None),
             ended: RefCell::new(None),
             closing: Cell::new(false),
-            thread_end: RefCell::new(Some(thread_end)),
+            thread_end: thread_end.shared(),
         });
         tokio::task::spawn_local(pump(Rc::downgrade(&threaded), back, threaded.heard.clone(), ended));
         Ok(threaded)
@@ -426,11 +428,14 @@ impl Threaded {
     pub async fn close_thread(&self) -> bool {
         self.closing.set(true);
         self.down.borrow_mut().take();
-        let thread_end = self.thread_end.borrow_mut().take();
-        match thread_end {
-            // (a moment over both, for the thread's own last steps)
-            Some(thread_end) => matches!(tokio::time::timeout(ENDING + GRACE + Duration::from_millis(500), thread_end).await, Ok(Ok(true))),
-            None => true,
+        // A moment over both, for the thread's own last steps. Even if it never says it's ended, nobody waits
+        // indefinitely for a reply.
+        match tokio::time::timeout(ENDING + GRACE + Duration::from_millis(500), self.thread_end.clone()).await {
+            Ok(Ok(drained)) => drained,
+            _ => {
+                self.waiting.borrow_mut().clear();
+                false
+            }
         }
     }
     fn id(&self) -> u64 {
@@ -475,7 +480,6 @@ impl Threaded {
 /// whoever waits for it. A reply is handed over only once everything sent before it was. What came before anything
 /// listened is handed over first once something does (`heard`).
 async fn pump(threaded: Weak<Threaded>, mut back: mpsc::UnboundedReceiver<Back>, heard: Rc<Notify>, ended: oneshot::Sender<bool>) {
-    let mut ended = Some(ended);
     let why = loop {
         let message = tokio::select! {
             biased;
@@ -498,11 +502,16 @@ async fn pump(threaded: Weak<Threaded>, mut back: mpsc::UnboundedReceiver<Back>,
             }
             Some(Back::Fatal(why)) => break why,
             Some(Back::Ended { drained }) => {
-                if let Some(ended) = ended.take() {
-                    let _ = ended.send(drained);
-                }
+                // Every reply that made it was delivered first. Drop the remaining senders so their callers
+                // hear the session ended, even while the front end keeps its handle.
+                threaded.waiting.borrow_mut().clear();
+                let _ = ended.send(drained);
+                return;
             }
-            None if threaded.closing.get() => return,
+            None if threaded.closing.get() => {
+                threaded.waiting.borrow_mut().clear();
+                return;
+            }
             None => break "Kumi's session ended unasked".to_string(),
         }
     };
