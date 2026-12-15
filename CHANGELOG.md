@@ -3,6 +3,25 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.83 — 2026-12-14
+
+Ships with bridge 1.0.108, as 1.24.82 did.
+
+- Ask Kumi to describe a mix or track at the start of a judged run. Meters decide what stays, without
+  sending audio for each change.
+- Kumi can check up to four tracks for the likely source of a harsh or resonant peak.
+- Live's judged runs steer edits into undoable tools and check for missing clip backups before
+  cutting.
+- Kumi can recover a stale Live reference when it finds one exact match, and suggests loadable Browser
+  items when a device can't be found.
+- Set rack chain levels in dB and single device parameters in the units Live displays.
+- Setup explains when only an older Live is installed and stops before installing the Remote Script.
+- Kumi reads plans a model sends as a JSON list inside a string.
+- A masking estimate stays between 0% and 100%.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
 ## 1.24.82 — 2026-12-10
 
 Ships with bridge 1.0.108, which Live loads when it restarts. After updating, Kumi offers to quit Live
