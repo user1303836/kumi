@@ -711,8 +711,9 @@ impl Session {
     /// Answers `op`. Every request has its arm here, so a new one doesn't build until the session answers it.
     pub async fn answer(&self, op: Op, side: &HandleSide) -> Result<Reply, RuntimeError> {
         let session = self;
-        // The task for a side request may first run after the task that closed the session.
-        if side.closed.get() && matches!(op, Op::Aside(_) | Op::Slots(_) | Op::SignInChatgpt(_)) {
+        // A posted request can first run after the session has closed. Starting a job then
+        // would miss the shutdown interrupt, and a queued edit could outlive its window.
+        if side.closed.get() && !matches!(op, Op::Close(_)) {
             return Err(RuntimeError::plain("Session is closed"));
         }
         match op {

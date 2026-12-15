@@ -524,8 +524,8 @@ async fn desktop_streams_an_answer_before_its_reply_and_can_open_again_after_shu
     session.close();
     assert!(session.post(op::Start {}).is_err());
     let mut closed = false;
-    while let Some(update) = session.recv().await {
-        match update {
+    loop {
+        match session.recv().await.expect("missing shutdown confirmation") {
             Update::Snapshot(snapshot) => closed |= snapshot.status.state == TurnState::Closed,
             Update::Ended { drained } => {
                 assert!(drained && closed);
@@ -535,12 +535,13 @@ async fn desktop_streams_an_answer_before_its_reply_and_can_open_again_after_shu
             _ => {}
         }
     }
-    assert!(closed);
+    assert!(session.recv().await.is_none());
     // Invalid settings fail on the worker and free the process slot too.
     let mut bad = f.env.clone();
     bad.insert("KUMI_MODEL".into(), "invalid".into());
     let mut failed = open(Target::Chat, bad).unwrap();
     assert!(matches!(failed.recv().await, Some(Update::Fatal(why)) if why.contains("KUMI_MODEL")));
+    assert!(failed.recv().await.is_none());
     let mut again = open(Target::Chat, f.env.clone()).unwrap();
     again.close();
     while let Some(update) = again.recv().await {

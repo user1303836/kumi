@@ -59,53 +59,46 @@ pub fn open(target: Target, env: Env) -> Result<Session, RuntimeError> {
     }
     let lease = Lease;
     kumi_types::version::set(crate::KUMI_VERSION);
-    Session::open(Box::new(move |emit| {
-        async move {
-            let (daw, bridge) = match target {
-                Target::Chat => (DawId::Ableton, None),
-                Target::Daw(id) => {
-                    let provider = crate::daw::provider(id).ok_or_else(|| RuntimeError::plain("Unknown DAW"))?;
-                    let path = provider.bridge_config(&env).ok_or_else(|| {
-                        RuntimeError::plain(format!("Set up Kumi's bridge for {} before connecting.", provider.profile().words.app))
-                    })?;
-                    (id, Some(path))
-                }
-            };
-            let inference = load_inference_config(&env)?;
-            let settings_file = load_settings_file(&env)?;
-            let settings = read_settings(&settings_file);
-            let mut secrets = secrets(&env);
-            add_credentials(&inference, &mut secrets).await;
-            let recipe = Recipe {
-                daw,
-                env,
-                inference,
-                settings_file,
-                settings,
-                secrets,
-                keeps: bridge.is_some(),
-                taken_up: None,
-                learn: bridge.is_some(),
-                full_screen: true,
-                absent_words: None,
-                bridge: Arc::new(Mutex::new(bridge)),
-            };
-            let (mut built, notice) = build_session(recipe, Answers::default(), emit.clone()).await?;
-            if let Some(message) = notice {
-                emit(SessionEvent::Notice { message });
-            }
-            let ending = built.ending.take();
-            built.ending = Some(
-                async move {
-                    if let Some(ending) = ending {
-                        ending.await;
+    Session::open(
+        Box::new(move |emit| {
+            async move {
+                let (daw, bridge) = match target {
+                    Target::Chat => (DawId::Ableton, None),
+                    Target::Daw(id) => {
+                        let provider = crate::daw::provider(id).ok_or_else(|| RuntimeError::plain("Unknown DAW"))?;
+                        let path = provider.bridge_config(&env).ok_or_else(|| {
+                            RuntimeError::plain(format!("Set up Kumi's bridge for {} before connecting.", provider.profile().words.app))
+                        })?;
+                        (id, Some(path))
                     }
-                    drop(lease);
+                };
+                let inference = load_inference_config(&env)?;
+                let settings_file = load_settings_file(&env)?;
+                let settings = read_settings(&settings_file);
+                let mut secrets = secrets(&env);
+                add_credentials(&inference, &mut secrets).await;
+                let recipe = Recipe {
+                    daw,
+                    env,
+                    inference,
+                    settings_file,
+                    settings,
+                    secrets,
+                    keeps: bridge.is_some(),
+                    taken_up: None,
+                    learn: bridge.is_some(),
+                    full_screen: true,
+                    absent_words: None,
+                    bridge: Arc::new(Mutex::new(bridge)),
+                };
+                let (built, notice) = build_session(recipe, Answers::default(), emit.clone()).await?;
+                for message in [notice, kumi_ai::auth::store::unprotected_notice()].into_iter().flatten() {
+                    emit(SessionEvent::Notice { message });
                 }
-                .boxed_local(),
-            );
-            Ok(built)
-        }
-        .boxed_local()
-    }))
+                Ok(built)
+            }
+            .boxed_local()
+        }),
+        lease,
+    )
 }

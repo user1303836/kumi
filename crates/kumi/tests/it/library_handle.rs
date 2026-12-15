@@ -184,6 +184,13 @@ async fn unknown_folders_are_saved_and_learned_and_reference_cancellation_stops_
             .await;
             assert!(measured.unwrap_err().is_aborted());
             library.close().await;
+
+            // Opening the map first asks where the sounds are before it asks for an index.
+            let reopened = make(&studio, false);
+            assert!(reopened.sources().await.iter().any(|source| source.path == downloads.to_string_lossy()));
+            let index = reopened.sound_index().await.unwrap();
+            assert!(index.entries.iter().any(|sound| sound.path.ends_with("New Kick.wav")));
+            reopened.close().await;
         })
         .await;
 }

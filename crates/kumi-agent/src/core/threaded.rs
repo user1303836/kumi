@@ -19,6 +19,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -119,6 +120,7 @@ enum Down {
     /// The job whose details the front end shows (None: none now).
     Watch {
         job: Option<u32>,
+        _permit: Option<tokio::sync::OwnedSemaphorePermit>,
     },
 }
 
@@ -145,9 +147,38 @@ pub enum Back {
     },
 }
 
+/// The terminal drains its own channel. A native host might stop consuming updates while
+/// the session is still working. Never block the worker (which must be able to cancel), or
+/// let the window continue on silently missing events. Reserve one final slot to report it.
+#[derive(Clone)]
+enum Output {
+    Terminal(mpsc::UnboundedSender<Back>),
+    Native { updates: mpsc::Sender<Back>, commands: mpsc::WeakUnboundedSender<Down> },
+}
+impl Output {
+    fn send(&self, update: Back) {
+        match self {
+            Self::Terminal(tx) => {
+                let _ = tx.send(update);
+            }
+            Self::Native { updates, commands } => {
+                // All sends come from the worker thread.
+                if updates.capacity() == 1 && !matches!(update, Back::Ended { .. } | Back::Fatal(_)) {
+                    let _ = updates.try_send(Back::Fatal("The desktop stopped reading Kumi's updates. The session is closing.".into()));
+                    if let Some(tx) = commands.upgrade() {
+                        let _ = tx.send(Down::Shutdown);
+                    }
+                } else {
+                    let _ = updates.try_send(update);
+                }
+            }
+        }
+    }
+}
+
 thread_local! {
     /// On the session's thread: where a panic there goes.
-    static PANICS: RefCell<Option<mpsc::UnboundedSender<Back>>> = const { RefCell::new(None) };
+    static PANICS: RefCell<Option<Output>> = const { RefCell::new(None) };
 }
 
 /// Once in a process, before its first session's thread: a panic on a session's thread goes to its front end as the
@@ -174,14 +205,14 @@ pub fn session_panicked(info: &std::panic::PanicHookInfo) -> bool {
         let said =
             info.payload().downcast_ref::<&str>().map(|said| said.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned());
         let at = info.location().map(|at| format!(" ({}:{})", at.file(), at.line())).unwrap_or_default();
-        let _ = back.send(Back::Fatal(format!("{}{at}", said.as_deref().unwrap_or("it stopped"))));
+        back.send(Back::Fatal(format!("{}{at}", said.as_deref().unwrap_or("it stopped"))));
         true
     })
 }
 
 /// The session's side: what it sends back, and what its reads said last.
 struct Core {
-    back: mpsc::UnboundedSender<Back>,
+    back: Output,
     /// The session's handle in this thread, once built (what comes before goes once it's ready).
     serving: RefCell<Option<Rc<dyn SessionHandle>>>,
     early: RefCell<Vec<SessionEvent>>,
@@ -199,7 +230,7 @@ impl Core {
         let now = Snapshot::read(&*handle);
         if self.last.borrow().as_ref() != Some(&now) {
             *self.last.borrow_mut() = Some(now.clone());
-            let _ = self.back.send(Back::Snapshot(now));
+            self.back.send(Back::Snapshot(now));
         }
     }
     fn event(self: &Rc<Self>, event: SessionEvent) {
@@ -208,12 +239,12 @@ impl Core {
             return;
         }
         self.reads_changed();
-        let _ = self.back.send(Back::Event(event));
+        self.back.send(Back::Event(event));
         self.job_soon();
     }
     fn reply(self: &Rc<Self>, id: u64, reply: Result<Reply, RuntimeError>) {
         self.reads_changed();
-        let _ = self.back.send(Back::Reply { id, reply });
+        self.back.send(Back::Reply { id, reply });
         self.job_soon();
     }
     /// The watched job's details, read once after the events and replies under way (a step's output streams by
@@ -234,16 +265,18 @@ impl Core {
         let now = self.watched.get().and_then(|id| Some((id, handle.job(id)?)));
         if *self.last_job.borrow() != now {
             *self.last_job.borrow_mut() = now.clone();
-            let _ = self.back.send(Back::Job(now));
+            self.back.send(Back::Job(now));
         }
     }
 }
 
 /// The session's thread: its own runtime, the session built, then its requests served until the handle goes.
-fn session_thread(build: Build, down: mpsc::UnboundedReceiver<Down>, back: mpsc::UnboundedSender<Back>) {
+fn session_thread(build: Build, down: mpsc::UnboundedReceiver<Down>, back: Output, guard: impl Send) {
     PANICS.with(|panics| *panics.borrow_mut() = Some(back.clone()));
     let _let_go = LetGo;
-    serve(build, down, back);
+    let end = serve(build, down, back.clone());
+    drop(guard);
+    back.send(end);
 }
 
 /// Lets go of where a panic went while the thread is whole, as `serve` returns or a panic unwinds it: the last sender's
@@ -257,18 +290,13 @@ impl Drop for LetGo {
     }
 }
 
-fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::UnboundedSender<Back>) {
+fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: Output) -> Back {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
-        Err(error) => {
-            let _ = back.send(Back::Fatal(format!("its thread couldn't start: {error}")));
-            return;
-        }
+        Err(error) => return Back::Fatal(format!("its thread couldn't start: {error}")),
     };
     let local = tokio::task::LocalSet::new();
-    let sends = back.clone();
     let finished = local.block_on(&runtime, async move {
-        let back = sends;
         let core = Rc::new(Core {
             back: back.clone(),
             serving: RefCell::new(None),
@@ -282,18 +310,12 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
             let core = core.clone();
             Rc::new(move |event| core.event(event))
         };
-        let Built { session: handle, ending } = match build(emit.clone()).await {
-            Ok(built) => built,
-            Err(error) => {
-                let _ = back.send(Back::Fatal(error.message()));
-                return false;
-            }
-        };
+        let Built { session: handle, ending } = build(emit.clone()).await?;
         // What the handle says of its own (an aside's words, a sign-in's code) goes back as the session's events do.
         handle.listen(emit);
         let snapshot = Snapshot::read(&*handle);
         *core.last.borrow_mut() = Some(snapshot.clone());
-        let _ = back.send(Back::Hello { capabilities: handle.capabilities(), snapshot });
+        back.send(Back::Hello { capabilities: handle.capabilities(), snapshot });
         *core.serving.borrow_mut() = Some(handle.clone());
         for event in std::mem::take(&mut *core.early.borrow_mut()) {
             core.event(event);
@@ -305,6 +327,7 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
                 Down::Shutdown => {
                     let close = handle.send(op::Close {}.into());
                     closed = matches!(tokio::time::timeout(Duration::from_secs(6), close).await, Ok(Ok(_)));
+                    core.reads_changed();
                     break;
                 }
                 Down::Op { id, op } => {
@@ -314,7 +337,7 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
                         core.reply(id, reply);
                     });
                 }
-                Down::Watch { job } => {
+                Down::Watch { job, .. } => {
                     core.watched.set(job);
                     core.job_now();
                 }
@@ -328,14 +351,17 @@ fn serve(build: Build, mut down: mpsc::UnboundedReceiver<Down>, back: mpsc::Unbo
         // Then the session goes (it holds where its events go, which holds this side: let go of it here, or neither
         // would ever drop).
         core.serving.borrow_mut().take();
-        closed && finished
+        Ok::<_, RuntimeError>(closed && finished)
     });
     // What's still under way (a save, the log's last lines) is given its grace, as the front end's thread gives its own;
     // then the thread ends, and says whether everything finished in it.
     let began = Instant::now();
     let drained = runtime.block_on(async { tokio::time::timeout(GRACE, local).await.is_ok() });
     runtime.shutdown_timeout(GRACE.saturating_sub(began.elapsed()));
-    let _ = back.send(Back::Ended { drained: finished && drained });
+    match finished {
+        Ok(finished) => Back::Ended { drained: finished && drained },
+        Err(error) => Back::Fatal(error.message()),
+    }
 }
 
 /// The front end's side of a session on its own thread.
@@ -371,14 +397,23 @@ impl Threaded {
     /// The thread that builds the session, started now: the front end's thread does what doesn't need the session
     /// meanwhile, then waits for it with [`Starting::ready`].
     pub fn start(build: Build) -> Result<Starting, RuntimeError> {
-        hook_panics();
         let (down, down_rx) = mpsc::unbounded_channel();
         let (back_tx, back) = mpsc::unbounded_channel();
+        Self::launch(build, down_rx, Output::Terminal(back_tx), ())?;
+        Ok(Starting { down, back })
+    }
+    fn launch(
+        build: Build,
+        down_rx: mpsc::UnboundedReceiver<Down>,
+        back_tx: Output,
+        guard: impl Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        hook_panics();
         std::thread::Builder::new()
             .name("kumi-session".into())
-            .spawn(move || session_thread(build, down_rx, back_tx))
+            .spawn(move || session_thread(build, down_rx, back_tx, guard))
             .map_err(|error| RuntimeError::plain(format!("its thread couldn't start: {error}")))?;
-        Ok(Starting { down, back })
+        Ok(())
     }
 }
 
@@ -393,16 +428,20 @@ pub struct Starting {
 /// Only an in-process, trusted front end should have this handle (requests include access to files and sign-in).
 pub struct NativeSession {
     down: Option<mpsc::UnboundedSender<Down>>,
-    back: mpsc::UnboundedReceiver<Back>,
+    back: Option<mpsc::Receiver<Back>>,
+    watches: Arc<tokio::sync::Semaphore>,
     next: u64,
     pending: usize,
 }
 
 impl NativeSession {
     /// Start the same worker used by the terminal. Its first update is Hello or Fatal.
-    pub fn open(build: Build) -> Result<Self, RuntimeError> {
-        let Starting { down, back } = Threaded::start(build)?;
-        Ok(Self { down: Some(down), back, next: 1, pending: 0 })
+    /// The worker holds guard through its final drain, releasing it before reporting the result.
+    pub fn open(build: Build, guard: impl Send + 'static) -> Result<Self, RuntimeError> {
+        let (down, commands) = mpsc::unbounded_channel();
+        let (updates, back) = mpsc::channel(4097);
+        Threaded::launch(build, commands, Output::Native { updates, commands: down.downgrade() }, guard)?;
+        Ok(Self { down: Some(down), back: Some(back), next: 1, pending: 0, watches: Arc::new(tokio::sync::Semaphore::new(8)) })
     }
 
     /// Post without waiting. Match the returned number to Back::Reply. Close always goes through
@@ -412,7 +451,20 @@ impl NativeSession {
         if matches!(op, Op::Close(_)) {
             return Err(RuntimeError::plain("Use close() to end the session and its worker."));
         }
-        if self.pending >= 64 {
+        // Leave room to interrupt work even if all normal requests are still waiting.
+        let control = matches!(
+            op,
+            Op::Cancel(_)
+                | Op::StopJob(_)
+                | Op::StopSlots(_)
+                | Op::StopAside(_)
+                | Op::StopSignIn(_)
+                | Op::StopLoop(_)
+                | Op::StopGoal(_)
+                | Op::StopDaw(_)
+        );
+        let limit = if control { 72 } else { 64 };
+        if self.pending >= limit {
             return Err(RuntimeError::plain("Read pending replies before sending more requests."));
         }
         let id = self.next;
@@ -424,7 +476,8 @@ impl NativeSession {
 
     /// Receive details of one background job as it changes, or stop watching.
     pub fn watch_job(&self, job: Option<u32>) -> Result<(), RuntimeError> {
-        self.send(Down::Watch { job })
+        let permit = self.watches.clone().try_acquire_owned().map_err(|_| RuntimeError::plain("Job watch requests are still pending."))?;
+        self.send(Down::Watch { job, _permit: Some(permit) })
     }
 
     fn send(&self, message: Down) -> Result<(), RuntimeError> {
@@ -438,12 +491,14 @@ impl NativeSession {
     /// Receive in order, including snapshots before the events and replies they describe. Safe to
     /// race against a UI command in select. Fatal and Ended finish all unanswered requests.
     pub async fn recv(&mut self) -> Option<Back> {
-        let update = self.back.recv().await?;
+        let update = self.back.as_mut()?.recv().await.unwrap_or_else(|| Back::Fatal("Kumi's session stopped unexpectedly".into()));
         match &update {
             Back::Reply { .. } => self.pending -= 1,
             Back::Fatal(_) | Back::Ended { .. } => {
                 self.close();
-                self.back.close();
+                // Closing the receiver would still deliver a buffered tail (e.g. Ended after a
+                // failed build). Fatal and Ended are both terminal, even for a slow consumer.
+                self.back.take();
             }
             _ => {}
         }
@@ -631,7 +686,7 @@ impl SessionHandle for Threaded {
     /// The job's details, once its thread has sent them: asking for another job's watches that one instead.
     fn job(&self, id: u32) -> Option<JobDetail> {
         if self.watched.replace(Some(id)) != Some(id) {
-            self.send_down(Down::Watch { job: Some(id) });
+            self.send_down(Down::Watch { job: Some(id), _permit: None });
         }
         self.job.borrow().as_ref().filter(|(at, _)| *at == id).map(|(_, detail)| detail.clone())
     }
@@ -639,7 +694,7 @@ impl SessionHandle for Threaded {
     fn unwatch_job(&self) {
         if self.watched.take().is_some() {
             self.job.borrow_mut().take();
-            self.send_down(Down::Watch { job: None });
+            self.send_down(Down::Watch { job: None, _permit: None });
         }
     }
     fn can_background(&self) -> bool {

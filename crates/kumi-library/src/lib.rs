@@ -232,15 +232,7 @@ impl Library {
         }
         let mut options = self.options.sources.clone().unwrap_or_default();
         if options.approved_folders.is_none() {
-            options.folders = Some(
-                self.options
-                    .folders
-                    .clone()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .chain(self.remembered.borrow().clone().unwrap_or_default())
-                    .collect(),
-            );
+            options.folders = Some(self.options.folders.clone().unwrap_or_default().into_iter().chain(self.remembering().await).collect());
         }
         let daws = self.options.daws;
         let Ok(sources) = tokio::task::spawn_blocking(move || sources::library_sources(daws, &options)).await else {
@@ -541,7 +533,6 @@ impl Library {
     }
     /// The sounds offered in a session with this DAW: a DAW's own library only in that DAW (Live's when none is known).
     pub async fn sound_index_in(&self, daw: Option<DawId>) -> Result<Rc<SoundIndex>, RuntimeError> {
-        self.remembering().await;
         // One check and build at a time. The model's first searches come together (a kick, a snare, a hat, a perc),
         // and each used to find no index and build its own from the whole log: four at once took four times one.
         let _building = self.building.lock().await;

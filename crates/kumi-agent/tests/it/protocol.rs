@@ -97,6 +97,9 @@ async fn closing_stops_side_requests_and_keeps_queued_ones_from_starting() {
             }));
             assert!(futures::poll!(&mut asking).is_pending());
             let queued = session.answer(op::Slots { id: 5, words: String::new() }.into(), &side);
+            let job = session.answer(op::RunJobAgain { id: 3 }.into(), &side);
+            session.answer(op::Close {}.into(), &side).await.unwrap();
+            assert!(job.await.is_err(), "queued jobs are rejected before dispatch");
             session.answer(op::Close {}.into(), &side).await.unwrap();
             asking.now_or_never().expect("closing stopped the aside").unwrap();
             assert!(heard.borrow().is_empty(), "no late words reach the closed window");

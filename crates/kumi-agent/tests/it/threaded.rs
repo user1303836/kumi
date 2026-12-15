@@ -9,7 +9,7 @@ use kumi_agent::core::{
     contracts::*,
     jobs::{JobDetail, JobStatus},
     protocol::{cloud_provider, op, provider_name, Capabilities, HandleSide, ModelsView, Op, Reply, SessionHandle},
-    threaded::{Build, Built, Threaded},
+    threaded::{Back, Build, Built, NativeSession, Threaded},
 };
 use kumi_ai::providers::ProviderId;
 use kumi_common::abort::Signal;
@@ -361,6 +361,64 @@ async fn a_stop_that_comes_before_its_aside_still_stops_it_across_the_thread() {
         assert_eq!(answer.expect("stopped").unwrap(), "stopped");
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_stalled_native_host_is_told_it_fell_behind_and_the_worker_closes() {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let build: Build = Box::new(move |emit| {
+        async move {
+            let mut built = answers(Ways::default())(emit.clone()).await?;
+            tokio::task::spawn_local(async move {
+                for _ in 0..4200 {
+                    emit(SessionEvent::Notice { message: "update".into() });
+                }
+            });
+            built.ending = Some(
+                async move {
+                    let _ = tx.send(());
+                }
+                .boxed_local(),
+            );
+            Ok(built)
+        }
+        .boxed_local()
+    });
+    let mut host = NativeSession::open(build, ()).unwrap();
+    rx.await.expect("the worker shut down without waiting on the host");
+    assert!(matches!(host.recv().await, Some(Back::Hello { .. })));
+    while let Some(update) = host.recv().await {
+        if let Back::Fatal(why) = update {
+            assert!(why.contains("stopped reading"));
+            assert!(host.recv().await.is_none());
+            return;
+        }
+    }
+    panic!("no overflow notice");
+}
+
+#[tokio::test]
+async fn a_native_host_can_stop_asides_even_when_its_requests_are_full() {
+    let mut host = NativeSession::open(answers(Ways::default()), ()).unwrap();
+    assert!(matches!(host.recv().await, Some(Back::Hello { .. })));
+    for id in 0..64 {
+        host.post(op::Aside { id, question: "why?".into() }).unwrap();
+    }
+    assert!(host.post(op::Start {}).is_err());
+    for id in 0..64 {
+        let stop = host.post(op::StopAside { id }).unwrap();
+        let (mut stopped, mut answered) = (false, false);
+        while !(stopped && answered) {
+            let Some(Back::Reply { id: request, reply }) = host.recv().await else { panic!("missing reply") };
+            match reply.unwrap() {
+                Reply::StopAside(()) if request == stop => stopped = true,
+                Reply::Aside(text) if text == "stopped" => answered = true,
+                _ => panic!("unexpected reply"),
+            }
+        }
+    }
+    host.close();
+    assert!(matches!(host.recv().await, Some(Back::Ended { drained: true })));
 }
 
 #[tokio::test(flavor = "current_thread")]
