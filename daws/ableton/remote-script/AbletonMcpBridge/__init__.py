@@ -439,6 +439,31 @@ def _windows_owner_controlled(path: Path) -> bool | None:
             pass
 
 
+def _willington_matrix(live: Any, runtime: Any) -> dict[str, Any] | None:
+    """Reject unsupported versions before identity() touches ctypes or a component imports it (#1356)."""
+    app = live.Application.get_application()
+    version = (app.get_version_string() if callable(getattr(app, "get_version_string", None))
+               else f"{app.get_major_version()}.{app.get_minor_version()}.{app.get_bugfix_version()}")
+    if not callable(getattr(runtime, "select", None)):
+        # Standalone packages predating the matrix were built for Live 12.
+        if version.startswith("12."):
+            return None
+        raise ValueError(f"no Willington compatibility matrix for Live {version}")
+
+    # Use the same matrix as resolve(), including when a standalone runtime takes precedence.
+    matrix = json.loads(Path(runtime.__file__).with_name("matrix.json").read_text())
+    platform = {"darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
+    if matrix["schema"] != 1:
+        raise ValueError("unsupported Willington matrix schema")
+    for row in matrix["profiles"]:
+        if row["status"] != "validated" or row["platform"] != platform:
+            continue
+        # Live may omit the build or beta suffix. Only select() can authorize an exact match.
+        if row["version"] == version or row["version"].startswith((version + " ", version + "b")):
+            return matrix
+    raise ValueError(f"no validated Willington profile for {platform} Live {version}")
+
+
 class _WillingtonProvider:
     """Optional owner of separately installed, exact-build native adapters.
 
@@ -495,11 +520,15 @@ class _WillingtonProvider:
             if willington_runtime is not None:
                 _keep_willington_identity(willington_runtime)
 
+            matrix = _willington_matrix(Live, willington_runtime)
+
             def install_component(component, module):
                 if component in getattr(Live, "_kumi_willington_unavailable_components", ()):
                     return None
                 from importlib import import_module
                 try:
+                    if matrix is not None:
+                        willington_runtime.select(matrix, willington_runtime.identity(), component)
                     return import_module(module).install()
                 except unavailable as error:
                     # A no-profile refusal precedes native loading/patching and cannot
