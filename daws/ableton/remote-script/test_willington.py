@@ -542,6 +542,19 @@ class ProviderTests(unittest.TestCase):
                     for label, component in zip(fixture.labels[1:], fixture.components[1:]):
                         self.assertEqual(fixture.calls.count((label, 'uninstall')), 0 if component == refused else 2)
 
+    def test_live_13_beta_31_skips_native_imports_on_mac(self):
+        with _provider_fixture({'followActions': True, 'deviceTools': True, 'rackZones': True,
+                                'editing': True, 'enableWrites': True}) as fixture:
+            app = types.SimpleNamespace(get_version_string=lambda: version)
+            fixture.live.Application = types.SimpleNamespace(get_application=lambda: app)
+            with patch.object(sys, 'platform', 'darwin'):
+                for version in ('13.0b31', '13.0b31 (2026-12-11_99c611f95e)'):
+                    with patch('importlib.import_module') as load:
+                        self.assert_closed(fixture, fixture.construct())
+                        load.assert_not_called()
+                version = '12.4.17'
+                self.assertIs(fixture.construct().follow, fixture.follow)
+
     def test_all_typed_refusals_log_zero_active_and_zero_writable_providers(self):
         with _provider_fixture({'followActions': True, 'deviceTools': True,
                                 'rackZones': True, 'enableWrites': True}) as fixture:

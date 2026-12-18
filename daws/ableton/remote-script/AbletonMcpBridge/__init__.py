@@ -466,6 +466,12 @@ class _WillingtonProvider:
             if not isinstance(config, dict) or not required <= set(config) <= required | {"rackZones", "editing"} or type(config["version"]) is not int or config["version"] != 1 or any(type(config[key]) is not bool for key in ("followActions", "deviceTools", "enableWrites")) or any(type(config.get(key, False)) is not bool for key in ("rackZones", "editing")):
                 raise ValueError("invalid extension configuration")
             import Live
+            # On macOS Live 13.0b31 can hang importing a Willington component,
+            # before its exact-build check runs. Leave the ordinary bridge running.
+            if sys.platform == "darwin" and hasattr(Live, "Application"):
+                version = getattr(Live.Application.get_application(), "get_version_string", None)
+                if callable(version) and version().partition(" ")[0] == "13.0b31":
+                    raise ValueError("native bindings disabled on macOS Live 13.0b31 (#1356)")
             if getattr(Live, "_kumi_willington_owner", None) is not None:
                 raise ValueError("native extension already owned")
             if getattr(Live, "_willington_native_library", None) is not None and not getattr(Live, "_kumi_willington_registered", False):
