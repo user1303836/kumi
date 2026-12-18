@@ -3,6 +3,19 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.85 — 2026-12-17
+
+Ships with bridge 1.0.109, which Live loads when it restarts. After updating, Kumi offers to quit Live
+(it asks to save first) and opens it again with the new bridge; or run `kumi bridge` with Live closed.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
+### Bridge 1.0.109
+
+- Kumi skips unsupported Willington components before loading them, preventing a startup freeze on
+  Live 13.0b31 for macOS.
+
 ## 1.24.84 — 2026-12-14
 
 Ships with bridge 1.0.108, as 1.24.83 did.
