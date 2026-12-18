@@ -548,7 +548,9 @@ class ProviderTests(unittest.TestCase):
     def test_validate_before_importing_native_components(self):
         import importlib
         vendor = Path(__file__).resolve().parents[3] / 'vendor' / 'willington'
-        with patch.object(sys, 'path', [str(vendor), *sys.path]), patch.dict(sys.modules):
+        # The packaged vendor tree must stay byte-for-byte clean, including untracked files.
+        with (patch.object(sys, 'dont_write_bytecode', True), patch.dict(sys.modules),
+              patch.object(sys, 'path', [str(vendor), *sys.path])):
             sys.modules.pop('WillingtonRuntime', None)
             runtime = importlib.import_module('WillingtonRuntime')
         row = dict(status='validated', platform='macos', architecture='arm64', source_sha256='a' * 64,
