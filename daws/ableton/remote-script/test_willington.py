@@ -273,6 +273,9 @@ class _ProviderFixture:
         self.path = root / 'willington.json'
         self.mapper = types.SimpleNamespace()
         self.live = types.ModuleType('Live')
+        self.version = '12.4.17'
+        self.live.Application = types.SimpleNamespace(get_application=lambda: types.SimpleNamespace(
+            get_version_string=lambda: self.version))
         self.chain_class = type('Chain', (), {})
         self.device_class = type('Device', (), {})
         self.live.Chain = types.SimpleNamespace(Chain=self.chain_class)
@@ -542,18 +545,43 @@ class ProviderTests(unittest.TestCase):
                     for label, component in zip(fixture.labels[1:], fixture.components[1:]):
                         self.assertEqual(fixture.calls.count((label, 'uninstall')), 0 if component == refused else 2)
 
-    def test_live_13_beta_31_skips_native_imports_on_mac(self):
-        with _provider_fixture({'followActions': True, 'deviceTools': True, 'rackZones': True,
-                                'editing': True, 'enableWrites': True}) as fixture:
-            app = types.SimpleNamespace(get_version_string=lambda: version)
-            fixture.live.Application = types.SimpleNamespace(get_application=lambda: app)
-            with patch.object(sys, 'platform', 'darwin'):
-                for version in ('13.0b31', '13.0b31 (2026-12-11_99c611f95e)'):
-                    with patch('importlib.import_module') as load:
-                        self.assert_closed(fixture, fixture.construct())
+    def test_validate_before_importing_native_components(self):
+        import importlib
+        vendor = Path(__file__).resolve().parents[3] / 'vendor' / 'willington'
+        with patch.object(sys, 'path', [str(vendor), *sys.path]), patch.dict(sys.modules):
+            sys.modules.pop('WillingtonRuntime', None)
+            runtime = importlib.import_module('WillingtonRuntime')
+        row = dict(status='validated', platform='macos', architecture='arm64', source_sha256='a' * 64,
+                   version='12.4.15b4 (build)', components=['WillingtonBindings'])
+        config = dict(followActions=True, deviceTools=True, rackZones=True, editing=True, enableWrites=True)
+        with _provider_fixture(config, {'WillingtonRuntime': runtime}) as fixture, patch.object(sys, 'platform', 'darwin'):
+            runtime.__file__ = str(fixture.root / '__init__.py')
+            matrix = fixture.root / 'matrix.json'
+            matrix.write_text(json.dumps({'schema': 1, 'profiles': [row]}))
+            with patch.object(runtime, 'identity') as identify, patch('importlib.import_module') as load:
+                for fixture.version in ('13.0b31 (build)', '13.0b32', '14.0', '12.4.15b5'):
+                    self.assert_closed(fixture, fixture.construct())
+                identify.assert_not_called()
+                load.assert_not_called()
+
+        for version, reported, matches in [('12.4.15b4', '12.4.15', True), ('13.0.1b3', '13.0.1b3', True),
+                                           ('13.0.1b3', '13.0.1b3', False)]:
+            with (self.subTest(reported=reported, matches=matches),
+                  _provider_fixture(config, {'WillingtonRuntime': runtime}) as fixture,
+                  patch.object(sys, 'platform', 'darwin')):
+                fixture.version = reported
+                runtime.__file__ = str(fixture.root / '__init__.py')
+                profile = dict(row, version=version + ' (build)')
+                (fixture.root / 'matrix.json').write_text(json.dumps({'schema': 1, 'profiles': [profile]}))
+                runtime.identity = lambda: dict(profile, version=reported, source_sha256=('a' if matches else 'b') * 64)
+                with patch('importlib.import_module', wraps=importlib.import_module) as load:
+                    provider = fixture.construct()
+                    if matches:
+                        load.assert_called_once_with('WillingtonBindings')
+                        self.assertIs(provider.follow, fixture.follow)
+                    else:
                         load.assert_not_called()
-                version = '12.4.17'
-                self.assertIs(fixture.construct().follow, fixture.follow)
+                    self.assertIsNone(provider.devices)
 
     def test_all_typed_refusals_log_zero_active_and_zero_writable_providers(self):
         with _provider_fixture({'followActions': True, 'deviceTools': True,
@@ -622,6 +650,12 @@ class ProviderTests(unittest.TestCase):
         for runtime in (None, types.ModuleType('WillingtonRuntime')):
             with self.subTest(runtime=runtime), _provider_fixture({'followActions': True,
                     'deviceTools': True, 'rackZones': True, 'enableWrites': True}, {'WillingtonRuntime': runtime}) as fixture:
+                fixture.version = '13.0b32'
+                with patch('importlib.import_module') as load:
+                    self.assert_closed(fixture, fixture.construct())
+                    load.assert_not_called()
+                fixture.logs.clear()
+                fixture.version = '12.4.17'
                 provider = fixture.construct()
                 self.assertIs(fixture.live._kumi_willington_owner, provider)
                 for label in fixture.labels:
