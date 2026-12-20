@@ -1,7 +1,7 @@
   Kumi  ·  Night Drive                                                                                                                                  ● Live
 
                                                                                                                   ╭─ FOCUS ────────────────────────────────────╮
-╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↓ 58 more ─╮            │ Night Drive                                │
+╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↓ 59 more ─╮            │ Night Drive                                │
 │                                                                                                    │            │ Your selection will show here              │
 │  Send and steer                                                                                    │            │                                            │
 │    enter               Send. While Kumi works, it reads your message after the step under way      │            │                                            │
@@ -14,13 +14,14 @@
 │                        draft                                                                       │            │                                            │
 │    ctrl+v              Add the picture on the clipboard to your next message; files dragged in go  │            │                                            │
 │                        with it too                                                                 │            │                                            │
+│    f3                  Review attached files and remove one from the draft                         │            │                                            │
 │    backspace           In an empty box, take back the last file added                              │            │                                            │
 │                                                                                                    │            │                                            │
 │  Move around                                                                                       │            │                                            │
 │    page up  page down  Scroll the conversation; the mouse wheel too (over the tabs, it scrolls     │            │                                            │
-│                        them)                                                                       │            │                                            │
-│    ctrl+home           The start of the conversation                                               │            ├─ HISTORY ──────────────────────────────────┤
-│    ctrl+end            Back to the latest                                                          │            │ Nothing changed yet                        │
+│                        them)                                                                       │            ├─ HISTORY ──────────────────────────────────┤
+│    ctrl+home           The start of the conversation                                               │            │ Nothing changed yet                        │
+│    ctrl+end            Back to the latest                                                          │            │                                            │
 │    ctrl+o              Follow the conversation live or read earlier steps and answers. /           │            │                                            │
 │                        searches, { } jump between requests, [ prints to scrollback, v opens your   │            │                                            │
 │                        editor                                                                      │            │                                            │
@@ -32,7 +33,6 @@
 │    ctrl+\              Below 100 columns, open or close the drawer; at full width, put the side    │            │                                            │
 │                        pane away or bring it back; below 24 rows, the same for the two-line strip  │            │                                            │
 │    shift+tab           Into the tabs (HISTORY), then on to the next: ↑↓ and page up/down move,     │            │                                            │
-│                        esc or tab comes back                                                       │            │                                            │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────╯            │                                            │
                                                                                                                   │                                            │
 ╭─────────────────────────────────────────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮ │                                            │

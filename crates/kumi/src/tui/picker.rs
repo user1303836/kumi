@@ -25,6 +25,8 @@ pub struct PickerItem {
     pub value: Option<String>,
     /// More words typing finds it by, not shown (a conversation's first request, under its name).
     pub words: Option<String>,
+    /// One line below the choices for the full path of the highlighted item.
+    pub preview: Option<String>,
     /// On the item Enter sends: the producer moved to it or typed its number, rather than taking the default.
     pub chosen: bool,
 }
@@ -44,6 +46,8 @@ impl PickerItem {
 pub struct PickerOptions {
     pub filterable: bool,
     pub hint: Option<String>,
+    /// Draft files accept full paths as filters. Enter detaches the selected file.
+    pub files: bool,
     /// Answers to Kumi's question: a number picks one (Enter sends it), and other typing goes to the input box.
     pub answers: bool,
     /// Ctrl-F chooses the selected item another way (in /model: makes it the fallback).
@@ -113,6 +117,10 @@ impl Picker {
         self.chosen = false;
     }
 
+    pub(super) fn values(&self) -> impl Iterator<Item = &str> {
+        self.items.iter().filter_map(|item| item.value.as_deref())
+    }
+
     /// Swap the items (a list finished loading), keeping the chosen one when it's still there.
     pub fn set_items(&mut self, items: Vec<PickerItem>) {
         let chosen = self.selected().and_then(|item| item.value.clone());
@@ -151,7 +159,7 @@ impl Picker {
                 heading.map(|heading| heading.label.as_str()).unwrap_or(""),
                 item.label,
                 item.detail.as_deref().unwrap_or(""),
-                item.value.as_deref().unwrap_or(""),
+                item.preview.as_deref().or(item.value.as_deref()).unwrap_or(""),
                 item.words.as_deref().unwrap_or("")
             )
             .to_lowercase();
@@ -226,8 +234,10 @@ impl Picker {
             return;
         }
         self.filter.extend(text.chars().filter(|c| !c.is_control()));
-        if let Some((end, _)) = self.filter.grapheme_indices(true).nth(40) {
-            self.filter.truncate(end);
+        if !self.options.files {
+            if let Some((end, _)) = self.filter.grapheme_indices(true).nth(40) {
+                self.filter.truncate(end);
+            }
         }
         self.index = 0;
     }

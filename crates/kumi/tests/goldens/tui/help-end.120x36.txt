@@ -1,7 +1,7 @@
   Kumi  ·  Night Drive                                                                                          ● Live
 
                                                                                 ╭─ FOCUS ──────────────────────────────╮
-╭─ Keys and commands ───────────────────────────────────────────── ↑ 82 more ─╮ │ Night Drive                          │
+╭─ Keys and commands ───────────────────────────────────────────── ↑ 83 more ─╮ │ Night Drive                          │
 │                                                                             │ │ Your selection will show here        │
 │                        to fill, enter to run, esc to close                  │ │                                      │
 │    @                   Name a track, a device, a sound, a palette or a      │ │                                      │

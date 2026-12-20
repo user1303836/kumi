@@ -414,6 +414,7 @@ pub const ACTIONS: &[Action] = &[
     act("composer.send", &[InBox], &["ctrl?+enter"], "Send; while Kumi works, it reads it after the step under way"),
     act("composer.new-line", &[InBox], &["ctrl+alt?+shift?+j", "alt+ctrl?+shift?+enter", "shift+ctrl?+enter"], "A new line"),
     // In an empty box with files added, any backspace takes the last one back first.
+    act("composer.files", &[InBox], &["f3"], "Review the files attached to the draft"),
     act("composer.take-back-file", &[InBox], &["any+backspace"], "In an empty box, take back the last file added"),
     act(
         "composer.cut-word",

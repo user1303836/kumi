@@ -1062,6 +1062,12 @@ impl TuiApp {
     /// Keep the file name and its remove button visible even beside the DAW in a narrow terminal.
     pub(super) fn draw_attachments(&self, screen: &mut Screen, x: i32, y: i32, width: i32) {
         let files = self.0.state.borrow().attachments.clone();
+        if files.len() > 1 && width < 28 {
+            let full = self.keys_hint(&[(&[], &format!("{} files", files.len())), (&["composer.files"], "review")]);
+            let end = screen.put(x, y, &truncate(&full, width), &st::ACCENT);
+            self.hit(x, y, end - x, |app| app.open_files(None));
+            return;
+        }
         let mut column = screen.put(x, y, "with ", &st::FAINT);
         for (index, file) in files.iter().enumerate() {
             let details = format!(" · {} · {}", super::super::attach::kind_of(file), super::super::attach::size_of(file.bytes));
@@ -1071,7 +1077,9 @@ impl TuiApp {
             let room = x + width - column;
             let budget = room - text_width(&more) - 2;
             if index > 0 && text_width(&name).min(32) + text_width(&details) > budget {
-                screen.put(column, y, &truncate(&format!("+{left} more"), room), &st::FAINT);
+                let end = screen.put(column, y, &truncate(&format!("+{left} more"), room), &st::ACCENT);
+                let path = file.path.clone();
+                self.hit(column, y, end - column, move |app| app.open_files(Some(&path)));
                 return;
             }
             let label = truncate(&name, budget.clamp(3, 32));
@@ -1082,10 +1090,7 @@ impl TuiApp {
             let at = column + 1;
             screen.put(at, y, "×", &st::FAINT);
             let path = file.path.clone();
-            self.hit(at, y, 1, move |app| {
-                app.0.state.borrow_mut().attachments.retain(|a| a.path != path);
-                app.0.scheduler.request();
-            });
+            self.hit(at, y, 1, move |app| app.detach(&path));
             column = at + 4;
         }
     }

@@ -186,6 +186,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | Ctrl-G | 在 VISUAL 或 EDITOR 指定的你自己的编辑器中打开草稿（在窗口中打开的编辑器需要等待窗口关闭：`code --wait`）。保存的内容会回到输入框，Ctrl-- 可撤销 |
 | Ctrl-S | 把草稿连同附件放到一边；输入框为空时按 Ctrl-S 取回（输入框有文字时两者互换） |
 | Ctrl-T | 用说话代替打字：再按一次停止，或按住说话。你说的话会出现在光标处；Enter 立即停止并发送，Esc 放弃 |
+| F3 | 按 F3 或单击 `+N more` 查看草稿附件。可按文件名、文件夹、类型或大小筛选。按 Enter 从草稿中移除所选附件，原文件会保留。按 Esc 原样返回 |
 | Ctrl-V | 把剪贴板中的图片（比如截图）添加到下一条消息；拖进窗口的文件也会这样添加 |
 | `@` | 准确地指代一样东西：音轨、设备、乐器，或你的声音、调色板、技巧。在 `@` 后输入即可找到，按 Tab 或 Enter 放入所选（`@Drums`），Kumi 收到的正是那一个。Backspace 会整个删除它；↑ 和 Ctrl-G 会把它还原为文字，需要重新指代 |
 | 长段粘贴 | 超过 10 行或 1,000 个字符的粘贴会成为一个整体，例如 `[pasted 41 lines]`：Backspace 会整个删除它，Kumi 收到全部内容，对话中显示这个块和第一行的开头。Kumi 工作时暂存的消息、用 Alt-↑ 取回的、停止后放回的，以及用 ↑ 或 Ctrl-R 找回的，都保持为块。一条消息最多 256 KB：更长的会在输入框下方提示，按 Enter 它仍留在框中。历史文件只保留长消息的前 4,096 个字符，以 `…` 结尾；用 ↑ 可找回本次运行中的完整历史记录。Ctrl-R 会预览粘贴内容中匹配文本的上下文。若历史记录隐藏了敏感信息，↑ 和 Ctrl-R 只会恢复脱敏后的文本 |
@@ -231,7 +232,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 
 | 位置 | 动作与 Kumi 自己的按键 |
 | --- | --- |
-| 输入框 | `composer.send`（enter）、`composer.send-after`（Kumi 工作时的 tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.take-back-file`（输入框为空时的 backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
+| 输入框 | `composer.send`（enter）、`composer.send-after`（Kumi 工作时的 tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.files`（f3）、`composer.take-back-file`（输入框为空时的 backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
 | Kumi | `app.stop`（esc）、`app.take-back`（输入框为空时的 esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（f1）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | 窗格 | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）；标签页里有 `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）；设备树里有 `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
 | `/` 和 `@` 菜单 | `menu.up`、`menu.down`、`list.page-up`、`list.page-down`、`menu.complete`（tab）、`menu.run`（enter；在 `@` 中与 tab 一样放入选中的那一项）、`menu.close`（esc） |

@@ -1,7 +1,7 @@
   Kumi  ·  Night Drive                                                  ● Live
 
 
-╭─ Keys and commands ────────────────────────────────────────────── ↑ 87 more ─╮
+╭─ Keys and commands ────────────────────────────────────────────── ↑ 88 more ─╮
 │                                                                              │
 │    ctrl+f              Search the help by key, command or description        │
 │    f2                  Open settings without losing the draft                │

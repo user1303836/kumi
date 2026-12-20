@@ -589,6 +589,51 @@ case!(dragged_files_go_with_the_next_message, async {
     h.has("/no/such/file.png");
     h.close().await;
 });
+case!(draft_files_distinguish_hidden_attachments_without_losing_text_or_deleting_the_original, async {
+    let dir = tempfile::tempdir().unwrap();
+    let create = |folder: &str, name: &str, bytes| {
+        let folder = dir.path().join("alternate mixes with a long shared prefix").join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(name);
+        std::fs::write(&file, vec![7u8; bytes]).unwrap();
+        file
+    };
+    let first = create("First", "take.png", 100);
+    let second = create("Second", "take.png", 200);
+    let third = create("Third", "bus.png", 300);
+    let h = Harness::new(58, 20);
+    h.start().await;
+    h.connect();
+    h.type_text(&format!("\x1b[200~'{}' '{}' '{}'\x1b[201~mix draft", first.display(), second.display(), third.display())).await;
+    let lines = h.screen();
+    let row = lines.iter().position(|l| l.contains("+2 more")).unwrap();
+    h.type_text(&click(&lines, row, "+2 more")).await;
+    h.wait_for("Draft files").await;
+    h.has(&std::path::Path::new("Second").join("take.png").to_string_lossy());
+    h.type_text("\x1b[200~private-token\x1b[201~").await;
+    h.has("[redacted]");
+    assert!(!has(&h.screen(), "private-token"));
+    h.type_text("\x15Third").await;
+    h.has(&std::path::Path::new("Third").join("bus.png").to_string_lossy());
+    h.escape().await;
+    h.wait_until_hidden("Draft files").await;
+    h.resize(24, 8);
+    h.wait_for("3 files").await;
+    h.type_text("\x1bOR").await;
+    h.wait_for(&std::path::Path::new("First").join("take.png").to_string_lossy()).await;
+    h.type_text(&format!("\x1b[200~{}\x1b[201~", second.display())).await;
+    h.has(&std::path::Path::new("Second").join("take.png").to_string_lossy());
+    h.wait_for("enter remove").await;
+    h.resize(58, 20);
+    h.wait_for(&std::path::Path::new("Second").join("take.png").to_string_lossy()).await;
+    h.type_text("\r").await;
+    h.wait_until_hidden("Draft files").await;
+    h.has("mix draft");
+    assert!(second.is_file());
+    h.type_text("\r").await;
+    h.wait_for_call("submit-with:mix draft [take.png image/png 100, bus.png image/png 300]").await;
+    h.close().await;
+});
 case!(queued_messages_take_only_their_own_files_and_leave_the_next_draft_alone, async {
     let dir = tempfile::tempdir().unwrap();
     let drag = |name: &str| {
@@ -627,9 +672,14 @@ case!(queued_messages_take_only_their_own_files_and_leave_the_next_draft_alone, 
     h.emit(json!({"type":"state","state":"running"}));
     h.type_text("\t").await;
     h.type_text(&a).await;
+    h.type_text("\x1bOR").await;
+    h.wait_for("Draft files · 1").await;
     h.control.set("submit-error", json!("Can't open that picture."));
     h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":900}));
     h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for("Draft files · 2").await;
+    h.has("› kick.png");
+    h.escape().await;
     h.wait_for("Can't open that picture.").await;
     let files = h.screen().into_iter().find(|line| line.contains("with snare.png")).unwrap();
     assert!(files.contains("kick.png"), "{files}");

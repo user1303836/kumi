@@ -12,6 +12,7 @@ mod draw_panel;
 mod drawer;
 mod drawing;
 mod events;
+mod files;
 mod help;
 mod input;
 mod jobs;
