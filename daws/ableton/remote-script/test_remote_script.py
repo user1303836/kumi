@@ -8264,6 +8264,49 @@ class SetScaleCapTests(unittest.TestCase):
         envelope = types.SimpleNamespace(canonical_parent=clip, events_in_range=lambda start, end: [types.SimpleNamespace(time=float(index), value=0.5) for index in range(700)])
         self.assertEqual(len(LiveObjectMapper(FakeSong())._envelope_points(envelope)), 700)
 
+    def test_device_move_undo_on_an_insertion_point_chain_and_a_refused_position(self):
+        song = FakeSong(); track = song.tracks[0]
+        kit, saturation, clipper = [FakeDevice() for _ in range(3)]
+        track.devices = [kit, saturation, clipper]
+        positions = []
+        def move(device, owner, position):
+            # Live accepts insertions from 0 (before the first) to len (after the last).
+            positions.append(position)
+            chain = owner.devices; start = chain.index(device)
+            if device is kit: return start  # a fixed instrument cannot go after an audio effect
+            chain.pop(start)
+            chain.insert(position - int(start < position), device)
+            return chain.index(device)
+        song.move_device = move
+        mapper = LiveObjectMapper(song)
+        def request(index, to):
+            row = mapper.snapshot()["tracks"][0]
+            item = row["devices"][index]
+            siblings = [{"ref": d["ref"], "objectIdentity": d["objectIdentity"]} for d in row["devices"]]
+            return {"ref": item["ref"], "index": to, "expectedObjectIdentity": item["objectIdentity"],
+                    "expectedOwnerRef": row["ref"], "expectedOwnerIdentity": row["objectIdentity"],
+                    "expectedTrackRef": row["ref"], "expectedTrackIdentity": row["objectIdentity"], "expectedSiblings": siblings}
+        mapper.invoke("device.move", request(2, 1))
+        self.assertEqual(track.devices, [kit, clipper, saturation])
+        result = mapper.invoke("device.move", request(1, 2))
+        self.assertEqual(track.devices, [kit, saturation, clipper])
+        self.assertIs(mapper.refs.get(result["ref"]), clipper)
+        self.assertEqual(positions[-1], len(track.devices))
+        # A setter can throw after a leftward move. Its rollback must also be able to
+        # move the clipper back to the end, without disturbing a sibling.
+        def fail_after_move(device, owner, position):
+            song.move_device = move
+            result = move(device, owner, position)
+            if position == 1: raise RuntimeError("after move")
+            return result
+        song.move_device = fail_after_move
+        with self.assertRaisesRegex(RuntimeError, "after move"):
+            mapper.invoke("device.move", request(2, 1))
+        self.assertEqual(track.devices, [kit, saturation, clipper])
+        with self.assertRaisesRegex(ValueError, "not confirmed"):
+            mapper.invoke("device.move", request(0, 1))
+        self.assertEqual(track.devices, [kit, saturation, clipper])
+
     def test_device_positions_go_to_the_registry_bound_but_never_past_the_siblings(self):
         song = FakeSong(); track = song.tracks[0]; track.devices = [FakeDevice() for _ in range(300)]
         def insert_device(name, index):

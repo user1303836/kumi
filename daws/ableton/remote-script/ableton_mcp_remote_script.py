@@ -11703,8 +11703,20 @@ class LiveObjectMapper:
         mover = getattr(self.song, "move_device", None)
         if not callable(mover): raise ValueError("device move is unavailable")
         before_identities = [self._capture_object_identity(candidate) for candidate in devices_before]
+        def place(start: int, end: int, order: list[str]) -> None:
+            actual = mover(device, owner, end)
+            # move_device can count insertion points in the original chain. Going right,
+            # removing this device then shifts the landing one place left (including
+            # undo of an adjacent move, which would leave everything where it was).
+            # Only compensate for that exact outcome, confirmed by both Live's result
+            # and the full sibling order. Other shapes already land on the final index.
+            if start >= end or type(actual) is not int or actual != end - 1: return
+            earlier = list(order)
+            earlier.insert(end - 1, earlier.pop(start))
+            if [self._capture_object_identity(item) for item in self._items(getattr(owner, "devices", []))] == earlier:
+                mover(device, owner, end + 1)
         try:
-            mover(device, owner, index)
+            place(current, index, before_identities)
             devices = self._items(getattr(owner, "devices", []))
             if len(devices) != len(devices_before) or index >= len(devices) or not self._capture_same_object(devices[index], device, expected_identity): raise ValueError("device move was not confirmed")
             after_identities = [self._capture_object_identity(candidate) for candidate in devices]
@@ -11714,7 +11726,7 @@ class LiveObjectMapper:
             rollback_failed = False; current_devices = self._items(getattr(owner, "devices", [])); moved_index = self._capture_index(current_devices, device, expected_identity)
             if moved_index is None: rollback_failed = True
             elif moved_index != current:
-                try: mover(device, owner, current)
+                try: place(moved_index, current, [self._capture_object_identity(item) for item in current_devices])
                 except BaseException: rollback_failed = True
             if [self._capture_object_identity(candidate) for candidate in self._items(getattr(owner, "devices", []))] != before_identities: rollback_failed = True
             if rollback_failed: raise ValueError("device move failed and exact rollback failed") from error
