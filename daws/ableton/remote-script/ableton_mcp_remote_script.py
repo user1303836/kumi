@@ -370,7 +370,7 @@ def _absolute_file_path(path: Any) -> bool:
     return len(path) > 2 and path[0].isascii() and path[0].isalpha() and path[1] == ":" and path[2] in "\\/"
 
 
-def _sets_input_from_main(code: Any) -> bool:
+def _sets_input_from_main(code: Any, main_input: Callable[[set[str]], bool]) -> bool:
     """Whether a compiled script assigns a track's input routing and names Main (or Master) anywhere:
     crude by design, since the choice is usually found by its name. Its functions are included."""
     try:
@@ -385,7 +385,7 @@ def _sets_input_from_main(code: Any) -> bool:
         for constant in current.co_consts:
             if isinstance(constant, str): strings.add(constant)
             elif hasattr(constant, "co_consts"): pending.append(constant)
-    return (sets_input or "input_routing_type" in strings) and bool(strings & _CRASHING_INPUTS)
+    return (sets_input or "input_routing_type" in strings) and (bool(strings & _CRASHING_INPUTS) or main_input(strings))
 
 
 def _legacy_note_calls(code: Any) -> list[str]:
@@ -10638,7 +10638,7 @@ class LiveObjectMapper:
             try:
                 sys.settrace(trace)
                 compiled = compile(code, "<python.run>", mode)
-                if _sets_input_from_main(compiled): raise ValueError(INPUT_FROM_MAIN)
+                if _sets_input_from_main(compiled, self._names_main_input): raise ValueError(INPUT_FROM_MAIN)
                 legacy = _legacy_note_calls(compiled)
                 if legacy:
                     raise ValueError(f"{' and '.join(legacy)} {'is' if len(legacy) == 1 else 'are'} Live's old way to remove notes: Live would stop to ask the producer before it ran, and the notes would lose their MPE, probability and velocity data. Nothing ran. "
@@ -12240,11 +12240,45 @@ class LiveObjectMapper:
         value = self._read_attr(track, "input_routing_type")
         return value if value is not None else self._read_attr(track, "current_input_routing")
 
+    def _routing_category(self, choice: Any) -> str | None:
+        # Live.Track.RoutingTypeCategory is a Boost enum. Do not hardcode the numbers.
+        category = choice.get("category") if isinstance(choice, dict) else self._read_attr(choice, "category")
+        if category is None: return None
+        enum = getattr(getattr(_live_module(), "Track", None), "RoutingTypeCategory", type(category))
+        for name in ("master", "resampling"):
+            if category == getattr(enum, name, None): return name
+        return str(getattr(category, "name", category)).rsplit(".", 1)[-1].casefold()
+
+    def _input_is_main(self, choice: Any) -> bool:
+        # The main output and Resampling are different choices in every language.
+        category = self._routing_category(choice)
+        if category == "master": return True
+        if category == "resampling": return False
+        owner = choice.get("attached_object") if isinstance(choice, dict) else self._read_attr(choice, "attached_object")
+        main = self._read_attr(self.song, "master_track", "main_track")
+        if owner is not None and main is not None:
+            return self._capture_same_object(owner, main, self._capture_object_identity(main))
+        return category is None and (self._capture_route_label(choice) or "").strip() in _CRASHING_INPUTS
+
+    def _names_main_input(self, labels: set[str]) -> bool:
+        # Only for a script that assigns an input. A read should not walk every track.
+        for track in self._items(self._read_attr(self.song, "tracks") or []):
+            for choice in self._items(self._read_attr(track, "available_input_routing_types") or []):
+                if self._capture_route_label(choice) in labels and self._input_is_main(choice):
+                    return True
+        return False
+
     def _capture_resampling_choice(self, track: Any) -> Any:
         matches = []
         for candidate in self._items(self._read_attr(track, "available_input_routing_types") or []):
             labels = [self._capture_route_label(candidate), str(getattr(candidate, "name", "")), str(getattr(candidate, "display_name", ""))]
-            if any(isinstance(label, str) and label.casefold() == "resampling" for label in labels): matches.append(candidate)
+            category = self._routing_category(candidate)
+            if category == "resampling":
+                matches.append(candidate)
+            elif category is None:
+                owner = candidate.get("attached_object") if isinstance(candidate, dict) else self._read_attr(candidate, "attached_object")
+                if owner is None and any(isinstance(label, str) and label.casefold() == "resampling" for label in labels):
+                    matches.append(candidate)
         if len(matches) != 1: raise ValueError("the destination track does not expose one exact unambiguous Resampling input")
         return matches[0]
 
@@ -12751,6 +12785,8 @@ class LiveObjectMapper:
             candidate_label = candidate.get("display_name") or candidate.get("name") if isinstance(candidate, dict) else getattr(candidate, "display_name", None) or getattr(candidate, "name", "")
             if str(candidate_label) == label: matches.append(candidate)
         if len(matches) != 1: raise ValueError(f"routing choice is unavailable or ambiguous: {label}")
+        if available_name == "available_input_routing_types" and self._input_is_main(matches[0]):
+            raise ValueError(INPUT_FROM_MAIN)
         return matches[0]
 
     def _routing_would_cycle(self, target: Any, args: dict[str, Any]) -> bool:
@@ -12799,6 +12835,14 @@ class LiveObjectMapper:
         monitoring = args.get("monitoring")
         if monitoring is not None and monitoring not in {"in", "auto", "off"}:
             raise ValueError("monitoring is invalid")
+        # A simultaneous output change may alter Live's available inputs. Check now,
+        # before any assignment, and on the exact choice at the point of use. We must
+        # also be able to restore the prior type without assigning Main on rollback.
+        if args.get("inputType") is not None:
+            if self._input_is_main(self._capture_current_route(track)): raise ValueError(INPUT_FROM_MAIN)
+            for choice in self._items(self._read_attr(track, "available_input_routing_types") or []):
+                if self._capture_route_label(choice) == args["inputType"] and self._input_is_main(choice):
+                    raise ValueError(INPUT_FROM_MAIN)
         # Refuse any direct or transitive track routing cycle before the first
         # Live mutation; label ambiguity is treated conservatively as every
         # matching track edge rather than guessed away.

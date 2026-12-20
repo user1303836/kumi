@@ -8054,6 +8054,41 @@ class DeferredLiveWriteTests(unittest.TestCase):
         self.assertTrue(mapper.invoke("routing.set", request)["changed"]); track.tick()
         self.assertEqual((track.arm, mapper.snapshot()["tracks"][0]["monitoringState"]), (False, "auto"))
 
+    def test_main_input_is_refused_by_category_or_attached_track_before_writing_anything(self):
+        from enum import Enum
+        class Category(Enum):
+            master = 98
+            resampling = 99
+        class Track(FakeTrack):
+            def __setattr__(self, name, value):
+                if name.endswith("_routing_type") and hasattr(self, "writes"): self.writes.append(name)
+                super().__setattr__(name, value)
+        song = FakeSong()
+        song.master_track = FakeTrack(); song.master_track.name = "Mix"
+        track = Track(); song.tracks = [track]
+        external = FakeRouteChoice("Ext. In")
+        master = FakeRouteChoice("メイン"); master.category = Category.master
+        alias = FakeRouteChoice("主控"); alias.attached_object = song.master_track
+        mix = FakeRouteChoice("重新采样"); mix.category = Category.resampling
+        named_track = FakeRouteChoice("Resampling"); named_track.category = "track"
+        track.available_input_routing_types = [external, master, alias, mix, named_track]
+        track.available_output_routing_types = [master]
+        track.input_routing_type = external
+        track.writes = []
+        mapper = LiveObjectMapper(song)
+        for route in [master, alias]:
+            with self.subTest(label=route.display_name):
+                request = self.routing_request(mapper, inputType=route.display_name, outputType=master.display_name)
+                with self.assertRaisesRegex(ValueError, "Live crashes"):
+                    mapper.invoke("routing.set", request)
+                self.assertEqual(track.writes, [])
+                self.assertIs(track.input_routing_type, external)
+        request = self.routing_request(mapper, inputType=mix.display_name, outputType=master.display_name)
+        self.assertTrue(mapper.invoke("routing.set", request)["changed"])
+        self.assertIs(track.input_routing_type, mix)
+        self.assertIs(track.output_routing_type, master)
+        self.assertIs(mapper._capture_resampling_choice(track), mix)
+
     def test_a_monitoring_state_live_did_not_take_still_refuses_and_rolls_back(self):
         class StubbornTrack(FakeTrack):
             @property
@@ -9547,7 +9582,10 @@ class PythonRunTests(unittest.TestCase):
 
     def test_a_script_that_routes_an_input_from_main_is_refused_before_it_runs(self):
         # #195: Live 12.4 crashed (EXCEPTION_ACCESS_VIOLATION, unsaved work lost) on this line from the model.
+        main = FakeRouteChoice("メイン"); main.category = "master"
+        self.song.tracks[0].available_input_routing_types = [main, FakeRouteChoice("Resampling")]
         crashing = [
+            "song.tempo = 126\nt = song.tracks[0]\nt.input_routing_type = next(r for r in t.available_input_routing_types if r.display_name == 'メイン')",
             "song.tempo = 126\nt = song.tracks[0]\nt.input_routing_type = next(r for r in t.available_input_routing_types if r.display_name == 'Main')",
             "song.tempo = 126\ndef route(t, name):\n    t.input_routing_type = [r for r in t.available_input_routing_types if r.display_name == name][0]\nroute(song.tracks[0], 'Master')",
             "song.tempo = 126\nsetattr(song.tracks[0], 'input_routing_type', [r for r in song.tracks[0].available_input_routing_types if r.display_name == 'Main'][0])",
