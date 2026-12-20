@@ -525,9 +525,8 @@ async fn swap_in_with(folders: &impl Folders, fresh: &str, app: &str, previous: 
     }
     .await;
     if let Err(error) = swapped {
-        put_back(folders, app, previous).await;
-        if !Path::new(previous).exists() && migration::has_app(&older) {
-            let _ = rename_in(folders, &older, previous).await;
+        if put_back(folders, app, previous).await {
+            put_back(folders, previous, &older).await;
         }
         return Err(error);
     }
@@ -541,15 +540,26 @@ async fn settle(folders: &impl Folders, app: &str, previous: &str, older: &str) 
     if !put_back(folders, app, previous).await {
         put_back(folders, app, older).await;
     }
-    if !Path::new(previous).exists() && migration::has_app(older) {
-        let _ = rename_in(folders, older, previous).await;
+    // A failed move can leave a partial directory in the rollback slot.
+    if migration::has_app(app) {
+        put_back(folders, previous, older).await;
     }
 }
 /// Puts things back as they were after an update that gave up, before anything else: a later run starts
 /// from a whole Kumi in app wherever one is left.
 async fn settle_installed(home: &str) {
+    let app = join(home, "app");
     let previous = join(home, "app.previous");
-    settle(&Disk, &join(home, "app"), &previous, &format!("{previous}.old")).await
+    let hold = join(home, "app.rollback");
+    // An interrupted rollback leaves the active version in app.rollback. Before
+    // the second rename it belongs in app, afterwards it is the way back.
+    if migration::has_app(&hold) {
+        let missing = if migration::has_app(&app) { &previous } else { &app };
+        put_back(&Disk, missing, &hold).await;
+    }
+    // The Windows installer's same-version repair uses a separate holding directory.
+    put_back(&Disk, &app, &join(home, "app.replaced")).await;
+    settle(&Disk, &app, &previous, &format!("{previous}.old")).await
 }
 /// What to say when the new Kumi couldn't go in; `kept` says whether the one that was there still works, and
 /// `why` is the system's reason (macOS and Linux; Windows names the usual one).
@@ -2817,6 +2827,12 @@ mod swap_tests {
         assert_eq!(home.version("app").as_deref(), Some("1.2"));
         assert_eq!(home.version("app.previous").as_deref(), Some("1.1"));
         assert!(!Path::new(&home.path("app.previous.old")).exists());
+        // If moving app failed after creating part of the destination, the older
+        // rollback copy must go back despite the partial directory.
+        let partial = updating();
+        assert!(partial.swap(&Windows::default().holds("app", "app.previous", 0, Then::LeavesPart)).await.is_err());
+        assert_eq!(partial.version("app").as_deref(), Some("1.2"));
+        assert_eq!(partial.version("app.previous").as_deref(), Some("1.1"));
         // The caller clears app.new; the next update goes through.
         home.swap(&Windows::default()).await.unwrap();
         assert_eq!(home.version("app").as_deref(), Some("1.3"));
@@ -2873,6 +2889,24 @@ mod swap_tests {
         home.kumi("app.new", "1.3");
         home.swap(&Windows::default()).await.unwrap();
         assert_eq!(home.version("app").as_deref(), Some("1.3"));
+        assert_eq!(home.version("app.previous").as_deref(), Some("1.2"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_between_rollback_moves_preserves_both_versions() {
+        // Before the previous app came back: recover the current version first.
+        for aside in ["app.rollback", "app.replaced"] {
+            let home = Home::new();
+            home.kumi(aside, "1.2").kumi("app.previous", "1.1");
+            settle_installed(home.0.path().to_str().unwrap()).await;
+            assert_eq!(home.version("app").as_deref(), Some("1.2"), "{aside}");
+            assert_eq!(home.version("app.previous").as_deref(), Some("1.1"));
+        }
+        // After it came back: keep it active, with a way back to the newer one.
+        let home = Home::new();
+        home.kumi("app", "1.1").kumi("app.rollback", "1.2");
+        settle_installed(home.0.path().to_str().unwrap()).await;
+        assert_eq!(home.version("app").as_deref(), Some("1.1"));
         assert_eq!(home.version("app.previous").as_deref(), Some("1.2"));
     }
 
