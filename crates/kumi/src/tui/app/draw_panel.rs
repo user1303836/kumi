@@ -4,7 +4,7 @@ use super::super::{
     render::Cursor,
     screen::Screen,
     style::Style,
-    width::{cell_width, graphemes, text_width, truncate},
+    width::{text_width, truncate, truncate_left},
     wrap::{wrap, Span},
 };
 use super::drawing::{sp, st};
@@ -56,19 +56,7 @@ fn filter_label(filter: &str, room: i32) -> String {
     if text_width(&full) <= room {
         return full;
     }
-    if text_width(filter) <= room {
-        return filter.into();
-    }
-    let mut start = filter.len();
-    let mut used = 1;
-    for part in graphemes(filter).into_iter().rev() {
-        used += cell_width(part);
-        if used > room {
-            break;
-        }
-        start -= part.len();
-    }
-    format!("…{}", &filter[start..])
+    truncate_left(filter, room)
 }
 
 /// The part of a list that was actually drawn. A mouse release must still point at the same value.

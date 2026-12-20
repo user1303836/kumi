@@ -116,18 +116,23 @@ case!(v_opens_the_full_export_in_the_editor_and_its_file_stays_until_kumi_quits,
             let seen = seen.clone();
             async move {
                 seen.borrow_mut().push((path.clone(), std::fs::read_to_string(&path)?));
-                Ok(0)
+                Ok(2)
             }
             .boxed_local()
         }));
     });
     h.start().await;
     h.connect();
+    h.type_text("check the mix\r").await;
+    h.emit(json!({"type":"state","state":"running"}));
+    h.emit(json!({"type":"text","text":"The snare is clipping."}));
     opened(&h).await;
+    h.wait_for("The snare is clipping.").await;
     h.type_text("v").await;
-    delay(50).await;
+    h.wait_for("Editor exited with code 2").await;
     let (path, text) = seen.borrow().first().cloned().expect("the editor ran");
     assert!(text.contains("## You") && text.contains("make the bass wider"), "{text}");
+    assert!(text.contains("## Under way") && text.contains("The snare is clipping."), "{text}");
     assert!(path.exists(), "the file stays while Kumi runs");
     h.close().await;
     assert!(!path.exists(), "and goes when it quits");
@@ -146,6 +151,71 @@ case!(the_turn_under_way_shows_its_steps_under_the_saved_part, async {
     let lines = h.screen();
     let under = lines.iter().position(|line| line.contains("Under way")).unwrap();
     assert!(lines[under + 1].contains("▸ "), "{}", lines.join("\n"));
+    h.close().await;
+});
+
+case!(details_follow_public_progress_until_scrolled_or_searched_and_refresh_on_idle, async {
+    let h = Harness::with(90, 16, Rc::new(Control::default()), |o| {
+        o.redact = Some(Rc::new(|| {
+            let redact: Rc<dyn Fn(&str) -> String> = Rc::new(|text| text.replace("Private Kit", "[redacted]"));
+            async move { redact }.boxed_local()
+        }));
+    });
+    h.start().await;
+    h.connect();
+    let mut saved = conversation();
+    for n in 1..=20 {
+        saved
+            .conversation
+            .checkpoint
+            .messages
+            .push(json!({"role":"user","content":[{"type":"text","text":format!("Earlier request {n}")}]}));
+    }
+    *h.control.export.borrow_mut() = Some(saved.clone());
+    h.type_text("look at Private Kit\r").await;
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text(CTRL_O).await;
+    h.wait_for("Under way · look at [redacted]").await;
+    h.emit(json!({"type":"text","text":"Found the drum bus."}));
+    h.emit(json!({"type":"tool-start","id":"t1","name":"live_discover"}));
+    h.emit(json!({"type":"doing","text":"checking Private Kit"}));
+    h.wait_for("checking [redacted]").await;
+    let lines = h.screen();
+    assert!(!has(&lines, "Private Kit"));
+    let update = lines.iter().position(|line| line.contains("Found the drum bus.")).unwrap();
+    assert!(lines[update + 1].contains("checking [redacted]"), "{}", lines.join("\n"));
+    h.type_text("\x1b[H").await;
+    h.wait_for("make the bass wider").await;
+    h.emit(json!({"type":"tool-end","id":"t1","name":"live_discover","isError":false,"elapsedMs":900}));
+    h.emit(json!({"type":"tool-start","id":"t2","name":"live_discover"}));
+    h.emit(json!({"type":"doing","text":"checking the returns"}));
+    h.has("make the bass wider");
+    h.has("follow live");
+    h.type_text("/pad").await;
+    h.wait_for("search: pad · 1 of 2").await;
+    h.type_text("\r").await;
+    h.type_text("n").await;
+    h.wait_for("search: pad · 2 of 2").await;
+    h.emit(json!({"type":"doing","text":"checking the pads"}));
+    h.wait_for("search: pad · 2 of 3").await;
+    h.has("The pad sits back now.");
+    h.type_text("/").await;
+    h.escape().await;
+    h.type_text("\x1b[F").await;
+    h.wait_for("checking the pads").await;
+    h.emit(json!({"type":"doing","text":"checking the kick"}));
+    h.wait_for("checking the kick").await;
+    h.emit(json!({"type":"steer","text":"also check Private Kit"}));
+    h.wait_for("also check [redacted]").await;
+    h.has("Found the drum bus.");
+    h.has("checking the kick");
+    assert_eq!(h.calls().iter().filter(|s| s.as_str() == "export").count(), 1);
+    saved.conversation.checkpoint.messages.push(json!({"role":"assistant","content":[{"type":"text","text":"The returns are quiet."}]}));
+    *h.control.export.borrow_mut() = Some(saved);
+    h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":3000}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for("The returns are quiet.").await;
+    assert!(!has(&h.screen(), "Under way"));
     h.close().await;
 });
 

@@ -111,7 +111,9 @@ impl TuiApp {
                                 state.failed = false;
                                 state.bytes = 0;
                                 state.stream.discard();
-                                state.current = Some(state.transcript.add(assistant(Some(perf_now()), AnswerStatus::Running)));
+                                let entry = state.transcript.add(assistant(Some(perf_now()), AnswerStatus::Running));
+                                state.turn_first = (!state.replaying).then_some(entry.id);
+                                state.current = Some(entry);
                                 state.view.follow();
                                 state.planning = None;
                                 state.turn_changes = 0;
@@ -141,6 +143,10 @@ impl TuiApp {
                     // Cancel only once the worker has an active operation. Before Running it can still be reading files.
                     self.cancel_active();
                 } else if turn == TurnState::Idle {
+                    let ended = self.0.state.borrow_mut().turn_first.take().is_some();
+                    if ended {
+                        self.read_details();
+                    }
                     self.after_busy();
                 }
                 {
@@ -979,6 +985,7 @@ impl TuiApp {
             let mut state = self.0.state.borrow_mut();
             state.transcript.clear();
             state.current = None;
+            state.turn_first = None;
             state.selection = None;
             state.view.follow();
         }

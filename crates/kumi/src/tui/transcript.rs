@@ -281,7 +281,7 @@ fn alike(a: &Step, b: &Step) -> bool {
 
 /// A model can speak before a group of calls and again after them. Keep those breaks in the conversation
 /// and in terminal scrollback, even if the provider doesn't put a newline between its replies.
-fn rounds<'a>(text: &'a str, steps: &'a [Step]) -> impl Iterator<Item = (&'a str, &'a [Step])> {
+pub(super) fn rounds<'a>(text: &'a str, steps: &'a [Step]) -> impl Iterator<Item = (&'a str, &'a [Step])> {
     let mut start = 0;
     steps.chunk_by(|a, b| a.after == b.after).chain([&[][..]]).map(move |group| {
         let end = group.first().and_then(|step| step.after).unwrap_or(text.len());
@@ -1023,6 +1023,10 @@ pub struct EntryState {
     markdown: RefCell<MarkdownCache>,
 }
 impl EntryState {
+    pub(super) fn revision(&self) -> u64 {
+        self.revision.get()
+    }
+
     /// Append one sanitized chunk. An offset marks the boundary the stream held across a tool call.
     pub(super) fn append_reply(&self, words: &mut String, steps: &mut [Step], (chunk, split): (String, Option<usize>)) {
         if let Some(at) = split {

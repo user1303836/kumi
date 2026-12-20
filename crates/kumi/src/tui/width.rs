@@ -58,6 +58,26 @@ pub fn text_width(text: &str) -> i32 {
     text.graphemes(true).map(cell_width).sum()
 }
 
+/// Leave the end being edited visible, including a whole final grapheme.
+pub(super) fn truncate_left(text: &str, width: i32) -> String {
+    if width <= 0 {
+        return String::new();
+    }
+    if text_width(text) <= width {
+        return text.into();
+    }
+    let mut start = text.len();
+    let mut used = 1;
+    for (at, part) in text.grapheme_indices(true).rev() {
+        used += cell_width(part);
+        if used > width {
+            break;
+        }
+        start = at;
+    }
+    format!("…{}", &text[start..])
+}
+
 /// At most `width` cells, ending in an ellipsis when something was cut.
 pub fn truncate(text: &str, width: i32) -> String {
     truncate_with(text, width, "…")
