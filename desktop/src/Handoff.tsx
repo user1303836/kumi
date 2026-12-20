@@ -92,7 +92,7 @@ export function Handoff({ notify }: { notify: (text: string) => void }) {
 }
 
 export function Scenes({ close, notify }: { close: () => void; notify: (text: string) => void }) {
-  const { scenes, history } = useDevice()
+  const { scenes, history, recovered } = useDevice()
   const [title, setTitle] = useState('')
   return (
     <div className="dialog-body">
@@ -144,6 +144,25 @@ export function Scenes({ close, notify }: { close: () => void; notify: (text: st
         Save up to 12 ideas per project. Recalling a scene replaces the whole progression, including locks. You can undo
         that change.
       </p>
+      {recovered.length > 0 && (
+        <>
+          <h3>Before the project was saved</h3>
+          <p>This file already had a progression. You can recall the earlier draft or any of its scenes here.</p>
+          {recovered.map(({ label, state }, i) => (
+            <div className="row scn" key={i}>
+              <button
+                onClick={() => {
+                  device.replace(state, 'Restore ' + label)
+                  close()
+                }}
+              >
+                <b>{label}</b>
+                {state.slots.map((s) => s.name).join(' ')}
+              </button>
+            </div>
+          ))}
+        </>
+      )}
       {!!history.length && (
         <>
           <h3>Recent edits</h3>

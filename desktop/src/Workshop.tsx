@@ -67,6 +67,7 @@ export default function Workshop({ notify, ask }: Props) {
   const [panel, setPanel] = useState<Panel>('In key')
   const [popup, setPopup] = useState<Popup>()
   const [words, setWords] = useState('')
+  const writing = useRef(0)
   const [sevenths, setSevenths] = useState(true)
   const [insert, setInsert] = useState(false)
   const [shuffle, setShuffle] = useState(false)
@@ -275,6 +276,7 @@ export default function Workshop({ notify, ask }: Props) {
           <button
             title="Type a progression"
             onClick={() => {
+              writing.current = doc.revision
               setWords(symbols(state))
               setPopup('Write chords')
             }}
@@ -587,6 +589,10 @@ export default function Workshop({ notify, ask }: Props) {
                 e.preventDefault()
                 run(() => {
                   if (isTake) throw Error('Return to Current first.')
+                  if (device.get().revision !== writing.current)
+                    throw Error(
+                      'The progression changed while you were typing. Copy your draft and reopen this editor to review the new chords.',
+                    )
                   device.edit({ type: 'progression', chords: words.trim().split(/[,\s|]+/) })
                   close()
                 })

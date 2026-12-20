@@ -28,7 +28,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { call, native, op, onEvent } from './bridge'
+import { call, native, op, onEvent, sessionCall } from './bridge'
+import { device } from './device'
 import './library.css'
 
 type View = 'map' | 'palette' | 'music'
@@ -109,7 +110,7 @@ function LibraryPane({ view, open, ask }: Props) {
   }, [])
   const play = useCallback((file: { id: string } | { path: string }) => {
     playing.current = true
-    void call('preview', file).catch((error) => notify(String(error)))
+    void sessionCall('preview', file).catch((error) => notify(String(error)))
   }, [])
   const run = useCallback(
     async (job: () => Promise<string | void>, refresh = false) => {
@@ -236,7 +237,6 @@ function PalettePanel({
   const [reach, setReach] = useState(5)
   const [filter, setFilter] = useState('')
   const [page, setPage] = useState(0)
-  const [way, setWay] = useState('Blend')
   const current = palette?.name
   useEffect(() => {
     setMode('')
@@ -466,18 +466,15 @@ function PalettePanel({
             <button className="kl-outline" onClick={() => ask('Load my current palette as a kit.')}>
               Ask Kumi for a kit
             </button>
-            <select className="kl-end" aria-label="Make method" value={way} onChange={(e) => setWay(e.target.value)}>
-              {['Blend', 'Attack', 'Resonate', 'Modulate', 'Texture', 'Loop', 'Smear', 'Stack'].map((m) => (
-                <option key={m}>{m}</option>
-              ))}
-            </select>
-            <button
-              className="kl-primary"
-              onClick={() => ask(`Use ${way} to make a new sound from my current palette.`)}
-            >
-              Ask Kumi to make
-            </button>
           </div>
+          <Design
+            key={current}
+            sounds={files
+              .filter((f) => !f.song)
+              .slice(0, 16)
+              .map((f) => ({ id: f.path, name: f.name }))}
+            {...{ busy, run, active, play, ask }}
+          />
         </>
       ) : (
         <div className="kl-empty">
@@ -486,6 +483,148 @@ function PalettePanel({
         </div>
       )}
     </div>
+  )
+}
+
+type Made = { path: string; recipe: string; duration: number }
+type DesignProps = Pick<Controls, 'busy' | 'run' | 'active' | 'play'> & {
+  sounds: { id: string; name: string }[]
+  map?: boolean
+  ask?: Props['ask']
+}
+
+const methods = ['Blend', 'Attack', 'Resonate', 'Modulate', 'Texture', 'Loop', 'Smear', 'Stack', 'Grow']
+
+function Design({ sounds, map, busy, run, active, play, ask }: DesignProps) {
+  const [way, setWay] = useState('Blend')
+  const [at, setAt] = useState(50)
+  const [reverse, setReverse] = useState(false)
+  const [bpm, setBpm] = useState(() => Math.max(40, Math.min(240, device.get().project?.tempo ?? 120)))
+  const [made, setMade] = useState<Made[]>([])
+  const [index, setIndex] = useState(0)
+  const [rendering, setRendering] = useState(false)
+  const grow = way === 'Grow'
+  const input = grow ? sounds.slice(0, 2) : sounds
+  if (grow && reverse) input.reverse()
+  const selected = made[index]
+  const make = () =>
+    run(async () => {
+      const ids = input.map((s) => s.id)
+      setRendering(true)
+      try {
+        const result = await sessionCall<Made>('make_sound', {
+          source: map ? { map: ids } : { palette: ids },
+          way: way.toLowerCase(),
+          at: grow ? at / 100 : undefined,
+          bpm: way === 'Loop' ? bpm : undefined,
+        })
+        if (!active()) return
+        setMade((prev) => [result, ...prev.slice(0, 15)])
+        setIndex(0)
+        play({ path: result.path })
+      } finally {
+        setRendering(false)
+      }
+    })
+  const keep = () =>
+    run(
+      () =>
+        op<string>('palette-gather', {
+          files: [{ path: selected.path, name: filename(selected.path).replace(/\.wav$/i, ''), song: false }],
+        }),
+      !map,
+    )
+
+  return (
+    <details className="kl-design">
+      <summary>Make or grow a sound {made.length > 0 && `· ${made.length} made`}</summary>
+      <div className="kl-row">
+        <select aria-label="Make method" value={way} disabled={busy} onChange={(e) => setWay(e.target.value)}>
+          {methods.map((m) => (
+            <option key={m}>{m}</option>
+          ))}
+        </select>
+        {way === 'Loop' && (
+          <label>
+            <input
+              type="number"
+              min={40}
+              max={240}
+              step="any"
+              value={bpm || ''}
+              aria-label="Loop tempo"
+              onChange={(e) => setBpm(Number(e.target.value))}
+            />{' '}
+            BPM
+          </label>
+        )}
+        {grow && (
+          <>
+            <input
+              type="range"
+              aria-label="Grow amount"
+              min={0}
+              max={100}
+              value={at}
+              onChange={(e) => setAt(Number(e.target.value))}
+            />
+            <span>{at}%</span>
+            <button onClick={() => setReverse(!reverse)}>Swap</button>
+          </>
+        )}
+        <button
+          className="kl-primary kl-end"
+          disabled={busy || input.length < 2 || (way === 'Loop' && (bpm < 40 || bpm > 240))}
+          onClick={make}
+        >
+          {rendering ? 'Making…' : grow ? 'Grow' : 'Make'}
+        </button>
+        {ask && (
+          <button onClick={() => ask(`Use ${way} to make a new sound from my current palette.`)}>
+            Ask Kumi to make
+          </button>
+        )}
+      </div>
+      <p>
+        {input.length < 2
+          ? map
+            ? 'Pick at least two sounds on the map.'
+            : 'Add at least two sounds to the palette.'
+          : grow
+            ? `${input[0].name} → ${input[1].name}`
+            : `First ${input.length} ${map ? 'selected' : 'matching'} sounds · ${input.map((s) => s.name).join(', ')}`}
+      </p>
+      <p>Each render saves a WAV in Kumi’s design folder. Make again for another variation.</p>
+      {selected && (
+        <>
+          <div className="kl-row">
+            <select
+              className="kl-grow"
+              aria-label="Made sounds"
+              value={index}
+              title={selected.path}
+              onChange={(e) => setIndex(Number(e.target.value))}
+            >
+              {made.map((m, i) => (
+                <option key={i} value={i}>
+                  {filename(m.path)}
+                </option>
+              ))}
+            </select>
+            <button onClick={() => play({ path: selected.path })}>
+              <Play />
+              Listen
+            </button>
+            <button className="kl-outline" disabled={busy} onClick={keep}>
+              Keep in palette
+            </button>
+          </div>
+          <p>
+            {selected.duration.toFixed(1)} s · {selected.recipe}
+          </p>
+        </>
+      )}
+    </details>
   )
 }
 
@@ -681,6 +820,7 @@ function MapPanel(props: MapProps) {
 }
 
 function SoundMap({
+  active,
   layer,
   page,
   open,
@@ -1235,6 +1375,13 @@ function SoundMap({
             ))}
         </select>
       </div>
+      {layer.kind === 'sounds' && (
+        <Design
+          map
+          sounds={targets.slice(0, 16).map((i) => ({ id: pointId(i), name: points.name[i] }))}
+          {...{ busy, run, active, play }}
+        />
+      )}
     </div>
   )
 }

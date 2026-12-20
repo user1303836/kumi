@@ -158,6 +158,32 @@
   stroke-width: 1.4;
   color: var(--accent);
 }
+.klib .kl-design {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.klib .kl-design summary {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+}
+.klib .kl-design .kl-row {
+  margin-block: 10px 6px;
+}
+.klib .kl-design p {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 12px;
+}
+.klib .kl-design p + p {
+  margin-top: 4px;
+}
+.klib .kl-design input[type='range'] {
+  width: 92px;
+  padding: 0;
+  accent-color: var(--accent);
+}
 .klib .kl-panel,
 .klib .kl-map {
   box-sizing: border-box;

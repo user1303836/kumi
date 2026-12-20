@@ -36,6 +36,7 @@ interface Document {
   history: Entry[]
   undone: Take[]
   scenes: Take[]
+  recovered: Take[]
   takes: Take[]
   comparing: number
   takeRevision: number
@@ -48,12 +49,19 @@ export function makeDevice(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
   let serial = 0
   let key = ''
   let readOnly = false
+  const unsaved = new Map<string, { doc: Document; readOnly: boolean }>()
   const keyFor = (p: Project | null) => 'kumi:chords:v1:' + JSON.stringify(p ? [p.daw, p.id] : ['local'])
   // Keep the most recently disconnected document for an interrupted first save.
   let suspended: { doc: Document; readOnly: boolean } | undefined
   const load = (project: Project | null): Document => {
     key = keyFor(project)
+    const cached = unsaved.get(key)
+    if (cached) {
+      readOnly = cached.readOnly
+      return { ...cached.doc, project, revision: ++serial, takes: [], takeRevision: 0, comparing: -1 }
+    }
     let state = music.initial()
+    const recovered: Take[] = []
     let scenes: Take[] = []
     readOnly = false
     try {
@@ -71,6 +79,21 @@ export function makeDevice(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
     } catch {
       readOnly = true
     }
+    // A temporarily missing durable ID can return after a first save. In a
+    // collision, keep the saved project intact and surface both sets of ideas.
+    if (project?.saved && project.openId && project.openId !== project.id) {
+      const source = keyFor({ ...project, id: project.openId })
+      try {
+        const other = unsaved.get(source)?.doc ?? JSON.parse(storage?.getItem(source) ?? 'null')
+        if (other && JSON.stringify([other.state, other.scenes]) !== JSON.stringify([state, scenes])) {
+          recovered.push({ label: 'Before save', state: music.restore(other.state) })
+          for (const s of other.scenes.slice(0, 12))
+            recovered.push({ label: String(s.label), state: music.restore(s.state) })
+        }
+      } catch {
+        /* Invalid recovery data must not disable the current project. */
+      }
+    }
     return {
       state,
       selected: state.slots[0].id,
@@ -81,8 +104,9 @@ export function makeDevice(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
       takeRevision: 0,
       comparing: -1,
       scenes,
+      recovered,
       project,
-      dirty: readOnly,
+      dirty: readOnly || !storage,
     }
   }
   let doc = load(null)
@@ -96,6 +120,8 @@ export function makeDevice(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
         doc.dirty = true
       }
     }
+    if (doc.dirty) unsaved.set(key, { doc, readOnly })
+    else unsaved.delete(key)
     for (const fn of subs) fn()
   }
   function commit(state: music.State, label: string, actor: string, selected = doc.selected) {
@@ -116,6 +142,7 @@ export function makeDevice(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
     )
   }
   function edit(action: unknown, actor = 'You') {
+    if (doc.comparing !== -1) throw Error('Keep the displayed take with useTake or return to Current before editing.')
     const state = music.apply(doc.state, action)
     const name = String((action as music.Action).type)
     const added = state.slots.find((s) => !doc.state.slots.some((x) => x.id === s.id))
@@ -177,7 +204,15 @@ export function makeDevice(storage?: Pick<Storage, 'getItem' | 'setItem'>) {
       old.daw === project.daw &&
       old.openId &&
       old.openId === project.openId
-    if (previous && project && old && (firstSave || same(old, project))) {
+    let occupied = unsaved.has(keyFor(project))
+    if (firstSave) {
+      try {
+        occupied ||= !!storage?.getItem(keyFor(project))
+      } catch {
+        occupied = true
+      }
+    }
+    if (previous && project && old && ((firstSave && !occupied) || same(old, project))) {
       doc = previous.doc
       readOnly = previous.readOnly
       key = keyFor(project)
@@ -288,4 +323,11 @@ export function contextSettings(project: Project): music.Action {
   }
 }
 
-export const device = makeDevice(typeof window === 'undefined' ? undefined : window.localStorage)
+function local() {
+  try {
+    return typeof window === 'undefined' ? undefined : window.localStorage
+  } catch {
+    return undefined
+  }
+}
+export const device = makeDevice(local())

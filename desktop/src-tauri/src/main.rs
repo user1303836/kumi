@@ -1,4 +1,5 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+mod design;
 mod media;
 mod midi;
 mod session;
@@ -9,7 +10,7 @@ struct Boot(std::time::Instant);
 #[tauri::command]
 fn first_frame(clock: tauri::State<'_, Boot>) -> f64 {
     let millis = clock.0.elapsed().as_secs_f64() * 1000.;
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || std::env::var_os("KUMI_DESKTOP_TIMING").is_some() {
         eprintln!("Kumi desktop first frame {millis:.1} ms");
     }
     millis
@@ -23,9 +24,9 @@ fn quit(window: tauri::WebviewWindow) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
 
-async fn close_studio(app: &tauri::AppHandle) {
+async fn close_studio(app: &tauri::AppHandle, page: Option<u64>) {
     let _ = media::preview_stop(app.state()).await;
-    if let Err(error) = session::disconnect(app.state()).await {
+    if let Err(error) = app.state::<session::Studio>().close(page).await {
         rfd::AsyncMessageDialog::new().set_title("Kumi session").set_description(error).set_level(rfd::MessageLevel::Warning).show().await;
     }
 }
@@ -62,8 +63,9 @@ fn main() {
                 let _ = view.state::<terminal::Terminal>().reset();
                 if loaded.swap(true, Ordering::SeqCst) {
                     let app = view.app_handle().clone();
+                    let page = app.state::<session::Studio>().page();
                     tauri::async_runtime::spawn(async move {
-                        close_studio(&app).await;
+                        close_studio(&app, Some(page)).await;
                     });
                 }
             }
@@ -72,6 +74,7 @@ fn main() {
         .manage(media::Audition::default())
         .manage(media::Handoff::default())
         .invoke_handler(tauri::generate_handler![
+            design::make_sound,
             first_frame,
             quit,
             voice::voice_options,
@@ -115,7 +118,7 @@ fn main() {
                         app.state::<midi::Midi>().shutdown();
                         app.state::<terminal::Terminal>().shutdown();
                         app.state::<voice::Voice>().shutdown().await;
-                        close_studio(&app).await;
+                        close_studio(&app, None).await;
                         app.exit(0);
                     });
                 }

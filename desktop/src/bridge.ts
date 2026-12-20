@@ -15,10 +15,18 @@ export function onEvent(callback: (event: any) => void) {
   }
 }
 let generation = Date.now()
-export async function op<T = void>(type: string, args: Fields = {}): Promise<T> {
+// Stop queued view commands before the next asynchronous route teardown begins.
+export function invalidateConnection() {
+  ++generation
+}
+export async function sessionCall<T = void>(command: string, args: Fields = {}): Promise<T> {
   const stamp = generation
-  const response = await call<T>('session_op', { generation: stamp, request: { ...args, type } })
+  const response = await call<T>(command, { ...args, generation: stamp })
   if (stamp !== generation) throw Error('Project connection changed.')
+  return response
+}
+export async function op<T = void>(type: string, args: Fields = {}): Promise<T> {
+  const response = await sessionCall<T>('session_op', { request: { ...args, type } })
   if (type === 'map' && typeof response === 'string') return JSON.parse(response)
   return response
 }

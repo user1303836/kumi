@@ -54,11 +54,12 @@ impl Audition {
 #[tauri::command]
 pub async fn preview(
     studio: State<'_, Studio>,
+    generation: u64,
     audio: State<'_, Audition>,
     id: Option<String>,
     path: Option<String>,
 ) -> Result<(), String> {
-    let target = studio.media().await?.audio(id, path)?;
+    let target = studio.media(generation).await?.audio(id, path)?;
     audio.play(Some(target)).await
 }
 #[tauri::command]

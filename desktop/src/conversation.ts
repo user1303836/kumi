@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
-import { connection, native, op } from './bridge'
+import { connection, invalidateConnection, native, op } from './bridge'
 import { observe, perform } from './studio'
+import { device } from './device'
 import { player } from './playback'
 
 export const daws = { chat: 'Standalone', live: 'Ableton Live', reaper: 'REAPER', renoise: 'Renoise' }
@@ -14,6 +15,7 @@ type Chat = {
   ready: boolean
   error: string
   generation: number
+  composer: number
   daw: Daw
   terminal: boolean
   events: any[]
@@ -25,6 +27,8 @@ type Chat = {
   files: any[]
   references: any[]
 }
+let epoch = 0
+const freshComposer = () => ({ composer: ++epoch, files: [], references: [], pinned: null })
 const blank = (daw: Daw, generation: number): Chat => ({
   lines: [],
   busy: false,
@@ -39,11 +43,16 @@ const blank = (daw: Daw, generation: number): Chat => ({
   job: null,
   progress: null,
   draft: '',
-  pinned: null,
-  files: [],
-  references: [],
+  ...freshComposer(),
 })
-let chat = blank((localStorage.getItem('kumi:daw') as Daw) || 'chat', 0)
+function preferred(): Daw {
+  try {
+    return (localStorage.getItem('kumi:daw') as Daw) || 'chat'
+  } catch {
+    return 'chat'
+  }
+}
+let chat = blank(preferred(), 0)
 if (!Object.hasOwn(daws, chat.daw)) chat.daw = 'chat'
 const listeners = new Set<() => void>()
 const subscribe = (fn: () => void) => {
@@ -68,7 +77,7 @@ export const useChat = () => useSyncExternalStore(subscribe, current)
 export const useSession = () => useSyncExternalStore(subscribe, () => chat.snapshot)
 export const useGeneration = () => useSyncExternalStore(subscribe, () => chat.generation)
 const focus = () => chat.events.filter((e) => e.type === 'focus' || e.type === 'transport')
-export const clear = () => patch({ lines: [], events: focus(), references: [], pinned: null, working: '' })
+export const clear = () => patch({ lines: [], events: focus(), ...freshComposer(), working: '' })
 
 function append(role: Role, text: string, id?: string, stream = false) {
   const last = chat.lines.at(-1)
@@ -110,7 +119,8 @@ function pushEvent(event: any) {
       patch({ pinned: event.pin })
       break
     case 'resend':
-      patch({ draft: event.text })
+      if (chat.draft && chat.draft !== event.text) reply('Unsent message\n' + event.text)
+      else patch({ draft: event.text })
       break
     case 'resumed':
     case 'forked':
@@ -125,7 +135,7 @@ function pushEvent(event: any) {
             else lines.push({ role: 'assistant', text: row.event.text })
           }
         }
-      patch({ lines: lines.slice(-500), events: focus(), references: [], pinned: null })
+      patch({ lines: lines.slice(-500), events: focus(), ...freshComposer() })
       break
     }
     case 'state':
@@ -174,10 +184,24 @@ function pushEvent(event: any) {
   }
   patch({ events: [event, ...chat.events.slice(0, 249)] }, true)
 }
+let lastProject: string | undefined
 function update(message: any) {
   switch (message.kind) {
-    case 'project':
-      return observe(message.project)
+    case 'project': {
+      const before = device.get().project
+      const project = message.project
+      if (before?.daw !== project?.daw || (before?.openId ?? before?.id) !== (project?.openId ?? project?.id)) {
+        const id = project?.openId ?? project?.id
+        const switched = !!id && !!lastProject && id !== lastProject
+        if (id) lastProject = id
+        patch({
+          ...freshComposer(),
+          events: switched ? [] : chat.events.filter((e) => !['transport', 'focus'].includes(e.type)),
+          lines: switched ? [] : chat.lines,
+        })
+      }
+      return observe(project)
+    }
     case 'ready':
       return patch({ ready: !message.error, error: message.error || '' })
     case 'event':
@@ -207,13 +231,20 @@ function update(message: any) {
 
 let switching = Promise.resolve()
 export function start(daw: Daw, terminal = false) {
+  invalidateConnection()
+  lastProject = undefined
   const generation = chat.generation + 1
   const draft = chat.draft
   patch({ ...blank(daw, generation), draft })
-  localStorage.setItem('kumi:daw', daw)
+  try {
+    localStorage.setItem('kumi:daw', daw)
+  } catch {
+    /* Preference storage must never interrupt teardown. */
+  }
   observe(null)
   switching = switching
     .then(async () => {
+      await player.stop().catch(() => {})
       await player.setRoute(null).catch(() => {})
       if (chat.generation !== generation) return
       await connection(
@@ -244,11 +275,12 @@ export async function submit(text: string) {
     return
   }
   append('user', text)
-  patch({ busy: true, files: [], references: [], pinned: null })
+  const next = freshComposer()
+  patch({ busy: true, ...next })
   try {
     await op('submit', { input: text, attachments: files, references: references.map((c) => c.reference), pinned })
   } catch (error) {
-    if (generation === chat.generation) patch({ files, references, pinned })
+    if (next.composer === chat.composer) patch({ files, references, pinned })
     throw error
   } finally {
     if (generation === chat.generation) patch({ busy: false, working: '' })

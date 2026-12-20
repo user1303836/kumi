@@ -17,7 +17,7 @@ type Response = Result<Value, String>;
 type Return = oneshot::Sender<Response>;
 const CLOSED: &str = "This session has closed.";
 #[derive(Default)]
-pub struct Studio(AsyncMutex<Option<Run>>);
+pub struct Studio(AsyncMutex<Option<Run>>, AtomicU64);
 struct Run {
     generation: u64,
     requests: mpsc::Sender<Request>,
@@ -34,17 +34,24 @@ enum Request {
 #[derive(Default)]
 pub struct Media {
     map: Mutex<Option<Arc<kumi::map::Page>>>,
-    files: Mutex<HashSet<String>>,
+    files: Mutex<HashMap<String, bool>>,
+    made: Mutex<HashSet<String>>,
 }
 impl Media {
     fn palette(&self, view: Option<&kumi_agent::core::palette::PaletteView>) {
         let mut files = self.files.lock().unwrap();
         files.clear();
         if let Some(p) = view {
-            files.extend(p.files.iter().map(|f| f.path.clone()))
+            files.extend(p.files.iter().map(|f| (f.path.clone(), !f.song)))
         }
     }
-    fn page(&self) -> Result<Arc<kumi::map::Page>, String> {
+    pub fn remember_made(&self, path: String) {
+        self.made.lock().unwrap().insert(path);
+    }
+    pub fn design_source(&self, path: &str) -> bool {
+        self.files.lock().unwrap().get(path) == Some(&true)
+    }
+    pub fn page(&self) -> Result<Arc<kumi::map::Page>, String> {
         self.map.lock().unwrap().clone().ok_or_else(|| "Reopen the sound map.".into())
     }
     pub fn audio(&self, id: Option<String>, path: Option<String>) -> Result<(String, f64, f64), String> {
@@ -52,7 +59,7 @@ impl Media {
             let page = self.page()?;
             let (_, p) = page.point(&id).ok_or("Choose a sound on the map.")?;
             Ok((p.path.clone(), p.from as f64, p.seconds as f64))
-        } else if let Some(path) = path.filter(|p| self.files.lock().unwrap().contains(p)) {
+        } else if let Some(path) = path.filter(|p| self.files.lock().unwrap().contains_key(p) || self.made.lock().unwrap().contains(p)) {
             Ok((path, 0., 30.))
         } else {
             Err("Choose a file in the current palette.".into())
@@ -93,15 +100,21 @@ impl DeviceHost for Host {
 }
 
 impl Studio {
-    async fn close(&self) -> Result<(), String> {
+    pub fn page(&self) -> u64 {
+        self.1.load(Ordering::Acquire)
+    }
+    pub async fn close(&self, page: Option<u64>) -> Result<(), String> {
         let mut guard = self.0.lock().await;
+        if page.is_some_and(|stamp| self.page() != stamp) {
+            return Ok(());
+        }
         if let Some(run) = guard.take() {
             return run.close().await;
         }
         Ok(())
     }
-    pub async fn media(&self) -> Result<Arc<Media>, String> {
-        self.0.lock().await.as_ref().map(|r| r.media.clone()).ok_or_else(|| CLOSED.into())
+    pub async fn media(&self, generation: u64) -> Result<Arc<Media>, String> {
+        self.0.lock().await.as_ref().filter(|r| r.generation == generation).map(|r| r.media.clone()).ok_or_else(|| CLOSED.into())
     }
 }
 impl Run {
@@ -140,7 +153,7 @@ pub async fn device_reply(studio: State<'_, Studio>, id: u64, value: Option<Valu
 
 #[tauri::command]
 pub async fn disconnect(studio: State<'_, Studio>) -> Result<(), String> {
-    studio.close().await
+    studio.close(None).await
 }
 
 #[tauri::command]
@@ -152,6 +165,7 @@ pub async fn connect(studio: State<'_, Studio>, daw: String, updates: Channel<Va
         "renoise" => Target::Daw(DawId::Renoise),
         _ => return Err("Choose a supported DAW.".into()),
     };
+    studio.1.fetch_add(1, Ordering::AcqRel);
     let mut active = studio.0.lock().await;
     if let Some(run) = active.take() {
         run.close().await?;

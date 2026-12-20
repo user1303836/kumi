@@ -160,8 +160,22 @@ const starters = [
 ] as const
 
 export default function Chat({ open, notify }: Props) {
-  const { lines, busy, ready, error, working, draft, snapshot, pinned, files, references, daw, generation, events } =
-    useChat()
+  const {
+    lines,
+    busy,
+    ready,
+    error,
+    working,
+    draft,
+    snapshot,
+    pinned,
+    files,
+    references,
+    daw,
+    generation,
+    composer,
+    events,
+  } = useChat()
   const area = useRef<HTMLTextAreaElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const tail = useRef(true)
@@ -169,15 +183,17 @@ export default function Chat({ open, notify }: Props) {
   const [index, setIndex] = useState(0)
   const slash = draft.match(/^\/([\w-]*)$/)
   const at = draft.match(/(?:^|\s)@([^@\n]*)$/)
-  const query = at?.[1]
+  const query = references.some((r) => at?.[1].startsWith(r.label + ' ')) ? undefined : at?.[1]
   const options = slash
     ? Object.keys(shortcuts)
         .filter((k) => k.startsWith(slash[1]))
         .map((label) => ({ label, detail: shortcuts[label] }))
-    : at
+    : query !== undefined
       ? candidates
       : []
   const choice = index % Math.max(1, options.length)
+  const [decided, setDecided] = useState<unknown>(null)
+  const offer = events.find((e) => e.type === 'technique')
   const ask = events.find((e) => e.type === 'set-asked')?.ask
   useLayoutEffect(() => {
     if (tail.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
@@ -188,10 +204,8 @@ export default function Chat({ open, notify }: Props) {
     el.style.height = Math.min(el.scrollHeight, 192) + 'px'
   }, [draft])
   useEffect(() => {
-    if (query === undefined || !ready) {
-      setCandidates([])
-      return
-    }
+    setCandidates([])
+    if (query === undefined || !ready) return
     let current = true
     const timeout = setTimeout(
       () =>
@@ -206,7 +220,7 @@ export default function Chat({ open, notify }: Props) {
       current = false
       clearTimeout(timeout)
     }
-  }, [query, ready, generation])
+  }, [query, ready, composer])
   useEffect(() => {
     document.querySelector('.hints .active')?.scrollIntoView({ block: 'nearest' })
   }, [choice])
@@ -293,6 +307,29 @@ export default function Chat({ open, notify }: Props) {
           </div>
         )}
       </div>
+      {offer?.action === 'offered' && offer !== decided && (
+        <div className="cross-project">
+          <b>{offer.technique.name}</b> · {offer.technique.fits}
+          <div className="row">
+            {[true, false].map((keep) => (
+              <button
+                disabled={busy}
+                key={String(keep)}
+                onClick={() => {
+                  op<boolean>('answer-technique', { keep })
+                    .then((ok) => {
+                      setDecided(offer)
+                      if (!ok) notify('This offer has expired.')
+                    })
+                    .catch(fail)
+                }}
+              >
+                {keep ? 'Keep technique' : 'Discard'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {ask && (
         <div className="cross-project">
           This conversation belongs to another project.
@@ -349,7 +386,8 @@ export default function Chat({ open, notify }: Props) {
           value={draft}
           onChange={(e) => {
             setIndex(0)
-            patch({ draft: e.target.value })
+            const text = e.target.value
+            patch({ draft: text, references: references.filter((r) => text.includes('@' + r.label)) })
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
@@ -386,7 +424,7 @@ export default function Chat({ open, notify }: Props) {
             onClick={() =>
               call<any[]>('attachments')
                 .then((incoming) => {
-                  if (generation === current().generation) patch({ files: [...current().files, ...incoming] })
+                  if (composer === current().composer) patch({ files: [...current().files, ...incoming] })
                 })
                 .catch(fail)
             }
@@ -400,11 +438,7 @@ export default function Chat({ open, notify }: Props) {
           >
             <AtSign />
           </button>
-          <Voice
-            key={generation}
-            append={(text) => focusDraft((current().draft + ' ' + text).trim())}
-            notify={notify}
-          />
+          <Voice key={composer} append={(text) => focusDraft((current().draft + ' ' + text).trim())} notify={notify} />
           <div className="grow" />
           {busy && (
             <button className="stop" title="Cancel answer" onClick={() => op('cancel').catch(fail)}>

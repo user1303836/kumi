@@ -91,3 +91,51 @@ test('a fresh set of takes cannot be accepted from an older read', () => {
   host.act({ action: 'useTake', args: { number: 1 }, expectedRevision: host.get().revision })
   assert.equal(host.get().history[0].actor, 'Kumi')
 })
+
+test('regaining a saved ID does not silently replace the previous song or a live draft', () => {
+  const map = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      map.set(k, v)
+    },
+  }
+  const song = { id: 'song', daw: 'reaper', openId: 'tab', saved: true, name: 'Two drafts', tracks: [] }
+  const host = makeDevice(storage)
+  host.connect(song)
+  host.edit({ type: 'settings', bpm: 144 })
+  host.connect({ ...song, id: 'tab', saved: false })
+  host.edit({ type: 'settings', bpm: 78 })
+  host.connect(song)
+  assert.equal(host.get().state.bpm, 144)
+  assert.equal(host.get().recovered[0].state.bpm, 78)
+  const restored = makeDevice(storage)
+  restored.connect(song)
+  assert.equal(restored.get().state.bpm, 144)
+  assert.equal(restored.get().recovered[0].state.bpm, 78)
+})
+
+test('full storage retains in-memory edits after visiting another project', () => {
+  const host = makeDevice({
+    getItem: () => null,
+    setItem: () => {
+      throw Error('Full')
+    },
+  })
+  host.edit({ type: 'settings', bpm: 75 })
+  assert.equal(host.get().dirty, true)
+  host.connect({ id: 'some', daw: 'reaper', name: 'A', tracks: [] })
+  host.connect(null)
+  assert.equal(host.get().state.bpm, 75)
+})
+
+test('the agent cannot unknowingly edit the underlying score while a take is on display', () => {
+  const host = makeDevice()
+  host.propose(123, 'voicing')
+  const displayed = host.viewed()
+  assert.throws(
+    () => host.act({ action: 'settings', args: { bpm: 110 }, expectedRevision: host.get().revision }),
+    /useTake/,
+  )
+  assert.equal(host.viewed(), displayed)
+})
