@@ -26,7 +26,7 @@
                                                                                 │                                      │
 ╭─ “Resample twice” · 6 steps ────────────────────────────────────────────────╮ │                                      │
 │                                                                             │ │                                      │
-│    Run it on…  Kumi needs: the track to resample                            │ │                                      │
+│  › Run it on…  Kumi needs: the track to resample                            │ │                                      │
 │    Forget it                                                                │ │                                      │
 │    Keep it                                                                  │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │

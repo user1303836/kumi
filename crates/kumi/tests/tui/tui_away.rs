@@ -493,13 +493,17 @@ case!(nobody_there_kumi_takes_its_recommended_answer_after_the_countdown_and_any
     };
     // A key: the producer's there.
     let key = async {
-        let h = away_with(Rc::new(Control::default()), NotifyChannel::None, quick.clone());
+        let h = away_with(Rc::new(Control::default()), NotifyChannel::None, AwaySettings { answer_after: 300, ..AwaySettings::default() });
         h.start().await;
         h.connect();
         ask_with_a_recommendation(&h).await;
         h.wait_for("any key cancels").await;
+        h.resize(24, 8);
+        h.wait_for("s · any key").await;
         h.type_text("\x1b[B").await;
-        delay(1300).await;
+        h.wait_until_hidden("s · any key").await;
+        h.resize(120, 36);
+        h.wait_for("› 3. Neither").await;
         assert!(!h.calls().iter().any(|c| c == "submit:Drums bus"), "{:?}", h.calls());
         assert!(!has(&h.screen(), "any key cancels"));
         h.close().await;
@@ -514,8 +518,9 @@ case!(nobody_there_kumi_takes_its_recommended_answer_after_the_countdown_and_any
         } else {
             answer(&h, "Which bus?\n\n1. Master\n2. Drums bus (recommended)", 900).await;
         }
-        h.has("Your answer");
-        delay(1300).await;
+        h.wait_for("Your answer").await;
+        h.wait_for("or type your own").await;
+        assert!(!has(&h.screen(), "any key cancels"));
         assert!(!h.calls().iter().any(|c| c == "submit:Drums bus"), "{:?}", h.calls());
         h.close().await;
     };

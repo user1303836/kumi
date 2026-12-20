@@ -27,6 +27,10 @@ case!(settings_returns_to_the_same_filtered_row_after_the_model_picker, async {
     h.wait_for("Conversation model").await;
     h.type_text("\r").await;
     h.wait_for("Sign in to Anthropic").await;
+    h.type_text("\t").await;
+    h.has("› GPT-6 Luna");
+    h.type_text("\x1b[Z").await;
+    h.has("› GPT-6 Astra");
     h.type_text("anthropic\r").await;
     h.wait_for("Paste your Anthropic API key").await;
     h.type_text("\x1b[200~fixture-123456789\x1b[201~\r").await;
@@ -377,7 +381,13 @@ case!(memory_notes_techniques_recipes_and_taste, async {
     }
     h.type_text("techn\r").await;
     h.has("Forget this technique?");
+    h.has("› Keep it");
     h.type_text("\r").await;
+    assert!(!h.calls().contains(&"forget-technique:t1".into()));
+    h.type_text("/memory\r").await;
+    h.type_text("techn\r").await;
+    h.wait_for("Forget this technique?").await;
+    h.type_text("\x1b[A\r").await;
     assert!(h.calls().contains(&"forget-technique:t1".into()));
     h.close().await;
     let c = Rc::new(Control::default());
@@ -401,7 +411,7 @@ case!(memory_notes_techniques_recipes_and_taste, async {
     }
     h.type_text("vocals\r").await;
     h.has("Forget this, from your Sets?");
-    h.type_text("\r").await;
+    h.type_text("\x1b[A\r").await;
     assert!(h.calls().contains(&"forget-taste:chain-vocal".into()));
     h.has("Forgot, from your Sets: Vocals: EQ Eight → Compressor → Reverb");
     h.close().await;
@@ -667,6 +677,56 @@ case!(tab_area_anchor_custom_tabs_and_remembered_selection, async {
     assert!(h.screen()[row + 1].contains("stub row"));
     h.close().await;
 });
+case!(paging_and_clicking_a_long_list_only_highlights_until_enter, async {
+    let h = Harness::new(120, 36);
+    let saved = kumi_common::time::now_ms();
+    *h.control.conversations.borrow_mut() = (0..32)
+        .map(|n| {
+            serde_json::from_value(json!({
+                "id":format!("saved{n:02}"), "first":format!("Mix{n:02}"), "savedAt":saved-n*1000, "turns":3, "current":false
+            }))
+            .unwrap()
+        })
+        .collect();
+    h.start().await;
+    h.connect();
+    h.type_text("/conversations\r").await;
+    h.wait_for("› Mix00").await;
+    h.has("ctrl+f");
+    h.type_text("\x1b[6~").await;
+    h.has("› Mix13");
+    h.type_text("\x1b[5~").await;
+    h.has("› Mix00");
+    h.type_text("\x1b[F\x1b[6~").await;
+    h.has("› Mix31");
+    h.type_text("\x1b[A").await;
+    h.has("› Mix30");
+    h.type_text("\x1b[<64;6;2M").await;
+    h.has("› Mix30");
+    h.type_text("\x1b[H\x1b[<65;6;19M").await;
+    h.has("› Mix03");
+    h.type_text("mix20🎚️").await;
+    h.has("ctrl+u");
+    h.resize(24, 8);
+    h.wait_for("ctrl+u clear").await;
+    h.has("This Set");
+    h.has("mix20🎚️");
+    h.resize(120, 36);
+    h.type_text("\x7f").await;
+    h.has("› Mix20");
+    h.has("ctrl+f");
+    h.type_text("\x15").await;
+    h.has("› Mix20");
+    let lines = h.screen();
+    let at = lines.iter().position(|s| s.contains("Mix19")).unwrap();
+    h.type_text(&click(&lines, at, "Mix19")).await;
+    assert!(h.screen()[at].contains("› Mix19"));
+    assert!(!h.calls().iter().any(|call| call.starts_with("resume:")));
+    h.type_text("\r").await;
+    h.wait_for_call("resume:saved19").await;
+    h.close().await;
+});
+
 case!(usage_status_api_plan_and_conversation_picker, async {
     for keyed in [true, false] {
         let m = FakeModels::catalog();
@@ -746,6 +806,17 @@ case!(resume_lists_this_sets_and_every_sets_conversations_and_asks_about_another
     }
     h.type_text("\x1b[B\x1b[B\x1b[B\r").await;
     h.has("Copied its id, far001.");
+    h.type_text("/resume far\r").await;
+    h.wait_for("filter: far").await;
+    h.type_text("\x06").await;
+    h.wait_for("Delete it").await;
+    h.type_text("\x1b[F\x1b[A").await;
+    h.wait_for("› Delete it").await;
+    h.type_text("\r").await;
+    h.wait_for("› Keep it").await;
+    h.type_text("\r").await;
+    h.wait_until_hidden("› Keep it").await;
+    assert!(!h.calls().iter().any(|call| call.starts_with("delete:")));
     h.type_text("/resume Bass ideas\r").await;
     h.wait_for_call("resume:far001").await;
     // Another Set's latest, by the id its exit line gave: it goes back, it isn't "this one".

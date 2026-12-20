@@ -26,7 +26,7 @@
                                                                                 │                                      │
 ╭─ “Bass ideas” is about “Morning Run”; Live has “Night Drive” open ──────────╮ │                                      │
 │                                                                             │ │                                      │
-│    Open “Morning Run” in Live   Live may ask whether to save…  recommended  │ │                                      │
+│  › Open “Morning Run” in Live   Live may ask whether to save…  recommended  │ │                                      │
 │    Carry it on here, as a copy  The original stays with “Morning Run”       │ │                                      │
 │    Cancel                       Stay with “Night Drive”'s own conversation  │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │

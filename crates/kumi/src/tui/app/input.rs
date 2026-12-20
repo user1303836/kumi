@@ -6,7 +6,7 @@ use super::super::{
     width::truncate,
 };
 use super::events::TurnReply;
-use super::panels::{item, AsidePanel};
+use super::panels::{item, AsidePanel, PickPanel};
 use super::toast::TOAST_MS;
 use super::*;
 use crate::text::{library_line, remembered_line};
@@ -55,7 +55,7 @@ impl TuiApp {
             self.stop_answer_countdown();
         }
         if !matches!(event, InputEvent::Mouse { action: MouseAction::Move | MouseAction::Release, .. }) {
-            self.0.state.borrow_mut().menu_press = None;
+            self.0.state.borrow_mut().row_press = None;
         }
         if !self.map_shown() && self.selection_input(&event) {
             self.0.scheduler.request();
@@ -146,7 +146,10 @@ impl TuiApp {
             InputEvent::Mouse { action: MouseAction::Wheel, direction, x, y, .. } => {
                 let area = self.0.state.borrow().tabs_area;
                 let up = direction == Some(WheelDirection::Up);
-                if area.is_some_and(|a| x >= a.x - 2 && x < a.x + a.width + 2 && y >= a.y && y < a.y + a.height) {
+                let picker = self.top_as(|panel: &PickPanel| panel.window.contains(x, y).then(|| panel.picker.clone())).flatten();
+                if let Some(picker) = picker {
+                    picker.borrow_mut().jump(if up { -3 } else { 3 });
+                } else if area.is_some_and(|a| x >= a.x - 2 && x < a.x + a.width + 2 && y >= a.y && y < a.y + a.height) {
                     self.0.tabs.scroll_by(if up { -3 } else { 3 });
                 } else if self.menu_row(x, y).is_some() {
                     self.move_in_menu(if up { -3 } else { 3 });
@@ -397,8 +400,17 @@ impl TuiApp {
         }
         let selection = self.select(x, y, Unit::Cell);
         let started = selection.is_some();
+        let row = self
+            .top_as(|panel: &PickPanel| {
+                panel.window.at(x, y).map(|value| PressedRow::Choice(Rc::downgrade(&panel.picker), value.to_string()))
+            })
+            .flatten();
         let mut state = self.0.state.borrow_mut();
-        state.menu_press = state.menu_window.as_ref().and_then(|window| window.at(x, y).map(|index| (x, y, window.menu.fill(index))));
+        let row = row.or_else(|| {
+            let window = state.menu_window.as_ref().filter(|_| state.overlays.is_empty())?;
+            window.at(x, y).map(|index| PressedRow::Completion(window.menu.fill(index)))
+        });
+        state.row_press = row.map(|row| (x, y, row));
         state.selection = selection;
         started
     }
@@ -416,10 +428,26 @@ impl TuiApp {
 
     /// A click completes like Tab. A drag over the same row still copies, and a changed list ignores a stale click.
     fn complete_at(&self, x: i32, y: i32) {
-        let Some((from_x, from_y, pressed)) = self.0.state.borrow_mut().menu_press.take() else { return };
+        let Some((from_x, from_y, pressed)) = self.0.state.borrow_mut().row_press.take() else { return };
         if (from_x, from_y) != (x, y) {
             return;
         }
+        let pressed = match pressed {
+            PressedRow::Choice(origin, value) => {
+                // Highlight only. Enter still confirms, including for destructive choices.
+                self.top_as(|panel: &PickPanel| {
+                    if origin.ptr_eq(&Rc::downgrade(&panel.picker)) && panel.window.at(x, y) == Some(value.as_str()) {
+                        let mut picker = panel.picker.borrow_mut();
+                        if picker.select(Some(&value)) {
+                            picker.typed.clear();
+                            picker.chosen = true;
+                        }
+                    }
+                });
+                return;
+            }
+            PressedRow::Completion(pressed) => pressed,
+        };
         let Some(index) = self.menu_row(x, y) else { return };
         let menu = self.menu();
         if index >= menu.len() {

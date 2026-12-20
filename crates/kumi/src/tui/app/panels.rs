@@ -159,6 +159,13 @@ pub(super) fn item(label: impl Into<String>, value: impl Into<String>, detail: i
     let detail = detail.into();
     PickerItem { detail: (!detail.is_empty()).then_some(detail), ..PickerItem::new(label, value) }
 }
+/// An extra Enter while the confirmation opens must leave the producer's data in place.
+fn confirm_removal(title: impl Into<String>, remove: PickerItem) -> Picker {
+    let mut picker = Picker::new(title, vec![remove, PickerItem::new("Keep it", "no")]);
+    picker.select(Some("no"));
+    picker
+}
+
 pub(super) fn inert(label: impl Into<String>) -> PickerItem {
     PickerItem { label: label.into(), inert: true, ..Default::default() }
 }
@@ -362,44 +369,38 @@ impl TuiApp {
                     let kind = kind.to_string();
                     let id = id.to_string();
                     let label = selected.label.clone();
-                    app.pick(
-                        Picker::new(title, vec![item("Forget it", "yes", &selected.label), PickerItem::new("Keep it", "no")]),
-                        move |app, answer| {
-                            let (kind, id, label) = (kind.clone(), id.clone(), label.clone());
-                            async move {
-                                app.close_panel();
-                                if answer.value.as_deref() != Some("yes") {
-                                    return Ok(());
-                                }
-                                let s = app.session();
-                                let gone = match kind.as_str() {
-                                    "technique" => s.op(op::ForgetTechnique { id: id.clone() }).await?,
-                                    "lesson" => s.op(op::ForgetLesson { id: id.clone() }).await?,
-                                    "taste" => s.op(op::ForgetTaste { id: id.clone() }).await?,
-                                    _ => s.op(op::Forget { id: id.clone() }).await?.is_some(),
-                                };
-                                if !gone {
-                                    app.notice(
-                                        &format!(
-                                            "That {} was already gone.",
-                                            match kind.as_str() {
-                                                "technique" | "lesson" => &kind,
-                                                "taste" => "line",
-                                                _ => "note",
-                                            }
-                                        ),
-                                        NoticeTone::Info,
-                                    );
-                                } else if kind == "taste" {
-                                    app.notice(
-                                        &format!("Forgot, from your {}: {label}", crate::text::learned_sets(true)),
-                                        NoticeTone::Info,
-                                    );
-                                }
-                                Ok(())
+                    app.pick(confirm_removal(title, item("Forget it", "yes", &selected.label)), move |app, answer| {
+                        let (kind, id, label) = (kind.clone(), id.clone(), label.clone());
+                        async move {
+                            app.close_panel();
+                            if answer.value.as_deref() != Some("yes") {
+                                return Ok(());
                             }
-                        },
-                    );
+                            let s = app.session();
+                            let gone = match kind.as_str() {
+                                "technique" => s.op(op::ForgetTechnique { id: id.clone() }).await?,
+                                "lesson" => s.op(op::ForgetLesson { id: id.clone() }).await?,
+                                "taste" => s.op(op::ForgetTaste { id: id.clone() }).await?,
+                                _ => s.op(op::Forget { id: id.clone() }).await?.is_some(),
+                            };
+                            if !gone {
+                                app.notice(
+                                    &format!(
+                                        "That {} was already gone.",
+                                        match kind.as_str() {
+                                            "technique" | "lesson" => &kind,
+                                            "taste" => "line",
+                                            _ => "note",
+                                        }
+                                    ),
+                                    NoticeTone::Info,
+                                );
+                            } else if kind == "taste" {
+                                app.notice(&format!("Forgot, from your {}: {label}", crate::text::learned_sets(true)), NoticeTone::Info);
+                            }
+                            Ok(())
+                        }
+                    });
                     Ok(())
                 }
             },
@@ -565,24 +566,21 @@ impl TuiApp {
     }
     fn confirm_delete(&self, row: ConversationSummary) {
         let title = format!("Delete “{}”?", self.clean(&row.title(), 50));
-        self.pick(
-            Picker::new(title, vec![item("Delete it", "yes", "It goes for good"), PickerItem::new("Keep it", "no")]),
-            move |app, answer| {
-                let id = row.id.clone();
-                async move {
-                    app.close_panel();
-                    if answer.value.as_deref() != Some("yes") {
-                        return Ok(());
-                    }
-                    match app.session().op(op::DeleteConversation { id: id.clone() }).await {
-                        Ok(true) => app.notice("Deleted.", NoticeTone::Info),
-                        Ok(false) => app.notice("That conversation was already gone.", NoticeTone::Info),
-                        Err(error) => app.error(&error),
-                    }
-                    Ok(())
+        self.pick(confirm_removal(title, item("Delete it", "yes", "It goes for good")), move |app, answer| {
+            let id = row.id.clone();
+            async move {
+                app.close_panel();
+                if answer.value.as_deref() != Some("yes") {
+                    return Ok(());
                 }
-            },
-        );
+                match app.session().op(op::DeleteConversation { id: id.clone() }).await {
+                    Ok(true) => app.notice("Deleted.", NoticeTone::Info),
+                    Ok(false) => app.notice("That conversation was already gone.", NoticeTone::Info),
+                    Err(error) => app.error(&error),
+                }
+                Ok(())
+            }
+        });
     }
     /// The conversation the producer chose belongs to another Set: open that Set, carry it on here as a copy, or leave it.
     /// None: the question was answered or is no longer open.
@@ -1168,7 +1166,7 @@ impl TuiApp {
             Some(a) => f(TuiApp(a), item).boxed_local(),
             None => async { Ok(()) }.boxed_local(),
         });
-        self.open_overlay(PickPanel { picker: picker.clone(), choose, choosing: Rc::default() });
+        self.open_overlay(PickPanel { picker: picker.clone(), choose, choosing: Rc::default(), window: Default::default() });
         picker
     }
     /// Kumi's answer asked the producer to pick: its options, picked by number (or ↑↓) and sent with
@@ -1233,7 +1231,7 @@ impl TuiApp {
                     if !app.same_picker(&picker) {
                         return;
                     }
-                    picker.borrow_mut().options.hint = Some(format!("Taking {} (recommended) in {left} s · any key cancels", at + 1));
+                    picker.borrow_mut().countdown = Some((at + 1, left));
                     app.0.scheduler.request();
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1282,7 +1280,7 @@ impl TuiApp {
     pub(super) fn stop_answer_countdown(&self) {
         let Some(task) = self.0.state.borrow_mut().answer_countdown.take() else { return };
         task.abort();
-        self.top_as(|panel: &PickPanel| panel.picker.borrow_mut().options.hint = None);
+        self.top_as(|panel: &PickPanel| panel.picker.borrow_mut().countdown = None);
         self.0.scheduler.request();
     }
     /// After an answer, whether to keep the technique from what Kumi built: 1 keeps it, 2 doesn't. Like
@@ -1433,7 +1431,7 @@ impl TuiApp {
     }
     /// A key, typed text or a paste for a list.
     fn pick_input(&self, panel: &mut PickPanel, event: InputEvent) -> Handled {
-        let PickPanel { picker, choose, choosing } = panel;
+        let PickPanel { picker, choose, choosing, window } = panel;
         if let InputEvent::Key { .. } = &event {
             for id in self.actions(Scope::List, &event) {
                 match id {
@@ -1453,6 +1451,11 @@ impl TuiApp {
                     "list.next-tab" if picker.borrow().tabs.is_none() => continue,
                     "list.next-tab" => picker.borrow_mut().next_tab(),
                     "list.down" => picker.borrow_mut().r#move(1),
+                    "list.first" => picker.borrow_mut().jump(i32::MIN),
+                    "list.last" => picker.borrow_mut().jump(i32::MAX),
+                    "list.page-up" => picker.borrow_mut().jump(-window.page()),
+                    "list.page-down" => picker.borrow_mut().jump(window.page()),
+                    "list.clear" => picker.borrow_mut().clear_filter(),
                     "list.erase" => picker.borrow_mut().erase(),
                     // A second Enter before the first choice is made would make it again (an answer sent twice).
                     // The other way is where the list has one (/model: the fallback).
@@ -1686,8 +1689,7 @@ impl TuiApp {
                         if fallback && chosen.is_some() {
                             items.insert(0, item("No fallback", "fallback:", "wait for the limit to reset instead"));
                         }
-                        picker.borrow_mut().set_items(items);
-                        picker.borrow_mut().select(current.as_deref());
+                        picker.borrow_mut().refresh_models(items, current.as_deref());
                         app.0.scheduler.request();
                     }
                 }
@@ -1940,12 +1942,9 @@ impl TuiApp {
             let info = provider.row();
             let shared = info.shared_by.map(|names| format!(" ({names} share it)")).unwrap_or_default();
             app.pick(
-                Picker::new(
+                confirm_removal(
                     format!("Sign out of {}?", info.name),
-                    vec![
-                        super::panels::item("Sign out", "yes", format!("Kumi forgets this sign-in{shared}")),
-                        PickerItem::new("Keep it", "no"),
-                    ],
+                    super::panels::item("Sign out", "yes", format!("Kumi forgets this sign-in{shared}")),
                 ),
                 move |app, answer| async move {
                     app.close_panel();
@@ -2376,6 +2375,7 @@ fn as_key<R>(overlay: &Shared<TuiApp>, change: impl FnOnce(&mut KeyPanel) -> R) 
 /// A list to choose from, open over the conversation: its picker, what choosing an item does, and whether a choice is
 /// being made.
 pub(super) struct PickPanel {
+    pub window: super::draw_panel::PickWindow,
     pub picker: Rc<RefCell<Picker>>,
     choose: Choice,
     choosing: Rc<Cell<bool>>,
@@ -2385,22 +2385,80 @@ impl Overlay<TuiApp> for PickPanel {
         app.pick_input(self, event)
     }
     fn draw(&mut self, app: &TuiApp, screen: &mut Screen, area: Area) -> Option<Cursor> {
-        app.draw_pick(screen, area, &self.picker.borrow())
+        app.draw_pick(screen, area, &self.picker.borrow(), &mut self.window)
     }
     /// The list's own words when it has them (a countdown to Kumi's pick, another way to choose).
     fn hint(&self, app: &TuiApp) -> String {
         let picker = self.picker.borrow();
-        picker.options.hint.clone().unwrap_or_else(|| {
-            if picker.options.answers {
-                app.keys_hint(&[(&["list.choose"], "a number, then {} answers"), (&[], "or type your own"), (&["list.close"], "to close")])
-            } else {
-                app.keys_hint(&[(&["list.up", "list.down"], "to move"), (&["list.choose"], "to choose"), (&["list.close"], "to close")])
+        let room = app.input_width();
+        if let Some((answer, left)) = picker.countdown {
+            return [
+                format!("Taking {answer} (recommended) in {left} s · any key cancels"),
+                format!("Taking {answer} in {left}s · any key cancels"),
+                format!("{answer} · {left}s · any key"),
+            ]
+            .into_iter()
+            .find(|hint| text_width(hint) <= room)
+            .unwrap_or_else(|| format!("{answer} in {left}s"));
+        }
+        let filtered = !picker.filter.is_empty();
+        if !filtered {
+            let full = picker.options.hint.clone().unwrap_or_else(|| {
+                if picker.options.answers {
+                    app.keys_hint(&[
+                        (&["list.choose"], "a number, then {} answers"),
+                        (&[], "or type your own"),
+                        (&["list.close"], "to close"),
+                    ])
+                } else {
+                    app.keys_hint(&[(&["list.up", "list.down"], "to move"), (&["list.choose"], "to choose"), (&["list.close"], "to close")])
+                }
+            });
+            if text_width(&full) <= room {
+                return full;
             }
-        })
+        }
+        // Keep useful, complete hints on narrow windows, including with wider remapped keys.
+        let mut parts: Vec<(&[&str], &str)> = vec![];
+        let tabs = picker.tabs.is_some();
+        if filtered {
+            parts.push((&["list.clear"], "clear"));
+        }
+        if !filtered || picker.selected().is_some() {
+            parts.push((
+                &["list.choose"],
+                if tabs {
+                    "resume"
+                } else if picker.options.answers {
+                    "answer"
+                } else {
+                    "choose"
+                },
+            ));
+            if picker.options.alternate {
+                parts.push((&["list.choose-other"], if tabs { "more" } else { "fallback" }));
+            }
+        }
+        if tabs {
+            parts.push((&["list.next-tab"], "switch"));
+        }
+        if picker.options.answers {
+            parts.push((&[], "or type your own"));
+        }
+        parts.push((&["list.close"], "close"));
+        while !parts.is_empty() {
+            let hint = app.keys_hint(&parts);
+            if !hint.is_empty() && text_width(&hint) <= room {
+                return hint;
+            }
+            parts.pop();
+        }
+        app.keys_hint(&[(&["list.close"], "close")])
     }
     /// A list's own words (a countdown to Kumi's pick, another way to choose) stay over a toast.
     fn hint_stays(&self, _: &TuiApp) -> bool {
-        self.picker.borrow().options.hint.is_some()
+        let picker = self.picker.borrow();
+        picker.countdown.is_some() || picker.options.hint.is_some()
     }
 }
 

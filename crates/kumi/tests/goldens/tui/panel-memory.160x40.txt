@@ -22,7 +22,7 @@
 ╭─ What Kumi remembers · notes, techniques and recipes ───── type to filter ─╮                                    ├─ HISTORY ──────────────────────────────────┤
 │                                                                            │                                    │ Nothing changed yet                        │
 │  About you                                                                 │                                    │                                            │
-│    Mixes at -14 LUFS                                   pinned · 1 day ago  │                                    │                                            │
+│  › Mixes at -14 LUFS                                   pinned · 1 day ago  │                                    │                                            │
 │    Prefers short, dark reverbs                                2 hours ago  │                                    │                                            │
 │  About Night Drive                                                         │s back to one.                      │                                            │
 │    The Reese is the main bass                                  1 hour ago  │ets                                 │                                            │

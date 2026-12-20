@@ -4,7 +4,7 @@ use super::super::{
     render::Cursor,
     screen::Screen,
     style::Style,
-    width::{text_width, truncate},
+    width::{cell_width, graphemes, text_width, truncate},
     wrap::{wrap, Span},
 };
 use super::drawing::{sp, st};
@@ -50,6 +50,52 @@ fn position(box_top: i32, lines: usize) -> (i32, i32) {
     let gap = i32::from(lines as i32 + 2 <= box_top - 2);
     ((box_top - 2 - lines as i32 - gap).max(1), gap)
 }
+/// Leave the end being edited visible next to the name of the list, even in a narrow terminal.
+fn filter_label(filter: &str, room: i32) -> String {
+    let full = format!("filter: {filter}");
+    if text_width(&full) <= room {
+        return full;
+    }
+    if text_width(filter) <= room {
+        return filter.into();
+    }
+    let mut start = filter.len();
+    let mut used = 1;
+    for part in graphemes(filter).into_iter().rev() {
+        used += cell_width(part);
+        if used > room {
+            break;
+        }
+        start -= part.len();
+    }
+    format!("…{}", &filter[start..])
+}
+
+/// The part of a list that was actually drawn. A mouse release must still point at the same value.
+#[derive(Default)]
+pub(super) struct PickWindow {
+    area: Rect,
+    first: usize,
+    values: Vec<Option<String>>,
+}
+
+impl PickWindow {
+    pub(super) fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.area.x && x < self.area.x + self.area.width && y >= self.area.y && y < self.area.y + self.area.height
+    }
+
+    pub(super) fn at(&self, x: i32, y: i32) -> Option<&str> {
+        if !self.contains(x, y) {
+            return None;
+        }
+        self.values.get((y - self.area.y) as usize)?.as_deref()
+    }
+
+    pub(super) fn page(&self) -> i32 {
+        self.values.iter().flatten().count().saturating_sub(1).max(1) as i32
+    }
+}
+
 impl TuiApp {
     /// A click target inside a panel, aligned with draw_lines even when the window is very short.
     pub(super) fn panel_hit(&self, box_top: i32, width: i32, lines: usize, index: usize, activate: impl Fn(TuiApp) + 'static) {
@@ -61,15 +107,16 @@ impl TuiApp {
     }
     /// A list to choose from, in its box: its title (with its tabs, or what's typed to filter it), then the rows that
     /// fit around the one chosen.
-    pub(super) fn draw_pick(&self, screen: &mut Screen, area: Area, picker: &Picker) -> Option<Cursor> {
+    pub(super) fn draw_pick(&self, screen: &mut Screen, area: Area, picker: &Picker, window: &mut PickWindow) -> Option<Cursor> {
         let width = panel_width(76, area.boxed);
-        let space = area.box_top - 5;
+        let rows = (area.box_top - 5).clamp(1, 14) as usize;
         let mut lines: Vec<Line> = vec![];
         let visible = picker.visible();
         let selected = picker.selected();
+        let inner = width - 4;
         let filter = if !picker.filter.is_empty() {
-            Some(format!("filter: {}", picker.filter))
-        } else if picker.options.filterable {
+            Some(filter_label(&picker.filter, inner - 2 - (inner / 3).clamp(8, 14)))
+        } else if picker.options.filterable && inner >= 32 {
             Some("type to filter".into())
         } else {
             None
@@ -85,19 +132,41 @@ impl TuiApp {
                 }
                 spans.push(sp(name, if at == tabs.at { st::ACCENT } else { st::FAINT }));
             }
-            title.spans = Some(spans);
+            let room = inner - title.right.as_ref().map_or(0, |r| text_width(&r.text) + 2);
+            let active = tabs.names.get(tabs.at);
+            if let Some(active) =
+                active.filter(|_| self.0.depth == ColorDepth::None || spans.iter().map(|s| text_width(&s.text)).sum::<i32>() > room)
+            {
+                let short = format!("{} · {active}", picker.title);
+                title.text = if text_width(&short) <= room { short } else { active.clone() };
+            } else {
+                title.spans = Some(spans);
+            }
         }
         lines.push(title);
         if visible.is_empty() {
-            lines.push(Line::new(format!("Nothing matches “{}”.", picker.filter), st::FAINT));
+            let label = if picker.filter.is_empty() {
+                "Nothing to choose yet.".into()
+            } else {
+                format!("Nothing matches “{}”.", picker.filter)
+            };
+            lines.push(Line::new(label, st::FAINT));
+            if rows > 1 && !picker.filter.is_empty() {
+                lines.push(Line::new(self.keys_hint(&[(&["list.clear"], "clears the filter")]), st::TEXT));
+            }
         }
-        let rows = (space - 2).clamp(1, 14);
-        let at = selected.and_then(|s| visible.iter().position(|i| std::ptr::eq(*i, s))).unwrap_or(0) as i32;
-        let mut first = (at - rows / 2).min(visible.len() as i32 - rows).max(0) as usize;
-        if first > 0 && visible[first - 1].heading && at - (first as i32) < rows - 1 {
+        let at = selected.and_then(|s| visible.iter().position(|i| std::ptr::eq(*i, s))).unwrap_or(0);
+        // Keep the rows under the mouse still until navigation actually crosses the edge.
+        let mut first = if window.values.iter().all(Option::is_none) {
+            at.saturating_sub(rows / 2)
+        } else {
+            window.first.clamp((at + 1).saturating_sub(rows), at)
+        }
+        .min(visible.len().saturating_sub(rows));
+        if first > 0 && visible[first - 1].heading && at - first < rows - 1 {
             first -= 1;
         }
-        let shown = &visible[first..(first + rows as usize).min(visible.len())];
+        let shown = &visible[first..(first + rows).min(visible.len())];
         let label_width = shown
             .iter()
             .filter(|i| !i.heading && i.detail.as_ref().is_some_and(|s| !s.is_empty()))
@@ -105,8 +174,8 @@ impl TuiApp {
             .max()
             .unwrap_or(0)
             .min(28);
-        for (index, item) in shown.iter().enumerate() {
-            let note = item.note.as_ref().filter(|s| !s.is_empty()).map(|s| {
+        for item in shown {
+            let right = item.note.as_ref().filter(|s| !s.is_empty()).map(|s| {
                 sp(
                     s,
                     match item.note_tone {
@@ -116,14 +185,6 @@ impl TuiApp {
                     },
                 )
             });
-            let more = if index == 0 && first > 0 {
-                Some(format!("↑ {first} more"))
-            } else if index == shown.len() - 1 && first + (rows as usize) < visible.len() {
-                Some(format!("↓ {} more", visible.len() - first - rows as usize))
-            } else {
-                None
-            };
-            let right = note.or_else(|| more.map(|s| sp(s, st::FAINT)));
             if item.heading {
                 let mut line = Line::new(&item.label, st::LABEL);
                 line.right = right;
@@ -131,8 +192,9 @@ impl TuiApp {
                 continue;
             }
             let chosen = selected.is_some_and(|s| std::ptr::eq(*item, s));
+            let mark = if chosen { "› " } else { "  " };
             let mut line = Line::new(
-                &item.label,
+                format!("{mark}{}", item.label),
                 if item.inert {
                     st::FAINT
                 } else if chosen {
@@ -141,14 +203,29 @@ impl TuiApp {
                     st::TEXT
                 },
             );
-            line.indent = 2;
             line.band = chosen;
-            line.label_width = label_width;
+            line.label_width = label_width + 2;
             line.detail = item.detail.as_ref().filter(|s| !s.is_empty()).map(|s| sp(s, if chosen { st::BRIGHT } else { st::DIM }));
             line.right = right;
             lines.push(line);
         }
-        self.draw_lines(screen, area.box_top, width, &lines, None)
+        let (top, gap) = position(area.box_top, lines.len());
+        let y = top + gap + 1;
+        window.area = Rect::new(1, y, width, (shown.len() as i32).min((area.box_top - 2 - y).max(0)));
+        window.first = first;
+        window.values = shown.iter().map(|item| if item.heading || item.inert { None } else { item.value.clone() }).collect();
+        let cursor = self.draw_lines(screen, area.box_top, width, &lines, None);
+        if visible.len() > shown.len() {
+            let choices = |rows: &[&PickerItem]| rows.iter().filter(|item| !item.heading && !item.inert).count();
+            let count = if selected.is_some() {
+                format!("{} of {}", choices(&visible[..=at]), choices(&visible))
+            } else {
+                format!("{}–{} of {}", first + 1, first + shown.len(), visible.len())
+            };
+            let frame = Rect::new(0, top, width + 2, area.box_top - 1 - top);
+            frame::right_words(screen, frame, area.box_top - 2, &[sp(count, st::FAINT)], 2);
+        }
+        cursor
     }
     /// A panel's `lines` in a frame `width` wide inside, over the conversation, down to the input box, whose top row is
     /// `box_top`: the first line, its title, is set into the frame's top edge, with what it says at its right (what's
@@ -198,7 +275,10 @@ impl TuiApp {
                 screen.fill(Rect::new(1, y, width, 1), &st::SELECTED);
             }
             let start = x + line.indent;
-            let end = x + inner - line.right.as_ref().map(|r| text_width(&r.text) + 2).unwrap_or(0);
+            // A long status or filename at the right must leave a readable label inside the frame.
+            let room = inner - line.indent - 2 - (inner / 2).min(12);
+            let right = line.right.as_ref().filter(|_| room > 1).map(|r| sp(truncate(&r.text, room), *r.style));
+            let end = x + inner - right.as_ref().map(|r| text_width(&r.text) + 2).unwrap_or(0);
             let mut column = if let Some(spans) = &line.spans {
                 super::drawing::spans(screen, start, y, spans, Some(Rect::new(start, y, (end - start).max(1), 1)))
             } else {
@@ -210,7 +290,7 @@ impl TuiApp {
                     screen.put(column, y, &truncate(&detail.text, end - column), &detail.style);
                 }
             }
-            if let Some(right) = &line.right {
+            if let Some(right) = &right {
                 screen.put(x + inner - text_width(&right.text), y, &right.text, &right.style);
             }
         }

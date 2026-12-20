@@ -28,9 +28,9 @@
 ╭─ Choose a model ───────────────────────────────────────────── filter: luna ─╮ │                                      │
 │                                                                             │ │                                      │
 │  ChatGPT                                                         signed in  │ │                                      │
-│    GPT-6 Luna  Fast and light                                               │ │                                      │
+│  › GPT-6 Luna  Fast and light                                               │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
                                                                                 │                                      │
-╭──── ↑↓ to move · enter to choose · ctrl+f sets the fallback · esc to close ─╮ │                                      │
+╭───────────────── ctrl+u clear · enter choose · ctrl+f fallback · esc close ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯
 

@@ -16,7 +16,7 @@
 ╭─ Choose a model ─────────────────────────────────────────── type to filter ─╮ │                                      │
 │                                                                             │ │                                      │
 │  ChatGPT                                                         signed in  │ │                                      │
-│    GPT-6 Astra              Frontier model for complex work        current  │ │                                      │
+│  › GPT-6 Astra              Frontier model for complex work        current  │ │                                      │
 │    GPT-6 Luna               Fast and light                                  │ ├─ HISTORY ────────────────────────────┤
 │  Anthropic                                                   not signed in  │ │ Nothing changed yet                  │
 │    Sign in to Anthropic     with an API key                        sign in  │ │                                      │
@@ -28,8 +28,8 @@
 │    Sign in to OpenCode Go   with an API key                        sign in  │ │                                      │
 │  More providers                                              not signed in  │ │                                      │
 │    Sign in to one           OpenRouter, Venice, Google Gemini an…  sign in  │ │                                      │
-│  On this computer                                                 ↓ 1 more  │ │                                      │
-╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
+│  On this computer                                                           │ │                                      │
+╰──────────────────────────────────────────────────────────────────── 1 of 7 ─╯ │                                      │
                                                                                 │                                      │
 ╭──── ↑↓ to move · enter to choose · ctrl+f sets the fallback · esc to close ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯

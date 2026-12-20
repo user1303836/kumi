@@ -402,6 +402,12 @@ struct OwnBody {
     reading: bool,
     again: bool,
 }
+/// A click is completed on release. Dragging across the same row still selects text.
+enum PressedRow {
+    Completion(complete::Insert),
+    Choice(Weak<RefCell<Picker>>, String),
+}
+
 struct State {
     /// The web page saved last for this conversation (by /share or /export), with its key: /share shows it again while
     /// nothing in the conversation changed.
@@ -481,8 +487,7 @@ struct State {
     view: super::transcript_view::TranscriptView,
     page: i32,
     menu_window: Option<complete::MenuWindow>,
-    /// A press on a suggestion, only completed by a release on that same cell and suggestion.
-    menu_press: Option<(i32, i32, complete::Insert)>,
+    row_press: Option<(i32, i32, PressedRow)>,
     menu_index: usize,
     menu_dismissed: bool,
     /// The box's words when ↑↓ last chose in the `/` menu: a command found only by the words of what it does runs on
@@ -771,7 +776,7 @@ impl State {
             view: Default::default(),
             page: 10,
             menu_window: None,
-            menu_press: None,
+            row_press: None,
             menu_index: 0,
             menu_dismissed: false,
             menu_chosen: None,
