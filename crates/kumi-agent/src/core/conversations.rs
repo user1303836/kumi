@@ -691,7 +691,61 @@ fn keeps_longer(a: Option<u32>, b: Option<u32>) -> Option<u32> {
         (a, b) => a.or(b),
     }
 }
+impl Index {
+    // Retired IDs and even files this version can't read keep their IDs.
+    fn used_ids(&self) -> HashSet<&str> {
+        self.conversations
+            .keys()
+            .chain(self.unreadable.keys())
+            .filter_map(|key| key.split_once('/').map(|(_, id)| id))
+            .chain(self.gone.keys().map(String::as_str))
+            .collect()
+    }
+}
 impl FileConversationStore {
+    /// Reserve an import's ID until this store is dropped or releases it. Also
+    /// tell the producer whether the requested ID was imported before. Search
+    /// alone misses unreadable files and another window just starting a write.
+    pub async fn reserve_import_id(&self, preferred: Option<&str>) -> Result<(String, bool), RuntimeError> {
+        let index = self.index().await;
+        let before = preferred.is_some_and(|id| index.conversations.contains_key(&format!("{IMPORTED}/{id}")));
+        let used = index.used_ids();
+        let mut preferred = preferred.filter(|id| !used.contains(id));
+        for _ in 0..8 {
+            let id = preferred.take().map(str::to_owned).unwrap_or_else(|| new_conversation_id(kumi_common::time::now_ms()));
+            let file = self.file(IMPORTED, &id)?;
+            let key = (IMPORTED.to_owned(), id.clone());
+            let held = self.held.borrow().contains_key(&key);
+            if used.contains(id.as_str()) || held || self.claim(IMPORTED, &id) == Claim::Taken {
+                continue;
+            }
+            // For ordinary saves claiming a name is best effort. For a new
+            // import, require a real lock or a successful named reservation.
+            if !self.held.borrow().contains_key(&key) {
+                break;
+            }
+            let mut free = true;
+            for extension in ["json", "meta", "jsonl"] {
+                match std::fs::symlink_metadata(file.with_extension(extension)) {
+                    Ok(_) => {
+                        free = false;
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        self.release(IMPORTED, &id);
+                        return Err(error(e));
+                    }
+                }
+            }
+            if free {
+                return Ok((id, before));
+            }
+            self.release(IMPORTED, &id);
+        }
+        Err(error("Kumi couldn't reserve a place for this conversation. Check folder permissions and free space."))
+    }
+
     fn folder(&self, place: &str) -> Result<PathBuf, RuntimeError> {
         if self.places.parse(place).is_none() {
             return Err(error("invalid place"));
@@ -1587,14 +1641,7 @@ impl ConversationStore for FileConversationStore {
     }
     async fn new_id(&self) -> String {
         let index = self.index().await;
-        // A file named like a conversation that doesn't read as one keeps its id from new ones too.
-        let taken: HashSet<String> = index
-            .conversations
-            .keys()
-            .chain(index.unreadable.keys())
-            .filter_map(|key| self.place_of(key).map(|(_, id)| id))
-            .chain(index.gone.keys().cloned())
-            .collect();
+        let taken = index.used_ids();
         fresh_id(|id| taken.contains(id), || new_conversation_id(kumi_common::time::now_ms()))
     }
     async fn rename(&self, place: &str, id: &str, name: Option<&str>) -> Result<bool, RuntimeError> {
