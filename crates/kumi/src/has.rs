@@ -16,6 +16,18 @@ pub struct Has {
     pub copy_on_select: bool,
 }
 
+/// The two help views accept the same words, in any order, and both Ctrl-C and Ctrl+C.
+pub(crate) fn help_filter(query: &str) -> impl Fn(&str) -> bool {
+    fn normalized(text: &str) -> String {
+        text.to_lowercase().replace("ctrl-", "ctrl+").replace("alt-", "alt+").replace("shift-", "shift+")
+    }
+    let terms = normalized(query).split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    move |line| {
+        let line = normalized(line);
+        terms.iter().all(|term| line.contains(term))
+    }
+}
+
 impl Has {
     /// Whether the `/` menu and the help offer `command` here.
     pub fn offers(&self, command: &Command) -> bool {

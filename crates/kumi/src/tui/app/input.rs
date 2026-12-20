@@ -133,7 +133,7 @@ impl TuiApp {
             InputEvent::Text { text }
                 if text == "?" && self.0.state.borrow().editor.is_empty() && self.0.state.borrow().search.is_none() =>
             {
-                self.open_help()
+                self.open_help("")
             }
             // End of the help's typed key.
             InputEvent::Text { text } | InputEvent::Paste { text } => self.type_into_box(&text, typed),
@@ -181,7 +181,8 @@ impl TuiApp {
         let top = self.0.state.borrow().overlays.top()?;
         let top = top.borrow();
         let is = |scope: Scope, here: bool| here.then_some(scope);
-        is(Scope::Help, top.downcast_ref::<super::help::HelpPanel>().is_some())
+        top.downcast_ref::<super::help::HelpPanel>()
+            .map(|help| help.scope())
             .or_else(|| is(Scope::Aside, top.downcast_ref::<AsidePanel>().is_some()))
             .or_else(|| is(Scope::Job, top.downcast_ref::<super::jobs::JobPanel>().is_some()))
             .or_else(|| is(Scope::List, top.downcast_ref::<super::panels::PickPanel>().is_some()))
@@ -510,9 +511,19 @@ impl TuiApp {
             if self.act_in(Scope::Search, &chord) {
                 return;
             }
-            // A visit to settings leaves the draft and the search exactly where they were.
-            if self.0.keymap.actions(Scope::Box, &chord).first() == Some(&"app.settings") {
-                self.open_settings("");
+            // Visiting help or settings leaves the draft and the search exactly where they were.
+            let keys = &self.0.keymap;
+            let actions = keys.actions(Scope::Box, &chord);
+            if let Some(&id @ ("app.settings" | "app.help")) = actions.first() {
+                self.act(id);
+                return;
+            }
+            if actions.is_empty()
+                && ["app.help", "app.settings"]
+                    .iter()
+                    .any(|id| keys.keys(id).iter().any(|pair| matches!(pair, [prefix, _] if prefix == &chord)))
+            {
+                self.0.state.borrow_mut().pending = Some((chord, now));
                 return;
             }
             self.search_end(true);
@@ -794,7 +805,7 @@ impl TuiApp {
                 view.scroll_by(transcript, page, perf_now());
             }
             "app.redraw" => self.0.renderer.borrow_mut().invalidate(),
-            "app.help" => self.open_help(),
+            "app.help" => self.open_help(""),
             "app.settings" => {
                 self.open_settings("");
             }
@@ -916,9 +927,9 @@ impl TuiApp {
                 }
                 return Ok(());
             }
-            Effect::Help => {
+            Effect::Help { filter } => {
                 self.clear_editor();
-                self.open_help();
+                self.open_help(&filter);
                 return Ok(());
             }
             Effect::Changelog => {

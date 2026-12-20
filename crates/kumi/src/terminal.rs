@@ -814,9 +814,17 @@ impl PlainTerminal {
             Effect::Quit => {
                 self.finish(0).await;
             }
-            Effect::Help => {
+            Effect::Help { filter } => {
+                let matches = crate::has::help_filter(&filter);
+                let mut found = false;
                 for line in self.help() {
-                    self.notice(&line);
+                    if matches(line.trim_start_matches("[help] ")) {
+                        self.notice(&line);
+                        found = true;
+                    }
+                }
+                if !found {
+                    self.notice("[help] No matches. Use /help to see all commands.");
                 }
             }
             Effect::Daw => {

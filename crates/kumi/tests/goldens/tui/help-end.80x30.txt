@@ -1,9 +1,9 @@
   Kumi  ·  Night Drive                                                  ● Live
 
 
-╭─ Keys and commands ────────────────────────────────────────────── ↑ 86 more ─╮
+╭─ Keys and commands ────────────────────────────────────────────── ↑ 87 more ─╮
 │                                                                              │
-│    ?                   This help, from an empty box                          │
+│    ctrl+f              Search the help by key, command or description        │
 │    f2                  Open settings without losing the draft                │
 │    + /new              Start a fresh conversation (the last one is kept);    │
 │                        /new <name> names it                                  │
@@ -25,6 +25,6 @@
 │    ⊗ /quit             Close Kumi                                            │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
-╭──────────────────────────────────────────────── ↑↓ to scroll · esc to close ─╮
+╭────────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮
 ╰─ Ask Kumi about your Set                                                    ─╯
 

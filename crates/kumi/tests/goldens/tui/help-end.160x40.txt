@@ -1,14 +1,12 @@
   Kumi  ·  Night Drive                                                                                                                                  ● Live
 
                                                                                                                   ╭─ FOCUS ────────────────────────────────────╮
-╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↑ 55 more ─╮            │ Night Drive                                │
+╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↑ 57 more ─╮            │ Night Drive                                │
 │                                                                                                    │            │ Your selection will show here              │
-│    esc                 Stop Kumi's answer: the steps it finished stay, and waiting messages go     │            │                                            │
-│                        back into the box                                                           │            │                                            │
-│    ctrl+c              Stop Kumi; when it isn't working, clear the box (↑ or ctrl+- brings the     │            ├─ NOW ──────────────────────────────────────┤
-│                        words back), then quit                                                      │            │ Ready                                      │
-│    ctrl+d              Quit, from an empty box while Kumi isn't working                            │            │                                            │
-│    ↶ /undo             Undo Kumi's last change; undo at the end of a HISTORY row takes back that   │            │                                            │
+│    ctrl+c              Stop Kumi; when it isn't working, clear the box (↑ or ctrl+- brings the     │            │                                            │
+│                        words back), then quit                                                      │            │                                            │
+│    ctrl+d              Quit, from an empty box while Kumi isn't working                            │            ├─ NOW ──────────────────────────────────────┤
+│    ↶ /undo             Undo Kumi's last change; undo at the end of a HISTORY row takes back that   │            │ Ready                                      │
 │                        one                                                                         │            │                                            │
 │                                                                                                    │            │                                            │
 │  Commands                                                                                          │            │                                            │
@@ -17,6 +15,8 @@
 │    @                   Name a track, a device, a sound, a palette or a technique exactly: ↑↓       │            │                                            │
 │                        choose, tab or enter puts it in, esc closes                                 │            │                                            │
 │    ?                   This help, from an empty box                                                │            │                                            │
+│    f1                  Open the help                                                               │            │                                            │
+│    ctrl+f              Search the help by key, command or description                              │            │                                            │
 │    f2                  Open settings without losing the draft                                      │            │                                            │
 │    + /new              Start a fresh conversation (the last one is kept); /new <name> names it     │            │                                            │
 │    ↶ /undo             Undo Kumi's last change                                                     │            ├─ HISTORY ──────────────────────────────────┤
@@ -35,6 +35,6 @@
 │    ⊗ /quit             Close Kumi                                                                  │            │                                            │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────╯            │                                            │
                                                                                                                   │                                            │
-╭───────────────────────────────────────────────────────────────────────────────── ↑↓ to scroll · esc to close ─╮ │                                            │
+╭─────────────────────────────────────────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮ │                                            │
 ╰─ Ask Kumi about your Set                                                                                     ─╯ ╰────────────────────────────────────────────╯
 

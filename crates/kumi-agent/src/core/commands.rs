@@ -566,7 +566,9 @@ pub enum Why {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Quit,
-    Help,
+    Help {
+        filter: String,
+    },
     Settings {
         filter: String,
     },
@@ -668,7 +670,6 @@ pub fn run(line: &str, now: &Now) -> Effect {
     let with_words = |name: &str| line == name || line.starts_with(&format!("{name} "));
     match line {
         "/quit" => return Effect::Quit,
-        "/help" => return Effect::Help,
         "/changelog" => return Effect::Changelog,
         "/jobs" if can.jobs => return Effect::Jobs,
         "/voice" if fronts.voice => return Effect::Voice,
@@ -680,6 +681,9 @@ pub fn run(line: &str, now: &Now) -> Effect {
         "/recipes" if can.recipes => return Effect::Recipes,
         "/memory" if can.memory => return Effect::Memory,
         _ => {}
+    }
+    if let Some(filter) = argument(line, "/help") {
+        return Effect::Help { filter };
     }
     if let Some(filter) = argument(line, "/settings") {
         return Effect::Settings { filter };

@@ -342,7 +342,10 @@ case!(taking_a_message_back_keeps_edits_to_recalled_words, async {
 
 case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
     let (_tmp, history) = with_history(&["make the kick punchier", "add reverb to the snare", "make the kick shorter"]);
-    let h = Harness::with(120, 36, Rc::new(Control::default()), |o| o.history = Some(history));
+    let h = Harness::with(120, 36, Rc::new(Control::default()), |o| {
+        o.history = Some(history);
+        o.keys = Some(Ok(serde_json::json!({ "app.help": "f7 f8" })));
+    });
     h.start().await;
     h.connect();
     h.type_text("my draft").await;
@@ -360,7 +363,11 @@ case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
     assert!(has(&composer(&h), "Nothing sent has these words"));
     h.type_text("\x7f\x7f").await;
     assert!(has(&composer(&h), "make the kick shorter"));
-    // Opening settings over the search must not silently accept its result.
+    // Opening help or settings over the search must not silently accept its result.
+    h.type_text("\x1b[18~\x1b[19~").await;
+    h.wait_for("Keys and commands").await;
+    h.escape().await;
+    h.wait_for("search: kick").await;
     h.type_text("\x1bOQ").await;
     h.wait_for("Settings").await;
     h.escape().await;

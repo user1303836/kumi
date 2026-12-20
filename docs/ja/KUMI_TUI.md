@@ -133,7 +133,7 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | `/update` | 最新の Kumi を取得する：確認してから閉じ、更新し、同じ会話で再び開く |
 | `/changelog` | Kumi の新機能：アップデート前のバージョン以降のすべての項目（なければ最新の 3 リリース）と、全履歴の場所を表示する |
 | `/settings [filter]` | テーマ、進捗表示、通知などを変更します。F2 なら下書きを残したまま開けます。例：`/settings theme` |
-| `/help` | キーとコマンドを、セクションに分けてスクロールするパネルで表示する。空の入力欄で `?` を押しても開く |
+| `/help` | `/help undo` のように検索語を付けるか、ヘルプで Ctrl-F を押してキーとコマンドを検索する |
 | `/quit` | Kumi を閉じる |
 
 `/new`、`/reconnect`、`/refresh`、`/undo`、`/takeback` は Kumi が答えていないときだけ使えます。答えの途中では、Kumi はそう伝え、何も変えません。
@@ -190,7 +190,7 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | `@` | トラック、デバイス、インストゥルメント、自分のサウンド・パレット・テクニックを正確に指す。`@` の後に打つと候補が出て、Tab か Enter で選んだものが入る（`@Drums`）。Kumi にはまさにそれが伝わる。Backspace でまるごと消え、↑ と Ctrl-G では言葉として戻るので、もう一度指し直す |
 | 長い貼り付け | 10 行または 1,000 文字を超える貼り付けは `[pasted 41 lines]` のような 1 つのチップになる。Backspace でまるごと消え、Kumi には全文が届き、会話にはチップと最初の行の冒頭が出る。Kumi の作業中に待たせたメッセージ、Alt-↑ で戻したもの、停止後に戻ったもの、↑ や Ctrl-R で呼び戻したものもチップのまま。1 つのメッセージは 256 KB まで：それより長いと入力欄の下にそう出て、Enter を押しても欄に残る。履歴ファイルには長いメッセージの最初の 4,096 文字が `…` 付きで残る。Kumi の起動後に送ったものは ↑ で全文が戻る |
 | 空の入力欄で Backspace | 最後に添えたファイルを取り消す |
-| 空の入力欄で `?` | `/help` と同じく、キーとコマンドを開く。ほかの場所では `?` が入力される。メッセージを `?` で始めるには、先にスペースを入力するか、貼り付ける |
+| F1、空の入力欄で `?` | 下書きを残したままヘルプを開く。メッセージを `?` で始めるには、先にスペースを入力するか、貼り付ける |
 
 **停止と移動**
 
@@ -215,7 +215,7 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | Shift-Tab | タブに入る（もう一度押すと次のタブ）：↑↓ と Page Up/Down で移動。変更の行では Enter、→、Space でその図を開き、Enter か ← で閉じる。図を開いている間は `u` で取り消す。保存したものの行では Enter で forget。JOBS の行では Enter でジョブを開き、`x` で止める。Esc か Tab で戻る |
 | マウス | 行末の **undo** や **forget**、変更の文字（図が開く）やジョブの文字（ジョブが開く）、タブの名前をクリックする。ツリーのデバイスをクリックすると、それを指し示す。ピンをクリックするとピン留めを外す。テキストをドラッグすると、離したときにコピーされる。ダブルクリックで単語、トリプルクリックで行をコピーする（Kumi が折り返した行はひと続きでコピーされる）。ドラッグ中は表示が止まり、ヒントの場所に「Copied」がしばらく出る。その間の Ctrl-C は Kumi を止めたり終了したりせず、もう一度コピーする。Kumi が何もしていないときの Esc は、その一行を消すだけ。settings.json に `"copyOnSelect": false` を書くと、選択はそのまま残り、Ctrl-C または右クリックでコピー、Esc で選択を解除する。Shift を押しながらドラッグするとターミナル自身の選択を使う（iTerm2 では Option）。Kumi のコピーがクリップボードに届かないとき（SSH 越しでターミナルが許可していないときなど）に使う |
 
-**パネル**（`/model`、`/effort`、`/login`、`/memory` など）：↑↓、ホイール、クリックで行を移動し、Enter で決定、Esc で閉じます。Page Up と Page Down でページごとに、Home と End で先頭と末尾に移動します。タブのない一覧では Tab で次へ、Shift+Tab で前へ移動します。`/model`、`/memory`、`/resume`、`/recipes` では文字を入力して一覧を絞り込み、Ctrl+U で解除できます。`/model` では ctrl+f でフォールバックを設定します。`/resume` では Tab で This Set と All Sets を切り替え、ctrl+f で選んだ会話の名前の変更、ピン留め、削除、ID のコピーができます。会話が別の Set のものなら、Kumi は尋ねます：その Set を Live で開く（おすすめ）、ここでコピーとして続ける、キャンセル（Esc）。**Your answer**（番号付きの選択肢で質問して終わる答え）：番号を押して Enter で答えます。Kumi のおすすめの選択肢には印が付き、最初から選ばれています。誰もいないとき（`/goal`、`/loop`、マッチングの実行中だったとき、または Kumi のウィンドウが 2 分間ほかのウィンドウの後ろにあったとき）は、カウントダウンの後に Kumi がその選択肢を選びます（「Taking 2 (recommended) in 60 s · any key cancels」）。キーの入力欄ではキーを貼り付けて Enter を押します。Kumi はプロバイダーでキーを確認し、プロバイダーに接続できないときは確認せずに保存します。ChatGPT のサインインパネルでは `c` でリンク（またはコード）をコピーし、`d` でブラウザの代わりにコードでサインインし、`b` でブラウザに戻ります。`/btw` パネルでは ↑↓、Page Up/Down、マウスホイールでスクロール、←→ で以前の答えをたどり、`c` でコピー、Esc、Enter、Space で閉じます。ジョブの詳細では ↑↓ とホイールでスクロール、`x` で止め、`r` でもう一度実行し、`c` でレポートをコピー、Esc で閉じます。ヘルプでは ↑↓、Page Up/Down、Home、End、ホイールでスクロールし、Esc、Enter、`?` で閉じます。文字を入力したり貼り付けたりしても閉じ、入力した内容は入力欄に入ります。`"mouse": "off"` のときは、ホイールではどれもスクロールしません。
+**パネル**（`/model`、`/effort`、`/login`、`/memory` など）：↑↓、ホイール、クリックで行を移動し、Enter で決定、Esc で閉じます。Page Up と Page Down でページごとに、Home と End で先頭と末尾に移動します。タブのない一覧では Tab で次へ、Shift+Tab で前へ移動します。`/model`、`/memory`、`/resume`、`/recipes` では文字を入力して一覧を絞り込み、Ctrl+U で解除できます。`/model` では ctrl+f でフォールバックを設定します。`/resume` では Tab で This Set と All Sets を切り替え、ctrl+f で選んだ会話の名前の変更、ピン留め、削除、ID のコピーができます。会話が別の Set のものなら、Kumi は尋ねます：その Set を Live で開く（おすすめ）、ここでコピーとして続ける、キャンセル（Esc）。**Your answer**（番号付きの選択肢で質問して終わる答え）：番号を押して Enter で答えます。Kumi のおすすめの選択肢には印が付き、最初から選ばれています。誰もいないとき（`/goal`、`/loop`、マッチングの実行中だったとき、または Kumi のウィンドウが 2 分間ほかのウィンドウの後ろにあったとき）は、カウントダウンの後に Kumi がその選択肢を選びます（「Taking 2 (recommended) in 60 s · any key cancels」）。キーの入力欄ではキーを貼り付けて Enter を押します。Kumi はプロバイダーでキーを確認し、プロバイダーに接続できないときは確認せずに保存します。ChatGPT のサインインパネルでは `c` でリンク（またはコード）をコピーし、`d` でブラウザの代わりにコードでサインインし、`b` でブラウザに戻ります。`/btw` パネルでは ↑↓、Page Up/Down、マウスホイールでスクロール、←→ で以前の答えをたどり、`c` でコピー、Esc、Enter、Space で閉じます。ジョブの詳細では ↑↓ とホイールでスクロール、`x` で止め、`r` でもう一度実行し、`c` でレポートをコピー、Esc で閉じます。ヘルプでは ↑↓、Page Up/Down、Home、End、ホイールでスクロールします。Ctrl-F を押し、キー、コマンド、見出し、説明に含まれる語を好きな順で入力して検索します。Ctrl-U で検索語を消し、Esc で元の位置に戻ります。検索中以外は Esc、F1、Enter、`?` で閉じます。入力や貼り付けをすると、その内容は下書きに入ります。`"mouse": "off"` のときは、ホイールではどれもスクロールしません。
 
 **自分のキー。** `~/.kumi/keys.json` で、Kumi のアクションに別のキーを割り当てられます（`KUMI_KEYS_FILE` でファイルの場所を変えられます）。
 
@@ -225,20 +225,20 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 
 - アクションごとのリストが、そのアクションのキーに置き換わります。空のリストではキーがなくなります。キーは `ctrl`、`alt`（または `option`）、`shift` と名前で書きます：`enter`、`tab`、`esc`、`backspace`、`delete`、`insert`、`up` または `↑`（ほかの矢印も同じ）、`home`、`end`、`pageup`、`pagedown`、`space`、`f1`〜`f12`、または一文字（`ctrl+-`、`ctrl++`）。スペースで区切った二つのキー（`esc esc`）は、続けて押します。最初のキーは、入力欄でほかに何も受け取らないときだけ組の始まりになり、二つ目は半秒以内に押します。組が使えるのは入力欄だけです。
 - 同じキーを複数のアクションが使うときは、keys.json のものが先に、次に Kumi 自身のものが、これまでの順に試されます。
-- 文字を入力する場所（入力欄、一覧、`/` と `@` のメニュー）では、一文字をキーにはできません。入力中の検索やフィルター（会話の詳細、地図）だけのアクションにもできません。そこでは文字として入力されます。空の入力欄での `?` はいつもヘルプを開き、`app.help` にキーを加えることもできます（`f1`）。
+- 文字を入力する場所（入力欄、一覧、`/` と `@` のメニュー）では、一文字をキーにはできません。入力中の検索やフィルター（ヘルプ、会話の詳細、地図）だけのアクションにもできません。そこでは文字として入力されます。空の入力欄での `?` はいつもヘルプを開き、`app.help` の初期設定は `f1` です。
 - 使えなかったものは、起動時に一度だけ伝えます：知らないアクション、読めないキー、文字を入力する場所での一文字、keys.json が一つのキーを与えた二つのアクション、Kumi 自身のキーより先に置いたキー。
 - ヘルプ（`/help`、`?`）、入力欄の下、パネル、地図、セットアップのヒント、Kumi のお知らせは、keys.json のとおりのキーを示します。
 
 | 場所 | アクションと Kumi 自身のキー |
 | --- | --- |
 | 入力欄 | `composer.send`（enter）、`composer.send-after`（Kumi の作業中の tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.take-back-file`（空の入力欄での backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
-| Kumi | `app.stop`（esc）、`app.take-back`（空の入力欄での esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（自身のキーはなし：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
+| Kumi | `app.stop`（esc）、`app.take-back`（空の入力欄での esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（f1）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | ペイン | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）。タブでは `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）。ツリーでは `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
 | `/` と `@` のメニュー | `menu.up`、`menu.down`、`list.page-up`、`list.page-down`、`menu.complete`（tab）、`menu.run`（enter。`@` では tab と同じく選んだものを入れる）、`menu.close`（esc） |
 | 振り返り（ctrl+r） | `search.back`（ctrl+r）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
 | 聴いている間 | `voice.send`（enter）、`voice.drop`（esc、ctrl+c） |
 | 選択したテキスト | `selection.copy`（ctrl+c）、`selection.clear`（esc） |
-| ヘルプ | `help.up`、`help.down`、`help.page-up`、`help.page-down`、`help.top`（home）、`help.end`（end）、`help.close`（esc、enter、ctrl+c、`?`） |
+| ヘルプ | `help.up`、`help.down`、`help.page-up`、`help.page-down`、`help.top`（home）、`help.end`（end）、`help.close`（esc、enter、ctrl+c、`?`、f1）、`help.find`（ctrl+f）、`help.search-erase`、`help.search-clear`（ctrl+u）、`help.search-drop`（esc、ctrl+f、enter、ctrl+c） |
 | サイドの答え（`/btw`） | `aside.up`、`aside.down`、`aside.page-up`、`aside.page-down`、`aside.earlier`（←）、`aside.later`（→）、`aside.copy`（c）、`aside.close`（esc、enter、space、ctrl+c） |
 | ジョブの詳細 | `job.up`、`job.down`、`job.page-up`、`job.page-down`、`job.stop`（x）、`job.again`（r）、`job.copy`（c）、`job.close`（esc、enter、space、ctrl+c） |
 | 設定 | `settings.previous`（←）、`settings.next`（→）、`list.first`（home）、`list.last`（end）、`list.page-up`、`list.page-down`、`list.clear`（ctrl+u） |

@@ -1,15 +1,15 @@
   Kumi  ·  Night Drive                                                                                          ● Live
 
                                                                                 ╭─ FOCUS ──────────────────────────────╮
-╭─ Keys and commands ───────────────────────────────────────────── ↑ 81 more ─╮ │ Night Drive                          │
+╭─ Keys and commands ───────────────────────────────────────────── ↑ 82 more ─╮ │ Night Drive                          │
 │                                                                             │ │ Your selection will show here        │
-│  Commands                                                                   │ │                                      │
-│    /                   Commands. ↑↓ or page up/down to move, tab or click   │ │                                      │
-│                        to fill, enter to run, esc to close                  │ ├─ NOW ────────────────────────────────┤
-│    @                   Name a track, a device, a sound, a palette or a      │ │ Ready                                │
-│                        technique exactly: ↑↓ choose, tab or enter puts it   │ │                                      │
-│                        in, esc closes                                       │ │                                      │
+│                        to fill, enter to run, esc to close                  │ │                                      │
+│    @                   Name a track, a device, a sound, a palette or a      │ │                                      │
+│                        technique exactly: ↑↓ choose, tab or enter puts it   │ ├─ NOW ────────────────────────────────┤
+│                        in, esc closes                                       │ │ Ready                                │
 │    ?                   This help, from an empty box                         │ │                                      │
+│    f1                  Open the help                                        │ │                                      │
+│    ctrl+f              Search the help by key, command or description       │ │                                      │
 │    f2                  Open settings without losing the draft               │ │                                      │
 │    + /new              Start a fresh conversation (the last one is kept);   │ │                                      │
 │                        /new <name> names it                                 │ │                                      │
@@ -31,6 +31,6 @@
 │    ⊗ /quit             Close Kumi                                           │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
                                                                                 │                                      │
-╭─────────────────────────────────────────────── ↑↓ to scroll · esc to close ─╮ │                                      │
+╭───────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯
 

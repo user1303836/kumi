@@ -1,7 +1,7 @@
   Kumi  ·  Night Drive                                                                                                                                  ● Live
 
                                                                                                                   ╭─ FOCUS ────────────────────────────────────╮
-╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↓ 55 more ─╮            │ Night Drive                                │
+╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↓ 57 more ─╮            │ Night Drive                                │
 │                                                                                                    │            │ Your selection will show here              │
 │  Send and steer                                                                                    │            │                                            │
 │    enter               Send. While Kumi works, it reads your message after the step under way      │            │                                            │
@@ -20,9 +20,9 @@
 │                        them)                                                                       │            │                                            │
 │    ctrl+home           The start of the conversation                                               │            │                                            │
 │    ctrl+end            Back to the latest                                                          │            ├─ HISTORY ──────────────────────────────────┤
-│    ctrl+o              The conversation in detail, with what each step was given and gave back: /  │            │ Nothing changed yet                        │
-│                        searches it, { } go from request to request, [ prints it into the           │            │                                            │
-│                        terminal's scrollback, v opens it in your editor                            │            │                                            │
+│    ctrl+o              Follow the conversation live or read earlier steps and answers. /           │            │ Nothing changed yet                        │
+│                        searches, { } jump between requests, [ prints to scrollback, v opens your   │            │                                            │
+│                        editor                                                                      │            │                                            │
 │    drag                Copy text as you let go; double-click for a word, triple-click for a line   │            │                                            │
 │    shift+drag          Your terminal's own selection (option+drag in iTerm2)                       │            │                                            │
 │    ctrl+l              Draw the screen again                                                       │            │                                            │
@@ -35,6 +35,6 @@
 │    enter               In the tabs: open a change's picture; on what Kumi kept, forget it          │            │                                            │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────╯            │                                            │
                                                                                                                   │                                            │
-╭───────────────────────────────────────────────────────────────────────────────── ↑↓ to scroll · esc to close ─╮ │                                            │
+╭─────────────────────────────────────────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮ │                                            │
 ╰─ Ask Kumi about your Set                                                                                     ─╯ ╰────────────────────────────────────────────╯
 
