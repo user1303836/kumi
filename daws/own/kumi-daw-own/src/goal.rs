@@ -242,18 +242,13 @@ impl<S: RefScheme + 'static> OwnGoalRig<S> {
             Ok(made) => made,
             Err(refused) => return Ok(Err(refused.why)),
         };
-        let (Some(scratch), Some(copy)) = (text(&made, "scratchId"), made.pointer("/copies/0").cloned()) else {
+        let Some(group) = r.checked_make(&made, 1, signal).await? else {
             return Ok(Err(format!("{} made no copy of “{name}”", r.app())));
         };
-        if signal.is_cancelled() {
-            r.drop_make(&scratch, made.pointer("/undo/steps").and_then(Value::as_u64).unwrap_or(0)).await;
-            return Err(RuntimeError::Aborted);
-        }
-        let (Some(copy_ref), Some(copy_name)) = (text(&copy, "ref"), text(&copy, "name")) else {
-            return Ok(Err(format!("{} made no copy of “{name}”", r.app())));
-        };
-        r.keep_copy(copy_name.clone(), &copy_ref);
-        r.tell_scratch_steps(made.pointer("/undo/steps").and_then(Value::as_u64).unwrap_or(0));
+        let scratch = group.id;
+        let (copy_name, copy_ref) = &group.copies[0];
+        let copy_name = r.keep_copy(copy_name.clone(), copy_ref);
+        r.tell_scratch_steps(group.steps);
         for note in crate::listening::notes_of(&made) {
             r.tell_app(&note);
         }
@@ -803,11 +798,11 @@ impl<S: RefScheme + 'static> GoalRig for OwnGoalRig<S> {
                 }
                 Err(refused) => return Ok(Err(refused.why)),
             };
-            let (Some(scratch), Some(copy)) =
-                (text(&made, "scratchId"), made.pointer("/copies/0/ref").and_then(Value::as_str).map(str::to_owned))
-            else {
+            let Some(group) = r.checked_make(&made,1,&signal).await? else {
                 return Ok(Err(format!("{} made no copy of “{slot}”", r.app())));
             };
+            let scratch = group.id;
+            let copy = &group.copies[0].1;
             let set: Vec<Value> = set_at
                 .iter()
                 .map(|(device, param, value)| {
@@ -816,13 +811,17 @@ impl<S: RefScheme + 'static> GoalRig for OwnGoalRig<S> {
                     entry
                 })
                 .collect();
-            let mut steps = made.pointer("/undo/steps").and_then(Value::as_u64).unwrap_or(0);
+            let mut steps = group.steps;
             if !set.is_empty() {
-                match r.ask("scratch", json!({"action": "set", "scratchId": scratch, "values": set}), signal.clone()).await? {
-                    Ok(done) => steps += done.pointer("/undo/steps").and_then(Value::as_u64).unwrap_or(0),
-                    Err(refused) => {
+                match r.ask("scratch", json!({"action": "set", "scratchId": scratch, "values": set}), signal.clone()).await {
+                    Ok(Ok(done)) => steps += done.pointer("/undo/steps").and_then(Value::as_u64).unwrap_or(0),
+                    Ok(Err(refused)) => {
                         r.drop_make(&scratch, steps).await;
                         return Ok(Err(refused.why));
+                    }
+                    Err(error) => {
+                        r.drop_make(&scratch, steps).await;
+                        return Err(error);
                     }
                 }
             }

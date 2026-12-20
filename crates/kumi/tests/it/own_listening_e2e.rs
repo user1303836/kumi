@@ -886,7 +886,21 @@ async fn a_goals_renders_are_heard_at_the_tempo_it_opened_with() {
             let home = tempfile::tempdir().unwrap();
             let script = ReaperScript::new(3, 0);
             script.listening().leave_out_render_seconds();
-            let simulator = reaper_lab(&script, home.path(), |_| {}).await;
+            // Both scratch sessions can have the same four-character display tag.
+            // Track 2 must keep playing its own copy (Track 3's is silent).
+            let simulator = reaper_lab(&script, home.path(), |config| {
+                let inner = config.respond.take().unwrap();
+                config.respond = Some(Arc::new(move |method, params| {
+                    let mut result = inner(method, params)?;
+                    if method == "scratch" && params["action"] == "make" {
+                        if let Ok(value) = &mut result {
+                            value["copies"][0]["name"] = json!("Kumi · try ABCD 1");
+                        }
+                    }
+                    Some(result)
+                }));
+            })
+            .await;
             let (reaper, rig, slots) = two_slot_goal(home.path(), &script).await;
             script.set_tempo(960.);
             reaper.observe(Signal::new(), None).await.unwrap();
@@ -894,6 +908,39 @@ async fn a_goals_renders_are_heard_at_the_tempo_it_opened_with() {
             assert!(generation.silent.is_empty(), "{generation:?}");
             assert!(generation.scores.contains_key(&slots[0].name), "{generation:?}");
             rig.close().await.unwrap();
+            reaper.close().await.unwrap();
+            simulator.stop();
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_missing_copy_ref_in_a_goal_best_reply_still_drops_its_scratch_group() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let home = tempfile::tempdir().unwrap();
+            let script = ReaperScript::new(3, 0);
+            let simulator = reaper_lab(&script, home.path(), |config| {
+                let inner = config.respond.take().unwrap();
+                config.respond = Some(Arc::new(move |method, params| {
+                    let mut result = inner(method, params)?;
+                    if method == "scratch" && params["action"] == "make" && params["label"] == "Kumi: goal best" {
+                        if let Ok(value) = &mut result {
+                            value["copies"][0]["ref"] = Value::Null;
+                        }
+                    }
+                    Some(result)
+                }));
+            })
+            .await;
+            let (reaper, rig, slots) = two_slot_goal(home.path(), &script).await;
+            let before = script.listening().scratch_copies();
+            let knobs: Vec<Knob> = slots[0].knobs.iter().filter(|k| k.name == "Gain-Band 2").cloned().collect();
+            let result = rig.keep_best(&slots[0].name, &knobs, &[0.7], Signal::new()).await.unwrap();
+            assert!(result.contains("made no copy"), "{result}");
+            assert_eq!(script.listening().scratch_copies(), before, "failed best must not leave an orphan track");
+            rig.close().await.unwrap();
+            assert_eq!(script.listening().scratch_copies(), 0);
             reaper.close().await.unwrap();
             simulator.stop();
         })
