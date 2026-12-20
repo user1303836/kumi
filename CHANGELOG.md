@@ -3,6 +3,48 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.86 — 2026-12-20
+
+Ships with bridge 1.0.110, which Live loads when it restarts. After updating, Kumi offers to quit Live
+(it asks to save first) and opens it again with the new bridge; or run `kumi bridge` with Live closed.
+
+- Long tasks show progress between replies. Updates and steps stay in order, with the final answer
+  below them and ready for /copy.
+- /effort shows the levels available for your model and provider. Kumi checks saved choices again when
+  models change.
+- Use /readonly to inspect a project without edits or audio capture. Use /study to keep the report and
+  searchable observations with the project.
+- Use /study keep to remember an earlier conversation, /study show to read it back and /memory to
+  forget it.
+- In Live, Kumi stops before recording when it cannot safely remove its listening devices and tells
+  you what to check.
+- Kumi checks variation takes again before changing them and recognizes a successful undo, even during
+  a listening pass.
+- Live keeps the previous winner until the next one is ready. Kumi checks for your knob edits first
+  and warns about copies you may need to inspect.
+- Match tells you when the DAW could not keep the winning settings.
+- REAPER and Renoise keep listening trials separate even when their names match.
+- Long project reads keep the latest question and answer even when the tool results are too large to
+  reopen. Kumi warns when it cannot save a conversation.
+- Requests typed during startup or pasted while Kumi is working reach the right turn once.
+- Finished replies survive a late disconnect, and streamed tool calls stay separate when a provider
+  splits their names and IDs.
+- Markdown exports keep report headings under the right speaker. Imports preserve conversation titles
+  and avoid overwriting unreadable conversations or an import still in progress.
+- Kumi protects the library index during interrupted writes and keeps a copy to roll back to if an
+  update stops partway.
+- Max device layout notes can appear when Live's browser leaves off the file extension.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
+### Bridge 1.0.110
+
+- Reading track routing and mixer settings in large Sets no longer loads every clip and device on
+  those tracks.
+- Live blocks unsafe Main input routes even when the track has a translated name.
+- Undoing a device move in Live checks the original position and leaves later edits in place.
+
 ## 1.24.85 — 2026-12-17
 
 Ships with bridge 1.0.109, which Live loads when it restarts. After updating, Kumi offers to quit Live
