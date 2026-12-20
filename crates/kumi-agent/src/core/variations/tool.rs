@@ -111,42 +111,58 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         // Process any pending undo on the preceding project before switching.
         reconcile.drain();
         self.load(project.as_deref());
-        if self.hosted {
-            return self.run_hosted(action, &input, &signal).await;
-        }
-        let mut answer = match action {
-            "make" => self.make(&input, &signal).await,
-            "change" => self.change(&input, &signal).await,
-            "keep" => self.keep(&input, &signal).await,
-            "drop" => self.drop(&input, &signal).await,
-            "extract" if self.backend.words().extract.is_some() => return self.backend.extract(&input, &signal).await,
-            "list" => return self.list(&input),
-            _ => return Err(format!("action is {}", actions(self.backend.words()).join(", "))),
+        let mut answer = if self.hosted {
+            self.run_hosted(action, &input, &signal).await
+        } else {
+            match action {
+                "make" => self.make(&input, &signal).await,
+                "change" => self.change(&input, &signal).await,
+                "keep" => self.keep(&input, &signal).await,
+                "drop" => self.drop(&input, &signal).await,
+                "extract" if self.backend.words().extract.is_some() => return self.backend.extract(&input, &signal).await,
+                "list" => return self.list(&input),
+                _ => return Err(format!("action is {}", actions(self.backend.words()).join(", "))),
+            }
         };
         let restored = reconcile.drain();
-        self.save();
-        // The producer can undo while a take is rendering. Report the current
-        // list and discard measurements made on the superseded version.
+        if !self.hosted {
+            self.save();
+        }
         if !restored.is_empty() {
             if let Ok(reply) = &mut answer {
-                if let Some(set) = self.sets.borrow().iter().find(|s| reply["set"] == s.id && restored.iter().any(|(id, _)| *id == s.id)) {
-                    reply["takes"] = json!(set.lines());
-                    if let Some(changed) = reply.get_mut("changed").and_then(Value::as_array_mut) {
-                        changed.retain(|line| {
-                            !restored.iter().any(|&(id, n)| {
-                                id == set.id && line["take"] == format!("V{n}") && set.take(n).is_none_or(|take| line["line"] != take.line)
-                            })
-                        });
-                    }
-                    if let Some(fields) = reply.as_object_mut() {
-                        fields.remove("heard");
-                    }
-                    reply["history"] =
-                        json!("Undo or redo changed the takes during this request. Check the current list before continuing.");
-                }
+                self.reflect_history(action, reply, &restored);
             }
         }
         answer
+    }
+
+    /// An undo can land while another take is being written or heard. Reflect it in the
+    /// answer too, without changing the action's reply format or claiming earlier takes.
+    fn reflect_history(&self, action: &str, reply: &mut Value, restored: &[(usize, usize)]) {
+        let sets = self.sets.borrow();
+        let Some(set) = sets.iter().find(|s| reply["set"] == s.id && restored.iter().any(|(id, _)| *id == s.id)) else { return };
+        if action == "make" {
+            if let Some(rows) = reply.get_mut("takes").and_then(Value::as_array_mut) {
+                for row in rows {
+                    if let Some(take) = set.takes.iter().find(|take| row["take"] == format!("V{}", take.number)) {
+                        row["line"] = json!(take.line);
+                    }
+                }
+            }
+        } else if reply.get("takes").is_some() {
+            reply["takes"] = json!(set.lines());
+        }
+        if let Some(changed) = reply.get_mut("changed").and_then(Value::as_array_mut) {
+            changed.retain(|line| {
+                !restored.iter().any(|&(id, n)| {
+                    id == set.id && line["take"] == format!("V{n}") && set.take(n).is_none_or(|take| line["line"] != take.line)
+                })
+            });
+        }
+        if let Some(fields) = reply.as_object_mut() {
+            fields.remove("heard");
+        }
+        reply["history"] = json!("Undo or redo changed the takes during this request. Check the current list before continuing.");
     }
 
     fn list(&self, input: &JsonObject) -> Result<Value, String> {

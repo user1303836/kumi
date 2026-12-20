@@ -48,6 +48,7 @@ struct Daw {
     stop_at: Cell<Option<u64>>,
     stop_after_render: Cell<bool>,
     undo_during_render: RefCell<Option<Steps>>,
+    undo_during_second_write: RefCell<Option<Steps>>,
     edit_during_rewrite: Cell<Option<u64>>,
     clips: Cell<usize>,
     /// Where the source peaks in a render, as a take that doesn't clip does (−6 dBFS by default), and where takes that clip
@@ -301,6 +302,12 @@ impl VariationsBackend for Fake {
         }
         let change = daw.change();
         daw.restores.borrow_mut().insert(change.clone(), restore);
+        if id_of(row) == 2 {
+            if let Some(before) = daw.undo_during_second_write.borrow_mut().take() {
+                daw.takes.borrow_mut().get_mut(&1).unwrap().1 = before;
+                (daw.restores.borrow()["c3"].0)("c3", true);
+            }
+        }
         Ok((change, None))
     }
 
@@ -530,6 +537,39 @@ async fn a_native_undo_while_listening_survives_the_working_copy_being_saved() {
     assert_eq!(run(&restarted, json!({"action":"list"})).await.unwrap()["takes"][0], previous);
     let dropped = run(&restarted, json!({"action":"drop"})).await.unwrap();
     assert_eq!(dropped["dropped"], json!(["V1", "V2"]), "{dropped}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn undo_during_make_preserves_the_new_take_refs_and_omits_older_takes() {
+    let home = tempfile::tempdir().unwrap();
+    let daw = Rc::new(Daw::default());
+    let tool = kumi(&daw, home.path());
+    run(&tool, json!({"action":"make","source":{"steps":BEAT},"count":2,"seed":5,"listen":false})).await.unwrap();
+    let before = daw.takes.borrow()[&1].1.clone();
+    run(&tool, json!({"action":"change","names":["V1"],"listen":false})).await.unwrap();
+    *daw.undo_during_render.borrow_mut() = Some(before);
+    let result = run(&tool, json!({"action":"make","source":{"steps":BEAT},"count":2,"seed":9})).await.unwrap();
+    assert!(daw.undo_during_render.borrow().is_none(), "{result}");
+    let rows = result["takes"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{result}");
+    assert_eq!(rows[0]["take"], "V3", "{result}");
+    assert!(rows[0]["ref"].is_string() && rows[0]["line"].is_string(), "{result}");
+    assert!(result.get("heard").is_none(), "{result}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_host_undo_during_the_second_write_also_updates_the_reply() {
+    let home = tempfile::tempdir().unwrap();
+    let daw = Rc::new(Daw::default());
+    let tool = hosted(&daw, home.path());
+    approved(&tool, json!({"action":"make","source":{"steps":BEAT},"count":2,"seed":14})).await;
+    *daw.undo_during_second_write.borrow_mut() = Some(daw.takes.borrow()[&1].1.clone());
+    let result = approved(&tool, json!({"action":"change","names":["V1","V2"]})).await;
+    assert!(daw.undo_during_second_write.borrow().is_none(), "{result}");
+    let current = run(&tool, json!({"action":"list"})).await.unwrap();
+    assert_eq!(result["takes"], current["takes"], "{result}");
+    assert_eq!(result["changed"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["changed"][0]["take"], "V2");
 }
 
 #[tokio::test(flavor = "current_thread")]
