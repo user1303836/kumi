@@ -23,6 +23,7 @@ mod palette;
 mod panels;
 mod progress;
 mod records;
+mod settings;
 mod setup;
 use kumi_daw::setup::DawSetup;
 pub use music::{music_lines, parse_music, MusicAsked, MUSIC_FOOTER};
@@ -206,6 +207,8 @@ pub struct TuiOptions {
     /// The colours the screen is drawn in (`theme`): dark, light or colour-blind; None follows the terminal (`system`),
     /// light on a light background, and switches as the terminal says its colours changed.
     pub theme: Option<&'static super::style::Theme>,
+    /// Where to keep changes from /settings. Without a file they last for this session.
+    pub settings_file: Option<String>,
 }
 /// When the header shows how full the answering model's context is: from half full (`auto`), always, or never.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -290,6 +293,7 @@ impl TuiOptions {
             typeahead: Vec::new(),
             keys: None,
             theme: None,
+            settings_file: None,
         }
     }
 }
@@ -817,6 +821,8 @@ impl State {
 }
 struct Inner {
     options: TuiOptions,
+    preferences: Cell<settings::Preferences>,
+    system_theme: Cell<&'static super::style::Theme>,
     state: RefCell<State>,
     tty: Tty,
     renderer: RefCell<Renderer>,
@@ -932,7 +938,8 @@ impl TuiApp {
             let resize = weak.clone();
             let profile = options.terminal.clone().unwrap_or_else(away::detect_profile_here);
             // The producer's theme, or the terminal's: before anything is drawn or mixed in it.
-            super::style::set_theme(options.theme.unwrap_or_else(|| super::style::for_background(profile.background)));
+            let system_theme = super::style::for_background(profile.background);
+            super::style::set_theme(options.theme.unwrap_or(system_theme));
             super::markdown::set_terminal_opens_links(profile.hyperlinks);
             let graphics = options.graphics.unwrap_or_else(|| {
                 let cells_only = std::env::var("KUMI_PICTURES").is_ok_and(|value| value == "cells");
@@ -1020,6 +1027,8 @@ impl TuiApp {
                 .linking(profile.status);
             Inner {
                 state: RefCell::new(State::new(&options)),
+                preferences: Cell::new(settings::Preferences::new(&options)),
+                system_theme: Cell::new(system_theme),
                 options,
                 tty,
                 renderer: RefCell::new(renderer),
@@ -1079,7 +1088,7 @@ impl TuiApp {
                 willington: self.willington().is_some(),
             },
             mouse: options.mouse,
-            copy_on_select: options.copy_on_select,
+            copy_on_select: self.0.preferences.get().copy_on_select,
         }
     }
     /// A hint whose keys are as the keymap has them (`Keymap::hint`).
@@ -1176,7 +1185,7 @@ impl TuiApp {
             state.suppress = true;
             state.stream.discard();
             // The producer quitting, not Kumi closing to open again (with another DAW, or updated) or failing to start.
-            printing = self.0.options.transcript_on_quit && message.is_none() && !state.reopening;
+            printing = self.0.preferences.get().transcript_on_quit && message.is_none() && !state.reopening;
             let flashes = std::mem::take(&mut state.flash_timers);
             let timers = [
                 state.tree_refresh.take(),

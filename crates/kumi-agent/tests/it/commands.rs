@@ -99,6 +99,7 @@ fn each_command_reads_as_its_own_with_its_words() {
     let cases = [
         ("/quit", Effect::Quit),
         ("/help", Effect::Help),
+        ("/settings theme", Effect::Settings { filter: "theme".into() }),
         ("/changelog", Effect::Changelog),
         ("/jobs", Effect::Jobs),
         ("/voice", Effect::Voice),
@@ -187,6 +188,7 @@ fn while_kumi_works_the_rest_wait_for_it_and_these_run() {
     for line in [
         "/quit",
         "/help",
+        "/settings",
         "/jobs",
         "/model",
         "/model openai/gpt-6",
@@ -286,7 +288,7 @@ fn names(found: Vec<Found>) -> Vec<&'static str> {
 fn the_menu_finds_a_command_by_its_name_then_by_the_words_of_what_it_does() {
     let all = |_: &kumi_agent::core::commands::Command| true;
     // A name first, from its first letter; the words of what one does from the third.
-    assert_eq!(names(matching("/s", &[], all)), ["/stop", "/share", "/slots", "/status"]);
+    assert_eq!(names(matching("/s", &[], all)), ["/stop", "/share", "/slots", "/status", "/settings"]);
     assert_eq!(names(matching("/hist", &[], all)), ["/undo"]);
     assert_eq!(names(matching("/sign", &[], all)), ["/login", "/logout"]);
     // Names before words: /res names /resume, and "restart"-like words come after.

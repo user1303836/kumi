@@ -1,0 +1,36 @@
+  Kumi  ·  Night Drive                                                                            GPT-6 Astra   ● Live
+
+                                                                                ╭─ FOCUS ──────────────────────────────╮
+                                                                                │ Night Drive                          │
+                                                                                │ Your selection will show here        │
+╭─ Settings ────────────────────────────────────────── type to filter · 1/16 ─╮ │                                      │
+│                                                                             │ │                                      │
+│  Appearance                                                                 │ ├─ NOW ────────────────────────────────┤
+│  › Theme                                                        ‹ System ›  │ │ Ready                                │
+│    Context meter                                                      Auto  │ │                                      │
+│    Progress line                                                        On  │ │                                      │
+│    Full repaint                                                       Auto  │ │                                      │
+│  Conversation                                                               │ │                                      │
+│    Copy on select                                                       On  │ │                                      │
+│    Transcript on quit                                                   On  │ │                                      │
+│    Instant phrases                                                      On  │ │                                      │
+│  Notifications                                                              │ │                                      │
+│    Desktop alerts                                                       On  │ │                                      │
+│    DAW status bar                                                       On  │ │                                      │
+│    Auto-answer after                                                 1 min  │ ├─ HISTORY ────────────────────────────┤
+│  On next start                                                              │ │ Nothing changed yet                  │
+│    Mouse controls                                                       On  │ │                                      │
+│    Keep awake                                                           On  │ │                                      │
+│    What's new                                                           On  │ │                                      │
+│    Check for updates                                                    On  │ │                                      │
+│  Models and voice                                                           │ │                                      │
+│    Conversation model                                        GPT-6 Astra ›  │ │                                      │
+│    Reasoning effort                                              Default ›  │ │                                      │
+│                                                                             │ │                                      │
+│  System follows your terminal. Color blind improves red-green contrast.     │ │                                      │
+│                                                                             │ │                                      │
+╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
+                                                                                │                                      │
+╭──────────────────────────────────── ↑↓ move · ← → enter change · esc close ─╮ │                                      │
+╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯
+

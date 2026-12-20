@@ -200,6 +200,26 @@ case!(voice_panel_send_language_and_microphone, async {
     h.has("Talk instead of typing");
     h.close().await;
 });
+case!(talking_from_settings_leaves_the_microphone_in_control, async {
+    let v = voice::Control::new("a quieter snare");
+    let h = talking(v);
+    h.start().await;
+    h.connect();
+    for start in ["\r", TAP] {
+        h.type_text("/settings voice input\r").await;
+        h.wait_for("Voice input").await;
+        h.type_text("\r").await;
+        h.wait_for("Start listening").await;
+        h.type_text(start).await;
+        h.wait_for("Listening…").await;
+        assert!(!has(&h.screen(), "Settings"));
+        h.escape().await;
+        h.wait_until_hidden("Listening…").await;
+        assert!(!has(&h.screen(), "a quieter snare"));
+    }
+    h.close().await;
+});
+
 case!(opening_the_map_while_listening_stops_listening, async {
     let v = voice::Control::new("make the bass darker");
     let empty = kumi::map::MapData { sounds: kumi::map::sounds_layer(vec![]), songs: kumi::map::songs_layer(vec![], vec![]) };

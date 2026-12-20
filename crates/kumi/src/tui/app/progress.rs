@@ -15,7 +15,7 @@ impl TuiApp {
     pub(super) fn draw_progress(&self, screen: &mut Screen, area: &mut Rect) {
         let state = self.0.state.borrow();
         let Some(entry) = state.current.as_ref() else { return };
-        if area.height < 4 || state.suppress || state.cancelling || !state.view.is_following() {
+        if !self.0.preferences.get().progress_line || area.height < 4 || state.suppress || state.cancelling || !state.view.is_following() {
             return;
         }
         let entry = entry.borrow();

@@ -270,11 +270,19 @@ message, not a command.
 | `/voice` | Talking instead of typing: start or stop, "Send when you stop", the language you speak and the microphone |
 | `/update` | Get the newest Kumi: it asks, closes, updates and opens again with the same conversation |
 | `/changelog` | What's new in Kumi: every note since the version you updated from, or the latest three releases, and where the whole history is |
+| `/settings [filter]` | Change the theme, progress line, notifications and more. F2 opens settings with your draft intact. Try `/settings theme` |
 | `/help` | The keys and commands, in sections, in a panel that scrolls; `?` on an empty box opens it too |
 | `/quit` | Close Kumi |
 
 `/new`, `/reconnect`, `/refresh`, `/undo` and `/takeback` work only while Kumi
 isn't answering; during an answer, Kumi says so and leaves things as they are.
+
+### Changing settings
+
+- Type to filter, then use ↑ and ↓ or the wheel to move. Press ← or → to cycle through values. Enter or a click changes a value or opens its picker.
+- Changes save immediately in `~/.kumi/settings.json`. The **On next start** section takes effect when you reopen Kumi.
+- Esc clears a filter, goes back from a picker or closes settings. Ctrl+U clears just the filter.
+- Turn **Progress line** off to hide the live summary on longer tasks (`"progressLine": false`). Replies still appear between steps.
 
 ## Instant phrases
 
@@ -433,7 +441,7 @@ text, and `/help` lists those this session has.
   words here, where the full-screen app opens a panel.
 - `/export [md|html|json]` and `/share` each save a file and say where.
 - `/pin <id>`, `/unpin <id>` and `/forget <id>` keep or forget a note from `/memory`.
-- `/audio`, `/voice`, `/map`, `/palette`, `/copy`, `/recipe` and `/takeback` are only in the
+- `/settings`, `/audio`, `/voice`, `/map`, `/palette`, `/copy`, `/recipe` and `/takeback` are only in the
   full-screen app, and plain mode says so.
 - `/resume` numbers this Set's conversations, then other Sets'. Kumi's question about
   another Set's conversation takes 1, 2 or 3 (commands still run while it waits, and

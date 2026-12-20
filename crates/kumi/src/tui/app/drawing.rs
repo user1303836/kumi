@@ -213,7 +213,7 @@ impl TuiApp {
     fn selection_words(&self) -> String {
         let key = |id: &str| self.0.keymap.key(id).map(|key| capitalized(&key));
         let clear = |words: &str| key("selection.clear").map(|key| format!(" · {key} {words}")).unwrap_or_default();
-        if self.0.options.copy_on_select {
+        if self.0.preferences.get().copy_on_select {
             format!("Selecting · view paused · let go to copy{}", clear("cancels"))
         } else {
             let copy = key("selection.copy").map(|key| format!("{key}/")).unwrap_or_default();

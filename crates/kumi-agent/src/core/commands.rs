@@ -302,6 +302,14 @@ pub const COMMANDS: &[Command] = {
         command("/jobs", "◐", Work, "What's running in the background: see, stop or run one again", &[], can(|c| c.jobs)),
         command("/logout", "⇤", Models, "Sign out of a provider", &[], can(|c| c.models)),
         command("/status", "⊙", Kumi, "What Kumi is connected to", &["connection"], ALWAYS),
+        command(
+            "/settings",
+            "⚙",
+            Kumi,
+            "Change how Kumi looks and works",
+            &["preferences", "config", "appearance", "colors", "notifications", "mouse"],
+            ALWAYS,
+        ),
         command("/update", "⇪", Kumi, "Get the newest Kumi", &["upgrade", "version"], front(Front::Updates)),
         command("/changelog", "¶", Kumi, "What's new in Kumi", &["release", "news"], ALWAYS),
         command("/help", "?", Kumi, "Keys and commands", &[], ALWAYS),
@@ -547,6 +555,9 @@ pub enum Why {
 pub enum Effect {
     Quit,
     Help,
+    Settings {
+        filter: String,
+    },
     Changelog,
     Jobs,
     Voice,
@@ -651,6 +662,9 @@ pub fn run(line: &str, now: &Now) -> Effect {
         "/recipes" if can.recipes => return Effect::Recipes,
         "/memory" if can.memory => return Effect::Memory,
         _ => {}
+    }
+    if let Some(filter) = argument(line, "/settings") {
+        return Effect::Settings { filter };
     }
     if let Some(words) = argument(line, "/model").filter(|_| can.models) {
         return Effect::Model { words };

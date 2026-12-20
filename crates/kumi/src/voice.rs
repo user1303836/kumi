@@ -1,4 +1,4 @@
-use crate::config::{read_settings, write_settings};
+use crate::config::{read_settings, voice_settings, write_preference};
 use futures::{
     future::{LocalBoxFuture, Shared},
     FutureExt,
@@ -105,8 +105,7 @@ impl VoiceControl {
         }
     }
     pub fn choose(&self, change: VoiceChange) -> Result<(), RuntimeError> {
-        let mut settings = read_settings(&self.0.settings_file);
-        let mut voice = settings.voice.unwrap_or_default();
+        let mut voice = read_settings(&self.0.settings_file).voice.unwrap_or_default();
         if let Some(send) = change.send {
             voice.send = send.then_some(true)
         }
@@ -116,8 +115,8 @@ impl VoiceControl {
         if let Some(mic) = change.microphone {
             voice.microphone = mic.filter(|m| !m.is_empty())
         }
-        settings.voice = Some(voice);
-        write_settings(&self.0.settings_file, &serde_json::to_value(settings).expect("settings"))
+        let voice = voice_settings(&serde_json::json!(voice)).map(|voice| serde_json::json!(voice));
+        write_preference(&self.0.settings_file, "voice", voice)
     }
     fn options(&self, io: &VoiceIo) -> VoiceOptions {
         VoiceOptions {
