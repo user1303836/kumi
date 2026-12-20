@@ -244,7 +244,8 @@ pub trait VariationsBackend: Sized {
     async fn undroppable(&self, set: &Set<Self>, number: usize, row: &Value, signal: &Signal) -> Option<Undroppable>;
 
     /// Drops found takes in one change: its id and what the DAW said.
-    async fn drop(&self, set: &Set<Self>, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), String>;
+    /// On failure, include how many of the first rows were already deleted.
+    async fn drop(&self, set: &Set<Self>, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), (String, usize)>;
 
     /// Why the DAW can't render for Kumi now, or None.
     fn cant_render(&self) -> Option<String>;

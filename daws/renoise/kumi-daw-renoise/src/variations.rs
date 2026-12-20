@@ -946,13 +946,13 @@ impl<S: RefScheme + 'static> VariationsBackend for RenoiseBackend<S> {
         }
     }
 
-    async fn drop(&self, set: &RenoiseSet, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), String> {
+    async fn drop(&self, set: &RenoiseSet, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), (String, usize)> {
         let (tool, field, key) = match set.source.data.placement {
             Placement::Phrases { .. } => ("phrases_drop", "phraseRefs", "ref"),
             Placement::Patterns { .. } => ("slots_drop", "slotRefs", "seqRef"),
         };
         let refs: Vec<Value> = rows.iter().map(|(_, row)| row.get(key).cloned().unwrap_or(Value::Null)).collect();
-        self.change(tool, json!({field: refs}), signal).await.map_err(|(why, _)| why)
+        self.change(tool, json!({field: refs}), signal).await.map_err(|(why, _)| (why, 0))
     }
 
     fn cant_render(&self) -> Option<String> {

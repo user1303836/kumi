@@ -47,6 +47,7 @@ struct Daw {
     edit_on_render: Cell<bool>,
     stop_at: Cell<Option<u64>>,
     stop_after_render: Cell<bool>,
+    undo_during_render: RefCell<Option<Steps>>,
     edit_during_rewrite: Cell<Option<u64>>,
     clips: Cell<usize>,
     /// Where the source peaks in a render, as a take that doesn't clip does (−6 dBFS by default), and where takes that clip
@@ -325,9 +326,12 @@ impl VariationsBackend for Fake {
         self.0.undroppable.borrow().get(&id_of(row)).cloned()
     }
 
-    async fn drop(&self, _: &Set<Self>, rows: &[(usize, Value)], _: &Signal) -> Result<(String, Value), String> {
+    async fn drop(&self, _: &Set<Self>, rows: &[(usize, Value)], _: &Signal) -> Result<(String, Value), (String, usize)> {
         let daw = &self.0;
-        for (_, row) in rows {
+        for (done, (_, row)) in rows.iter().enumerate() {
+            if daw.stop_at.get() == Some(id_of(row)) {
+                return Err(("drop stopped".into(), done));
+            }
             daw.takes.borrow_mut().remove(&id_of(row));
         }
         Ok((daw.change(), json!({"display": {"title": format!("Deleted {} takes", rows.len())}})))
@@ -346,6 +350,10 @@ impl VariationsBackend for Fake {
     async fn render(&self, set: &mut Set<Self>, numbers: &[usize], with_source: bool, _: &Signal) -> Result<Rendered, String> {
         let daw = &self.0;
         daw.renders.set(daw.renders.get() + 1);
+        if let Some(before) = daw.undo_during_render.borrow_mut().take() {
+            daw.takes.borrow_mut().get_mut(&1).unwrap().1 = before;
+            (daw.restores.borrow()["c3"].0)("c3", true);
+        }
         if daw.stop_after_render.replace(false) {
             daw.stop_at.set(Some(1));
         }
@@ -502,6 +510,38 @@ async fn after_undo_restores_a_take_it_is_still_known_even_after_a_restart() {
     let dropped = run(&restarted, json!({"action":"drop","names":["rest"]})).await.unwrap();
     assert_eq!(dropped["dropped"], json!(["V1"]), "{dropped}");
     assert_eq!(daw.names(), ["V2 · Beat"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_native_undo_while_listening_survives_the_working_copy_being_saved() {
+    let home = tempfile::tempdir().unwrap();
+    let daw = Rc::new(Daw::default());
+    let tool = kumi(&daw, home.path());
+    run(&tool, json!({"action":"make","source":{"steps":BEAT},"count":2,"seed":5,"listen":false})).await.unwrap();
+    let previous = run(&tool, json!({"action":"list"})).await.unwrap()["takes"][0].clone();
+    *daw.undo_during_render.borrow_mut() = Some(daw.takes.borrow()[&1].1.clone());
+    run(&tool, json!({"action":"change","names":["V1"]})).await.unwrap();
+    assert!(daw.undo_during_render.borrow().is_none());
+    drop(tool);
+    let restarted = kumi(&daw, home.path());
+    assert_eq!(run(&restarted, json!({"action":"list"})).await.unwrap()["takes"][0], previous);
+    let dropped = run(&restarted, json!({"action":"drop"})).await.unwrap();
+    assert_eq!(dropped["dropped"], json!(["V1", "V2"]), "{dropped}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_completed_part_of_an_interrupted_drop_stays_dropped() {
+    let home = tempfile::tempdir().unwrap();
+    let daw = Rc::new(Daw::default());
+    let tool = kumi(&daw, home.path());
+    run(&tool, json!({"action":"make","source":{"steps":BEAT},"count":3,"seed":5,"listen":false})).await.unwrap();
+    daw.stop_at.set(Some(2));
+    assert!(run(&tool, json!({"action":"drop"})).await.unwrap_err().contains("drop stopped"));
+    drop(tool);
+    let restarted = kumi(&daw, home.path());
+    let listed = run(&restarted, json!({"action":"list"})).await.unwrap();
+    assert_eq!(listed["takes"].as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(daw.names(), ["V2 · Beat", "V3 · Beat"]);
 }
 
 #[tokio::test(flavor = "current_thread")]

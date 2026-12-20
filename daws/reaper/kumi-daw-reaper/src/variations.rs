@@ -790,9 +790,9 @@ impl<S: RefScheme + 'static> VariationsBackend for ReaperVariations<S> {
         None
     }
 
-    async fn drop(&self, _set: &ReaperSet, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), String> {
+    async fn drop(&self, _set: &ReaperSet, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), (String, usize)> {
         let refs: Vec<Value> = rows.iter().map(|(_, row)| row["ref"].clone()).collect();
-        self.change("items_delete", json!({"refs": refs}), signal).await.map_err(|(why, _)| why)
+        self.change("items_delete", json!({"refs": refs}), signal).await.map_err(|(why, _)| (why, 0))
     }
 
     fn cant_render(&self) -> Option<String> {

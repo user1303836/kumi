@@ -32,10 +32,25 @@ pub struct Drawn<M> {
     pub distance: Option<f64>,
 }
 
+// A request works on a copy of a set. Let it finish publishing that copy
+// before applying native undo or redo events, including on error or cancellation.
+type Transitions = RefCell<Vec<Box<dyn FnOnce()>>>;
+struct Reconcile<'a>(&'a Transitions);
+impl Drop for Reconcile<'_> {
+    fn drop(&mut self) {
+        let pending = self.0.take();
+        for apply in pending {
+            apply();
+        }
+    }
+}
+
 /// The variations of the project the DAW has open, with the DAW's backend.
 pub struct Variations<B: VariationsBackend> {
     backend: B,
     owner: std::rc::Weak<Self>,
+    running: tokio::sync::Mutex<()>,
+    transitions: Transitions,
     home: PathBuf,
     sets: RefCell<Vec<Set<B>>>,
     /// The highest number given to takes of each name (a set's short), kept past the sets Kumi lets go of: a take's name never
@@ -68,6 +83,8 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         let words = backend.words();
         Rc::new_cyclic(|owner| Variations {
             owner: owner.clone(),
+            running: tokio::sync::Mutex::new(()),
+            transitions: RefCell::default(),
             description: description(words),
             schema: schema(words),
             backend,
@@ -84,6 +101,8 @@ impl<B: VariationsBackend + 'static> Variations<B> {
     }
 
     async fn run(&self, input: JsonObject, signal: Signal) -> Result<Value, String> {
+        let _run = self.running.lock().await;
+        let _reconcile = Reconcile(&self.transitions);
         let action = input.get("action").and_then(Value::as_str).unwrap_or("");
         // (the project's sets, as Kumi kept them: a restart of Kumi forgets nothing kept)
         let project = self.backend.project_key(&signal).await;
@@ -380,7 +399,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         let prior = set.take(number).expect("a take being rewritten").clone();
         let previous = prior.change.clone();
         let other = RefCell::new(prior);
-        RestoreTake(Box::new(move |change, undone| {
+        let apply = Rc::new(move |change: &str, undone: bool| {
             let Some(owner) = owner.upgrade() else { return };
             if *owner.loaded.borrow() != project {
                 return;
@@ -405,6 +424,17 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                 std::mem::swap(&mut take.line, &mut other.line);
             }
             owner.save();
+        });
+        let weak = self.owner.clone();
+        RestoreTake(Box::new(move |change, undone| {
+            let Some(owner) = weak.upgrade() else { return };
+            if owner.running.try_lock().is_err() {
+                let apply = apply.clone();
+                let change = change.to_owned();
+                owner.transitions.borrow_mut().push(Box::new(move || apply(&change, undone)));
+            } else {
+                apply(change, undone);
+            }
         }))
     }
 
@@ -577,12 +607,20 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         }
         let mut change = Value::Null;
         if !dropping.is_empty() {
-            let (id, applied) = self.backend.drop(&set, &dropping, signal).await?;
-            for (number, _) in &dropping {
+            let result = self.backend.drop(&set, &dropping, signal).await;
+            let done = result.as_ref().map_or_else(|(_, count)| *count, |_| dropping.len());
+            for (number, _) in dropping.iter().take(done) {
                 if let Some(take) = set.take_mut(*number) {
                     take.state = TakeState::Dropped;
                 }
             }
+            let (id, applied) = match result {
+                Ok(changed) => changed,
+                Err((why, _)) => {
+                    self.put_back(set);
+                    return Err(why);
+                }
+            };
             change = json!({"change": id, "title": applied.pointer("/display/title").cloned().unwrap_or(Value::Null),
                 "note": applied.pointer("/display/note").cloned().unwrap_or(Value::Null)});
         }

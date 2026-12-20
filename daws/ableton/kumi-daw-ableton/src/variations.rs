@@ -614,12 +614,12 @@ impl VariationsBackend for LiveVariations {
         None
     }
 
-    async fn drop(&self, set: &LiveSet, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), String> {
+    async fn drop(&self, set: &LiveSet, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), (String, usize)> {
         // (one change a clip: Live deletes a clip at a time)
         let mut ids = Vec::new();
         let mut dropped = Vec::new();
         for (number, row) in rows {
-            let clip = row.get("ref").and_then(Value::as_str).ok_or("a take without its clip")?;
+            let clip = row.get("ref").and_then(Value::as_str).ok_or_else(|| ("a take without its clip".into(), ids.len()))?;
             // Each deletion is a separate round trip. Compare the complete
             // read, even for a named take, in case it changed after approval.
             let short = self.short(clip);
@@ -636,12 +636,15 @@ impl VariationsBackend for LiveVariations {
                     ids.push(id);
                     dropped.push(format!("V{number}"));
                 }
-                Err((why, _)) if ids.is_empty() => return Err(why),
+                Err((why, _)) if ids.is_empty() => return Err((why, 0)),
                 Err((why, _)) => {
-                    return Err(format!(
-                        "{why} (dropped already: {} in {}. Check HISTORY for undo or use Live's Undo.)",
-                        dropped.join(", "),
-                        ids.join(", ")
+                    return Err((
+                        format!(
+                            "{why} (dropped already: {} in {}. Check HISTORY for undo or use Live's Undo.)",
+                            dropped.join(", "),
+                            ids.join(", ")
+                        ),
+                        ids.len(),
                     ))
                 }
             }
