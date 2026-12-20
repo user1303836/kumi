@@ -46,7 +46,7 @@ Next time, open a terminal and type `kumi`, then open your DAW (Live, REAPER or 
 >
 > While Kumi works, Tab queues a follow-up with its files. Click a waiting message to edit it. Esc stops the task.
 >
-> F1 opens help, Ctrl-F searches it, F2 opens settings and F3 reviews attached files. Your draft stays in place. Ctrl-R searches past messages. Use ↑↓ to browse matches. In lists like `/model`, type to filter, click a row to highlight it and press Enter to choose.
+> F1 opens help, Ctrl-F searches it, F2 opens searchable settings and F3 reviews attached files. Your draft stays in place. Ctrl-R searches past messages. Use ↑↓ to browse matches. In lists like `/model`, type to filter, click a row to highlight it and press Enter to choose.
 
 ## What can I ask it?
 

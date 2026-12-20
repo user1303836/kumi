@@ -293,7 +293,7 @@ isn't answering; during an answer, Kumi says so and leaves things as they are.
 
 - Type to filter, then use ↑ and ↓ or the wheel to move. Press ← or → to cycle through values. Enter or a click changes a value or opens its picker.
 - Changes save immediately in `~/.kumi/settings.json`. The **On next start** section takes effect when you reopen Kumi.
-- Esc clears a filter, goes back from a picker or closes settings. Ctrl+U clears just the filter.
+- Esc clears a filter, goes back from a picker or closes settings. Ctrl+U clears just the filter and keeps the selected setting in view. Matches by name come first, followed by matches in the descriptions.
 - Turn **Progress line** off to hide the live summary on longer tasks (`"progressLine": false`). Replies still appear between steps.
 
 ## Instant phrases

@@ -2,7 +2,7 @@
 use super::super::{
     render::Cursor,
     style::{self, Theme as Palette},
-    width::{graphemes, text_width, truncate},
+    width::{graphemes, text_width, truncate, truncate_left},
 };
 use super::draw_panel::{panel_width, say, Line};
 use super::drawing::{sp, st};
@@ -311,6 +311,7 @@ impl Setting {
 
 pub(super) struct SettingsPanel {
     filter: String,
+    last_match: Option<Setting>,
     at: usize,
     page: usize,
     feedback: Option<(String, bool)>,
@@ -325,7 +326,7 @@ impl TuiApp {
         self.0.tabs.leave();
         self.0.state.borrow_mut().tree_cursor = None;
         let filter = alerts::one_line(&self.clean(filter, 80), 80);
-        self.open_overlay(SettingsPanel { filter, at: 0, page: 6, feedback: None });
+        self.open_overlay(SettingsPanel { filter, last_match: None, at: 0, page: 6, feedback: None });
         true
     }
 
@@ -398,18 +399,27 @@ impl Overlay<TuiApp> for Opening {
 impl SettingsPanel {
     fn rows(&self, app: &TuiApp) -> Vec<&'static Row> {
         let filter = self.filter.to_lowercase();
-        ROWS.iter()
-            .filter(|row| {
-                if !row.setting.available(app) {
-                    return false;
+        // Direct matches come first. Keep description matches too so that widening a search
+        // never drops an item just because another word now also matches a setting's name.
+        let mut matches = Vec::new();
+        let mut descriptions = Vec::new();
+        for row in ROWS.iter().filter(|row| row.setting.available(app)) {
+            if filter.is_empty() {
+                matches.push(row);
+                continue;
+            }
+            let words = format!("{} {} {}", row.group, row.label, row.find).to_lowercase();
+            if filter.split_whitespace().all(|word| words.contains(word)) {
+                matches.push(row);
+            } else {
+                let help = row.help.to_lowercase();
+                if filter.split_whitespace().all(|word| words.contains(word) || help.contains(word)) {
+                    descriptions.push(row);
                 }
-                if filter.is_empty() {
-                    return true;
-                }
-                let words = format!("{} {} {}", row.group, row.label, row.find).to_lowercase();
-                filter.split_whitespace().all(|word| words.contains(word))
-            })
-            .collect()
+            }
+        }
+        matches.extend(descriptions);
+        matches
     }
     fn navigate(&mut self, app: &TuiApp, amount: i32) {
         self.at = self.at.saturating_add_signed(amount as isize).min(self.rows(app).len().saturating_sub(1));
@@ -453,9 +463,14 @@ impl SettingsPanel {
         self.feedback = Some((saved.into(), false));
     }
 
-    fn edit_filter(&mut self, value: String) {
-        self.at = 0;
+    fn edit_filter(&mut self, app: &TuiApp, value: String) {
+        // When widening or clearing a search, keep the setting the producer was adjusting.
+        if let Some(row) = self.rows(app).get(self.at) {
+            self.last_match = Some(row.setting);
+        }
+        let widening = self.filter.starts_with(&value);
         self.filter = value;
+        self.at = if widening { self.rows(app).iter().position(|row| self.last_match == Some(row.setting)).unwrap_or(0) } else { 0 };
         self.feedback = None;
     }
 }
@@ -465,7 +480,7 @@ impl Overlay<TuiApp> for SettingsPanel {
         for id in app.actions(Scope::List, &event) {
             match id {
                 "list.close" if self.filter.is_empty() => return Handled::Close,
-                "list.close" | "list.clear" => self.edit_filter(String::new()),
+                "list.close" | "list.clear" => self.edit_filter(app, String::new()),
                 "list.up" => self.navigate(app, -1),
                 "list.down" => self.navigate(app, 1),
                 "list.first" => self.navigate(app, i32::MIN),
@@ -475,7 +490,7 @@ impl Overlay<TuiApp> for SettingsPanel {
                 "list.erase" => {
                     let mut parts = graphemes(&self.filter);
                     parts.pop();
-                    self.edit_filter(parts.concat());
+                    self.edit_filter(app, parts.concat());
                 }
                 "list.choose" | "settings.next" => self.change(app, true),
                 "settings.previous" => self.change(app, false),
@@ -486,8 +501,9 @@ impl Overlay<TuiApp> for SettingsPanel {
         match event {
             InputEvent::Text { text } if text == " " && self.filter.is_empty() => self.change(app, true),
             InputEvent::Text { text } | InputEvent::Paste { text } => {
-                let words = format!("{}{}", self.filter, head(&text, 80));
-                self.edit_filter(app.clean(&words, 80).replace(['\n', '\r', '\t'], " "));
+                // Redact the entire paste before limiting the displayed query.
+                let words = format!("{}{text}", self.filter);
+                self.edit_filter(app, app.clean(&words, 80).replace(['\n', '\r', '\t'], " "));
             }
             _ => {}
         }
@@ -499,8 +515,11 @@ impl Overlay<TuiApp> for SettingsPanel {
     }
     fn hint(&self, app: &TuiApp) -> String {
         let exit = if self.filter.is_empty() { "close" } else { "clear" };
-        let action = if self.rows(app).get(self.at).is_some_and(|r| r.setting.opens()) { "open" } else { "change" };
-        let room = app.0.tty.size().columns - 10;
+        let Some(&row) = self.rows(app).get(self.at) else {
+            return app.keys_hint(&[(&["list.close"], exit)]);
+        };
+        let action = if row.setting.opens() { "open" } else { "change" };
+        let room = app.input_width();
         if action == "change" {
             let hint = app.0.keymap.hint_written(&[
                 (&["list.up", "list.down"], "", "move"),
@@ -521,9 +540,23 @@ impl Overlay<TuiApp> for SettingsPanel {
         }
         let medium = app.keys_hint(&[(&["list.up", "list.down"], "move"), (&["list.choose"], action), (&["list.close"], exit)]);
         if text_width(&medium) <= room {
-            medium
+            return medium;
+        }
+        let short = app.keys_hint(&[(&["list.choose"], action), (&["list.close"], exit)]);
+        if text_width(&short) <= room {
+            return short;
+        }
+        if !row.setting.opens() && app.0.keymap.key("settings.next").is_some() {
+            let arrows = app.keys_hint(&[(&["settings.previous", "settings.next"], "set"), (&["list.close"], exit)]);
+            if text_width(&arrows) <= room {
+                return arrows;
+            }
+        }
+        let choose = app.keys_hint(&[(&["list.choose"], action)]);
+        if !choose.is_empty() && text_width(&choose) <= room {
+            choose
         } else {
-            app.keys_hint(&[(&["list.choose"], action), (&["list.close"], exit)])
+            app.keys_hint(&[(&["list.close"], exit)])
         }
     }
 
@@ -546,18 +579,22 @@ impl Overlay<TuiApp> for SettingsPanel {
                 count
             }
         } else {
-            format!("{} · {count}", truncate(&self.filter, (inner - 22).max(4)))
+            format!("{} · {count}", truncate_left(&self.filter, (inner - 13 - text_width(&count)).max(4)))
         };
         title.right = Some(sp(search, if self.filter.is_empty() { st::FAINT } else { st::BRIGHT }));
         if room < 4 {
             if let Some((message, failed)) = &self.feedback {
-                title.right =
-                    Some(if *failed { sp("Save failed", st::WARN) } else { sp(truncate(message, (inner - 11).max(6)), st::ACCENT) });
+                let message = match message.as_str() {
+                    "Saved for next start" if inner < 31 => "Next start",
+                    "This session" if inner < 23 => "Session",
+                    text => text,
+                };
+                title.right = Some(if *failed { sp("Save failed", st::WARN) } else { sp(message, st::ACCENT) });
             }
         }
         let mut lines = vec![title];
         let Some(current) = rows.get(self.at) else {
-            lines.push(Line::new("No matching settings", st::DIM));
+            lines.push(Line::new(if inner < 20 { "No matches" } else { "No matching settings" }, st::DIM));
             lines.push(Line::new(app.keys_hint(&[(&["list.close"], "clears the filter")]), st::TEXT));
             return app.draw_lines(screen, area.box_top, width, &lines, None);
         };
@@ -589,7 +626,8 @@ impl Overlay<TuiApp> for SettingsPanel {
             let mut line = Line::new(format!("{mark}{}", row.label), if chosen { st::ACCENT } else { st::TEXT });
             line.band = chosen;
             let value = row.setting.value(app);
-            let short = truncate(&value, (inner / 2 - 4).max(4));
+            let value_room = if inner < 32 && !row.setting.opens() { inner - 2 - (inner / 2).min(12) } else { inner / 2 - 4 };
+            let short = truncate(&value, value_room.max(4));
             let shown = if row.setting.opens() {
                 format!("{short} ›")
             } else if chosen && inner >= 32 {
