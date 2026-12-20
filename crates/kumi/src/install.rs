@@ -502,9 +502,12 @@ pub async fn swap_in(fresh: &str, app: &str, previous: &str) -> std::io::Result<
 async fn swap_in_with(folders: &impl Folders, fresh: &str, app: &str, previous: &str) -> std::io::Result<()> {
     let older = format!("{previous}.old");
     settle(folders, app, previous, &older).await;
-    if migration::has_app(app) || migration::has_app(previous) || !migration::has_app(&older) {
-        folders.remove(&older)?;
+    // If the rollback slot is still locked (or only partly restored), the
+    // intact backup in .old must survive this attempt, including a failed swap.
+    if migration::has_app(&older) && !migration::has_app(previous) {
+        return Err(std::io::Error::other("the previous Kumi is still held aside. Close other Kumi windows and try again"));
     }
+    folders.remove(&older)?;
     let swapped = async {
         if migration::has_app(app) {
             // The one before waits aside until the new one is in: a failed update still leaves it to roll back to.
@@ -2938,6 +2941,34 @@ mod swap_tests {
         // Once Windows lets go, the next run puts 1.2 back before anything else, and 1.1 beside it.
         settle_installed(home.0.path().to_str().unwrap()).await;
         assert_eq!(home.version("app").as_deref(), Some("1.2"));
+        assert_eq!(home.version("app.previous").as_deref(), Some("1.1"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_partial_rollback_slot_cannot_cost_the_intact_backup() {
+        let home = Home::new();
+        home.kumi("app", "1.2").kumi("app.previous.old", "1.1").kumi("app.new", "1.3");
+        std::fs::create_dir(home.path("app.previous")).unwrap();
+        // A Windows hold prevents removing the partial directory or moving it aside.
+        struct Held;
+        impl Folders for Held {
+            fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+                if name(from) == "app.previous" {
+                    return Err(std::io::Error::other("held"));
+                }
+                Disk.rename(from, to)
+            }
+            fn remove(&self, path: &str) -> std::io::Result<()> {
+                if name(path) == "app.previous" {
+                    return Err(std::io::Error::other("held"));
+                }
+                Disk.remove(path)
+            }
+        }
+        assert!(home.swap_with(&Held).await.is_err());
+        assert_eq!(home.version("app").as_deref(), Some("1.2"));
+        assert_eq!(home.version("app.previous.old").as_deref(), Some("1.1"));
+        settle_installed(home.0.path().to_str().unwrap()).await;
         assert_eq!(home.version("app.previous").as_deref(), Some("1.1"));
     }
 
