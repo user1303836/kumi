@@ -19,7 +19,7 @@
                      “Set the tempo to 124”                     │   dB, transpose 12, loop forward │
                “Why might my low end sound muddy?”              │   ██████─ Volume −6 dB → −3 dB   │
                                                                 │   Transpose 0 → 12               │
-   Kumi keeps each song's conversations: /conversations goes …  │   Loop off → forward             │
+                 /conversations opens past chats                │   Loop off → forward             │
                                                                 │                                  │
                                                                 │                                  │
                                                                 │                                  │

@@ -14,7 +14,7 @@
 
                                  Kumi can see Night Drive.
 
-                                            Try
+                                    Try · click to edit
                                   “What's on this track?”
                                   “Set the tempo to 124”
                             “Why might my low end sound muddy?”
@@ -22,7 +22,7 @@
            Kumi keeps each Set's conversations: /conversations goes back to one.
 
 
-
+                       f1 help   f2 settings   / commands   @ tracks
 ╭─ NOW   FOCUS · Device   HISTORY ─────────────────────────────────────── ctrl+\ closes ─╮
 │ ■  Drums                                                                               │
 │ ├ ▦  Drum Rack                                                                         │

@@ -12,6 +12,9 @@ closes, crashes or is stopped. The input box, the pane and what opens over the
 conversation sit in rounded frames, with their titles and the keys that apply
 set into the frame's top edge; the frame the keyboard is in has the brighter line.
 
+- **Welcome**. Click an example to put it in the empty input box. Edit it and
+  press Enter when ready. The shortcuts below the examples open help, settings,
+  commands or the `@` list. Drag across an example to copy it.
 - **Header:** Kumi, the Set's name, the model and its effort, the background
   jobs at work (◐ 2 jobs), and Live's connection. While Live plays, a yellow light blinks on its beat (brightest on
   the bar's first beat) beside the tempo. While your fallback model answers,

@@ -19,7 +19,7 @@
                      “Set the tempo to 124”                     │   Cutoff on “Bass” in “Drop”: 4… │
                “Why might my low end sound muddy?”              │                              ⢀⠔⠊ │
                                                                 │            ⢀⠔⠢⢄⡀          ⢀⡠⠊⠁   │
-   Kumi keeps each song's conversations: /conversations goes …  │          ⡠⠊⠁   ⠈⠑⠢⢄⡀    ⡠⠔⠁      │
+                 /conversations opens past chats                │          ⡠⠊⠁   ⠈⠑⠢⢄⡀    ⡠⠔⠁      │
                                                                 │       ⢀⠔⠊          ⠈⠑⠢⠔⠊         │
                                                                 │     ⡠⠔⠁                          │
                                                                 │   ⠒⠊                             │

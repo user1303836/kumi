@@ -84,6 +84,7 @@ impl TuiApp {
         {
             let mut state = self.0.state.borrow_mut();
             state.hits.clear();
+            state.welcome.clear();
             state.text_rows.clear();
             state.select_areas.clear();
             // (set again by whatever draws the tabs, or the drawer, this frame)
@@ -142,7 +143,11 @@ impl TuiApp {
             let state = self.0.state.borrow();
             (i32::from(state.pinned.is_some()), i32::from(!state.attachments.is_empty()), state.held.len().min(3) as i32)
         };
-        let mut area = Rect::new(0, 2, left, (box_top - dock - 3 - chip - files - waiting).max(1));
+        // On an eight-line terminal the one row above the dock is normally a spacer.
+        // Do not paint text or register click targets under the dock when the draft grows.
+        let end = box_top - dock - 1 - chip - files - waiting;
+        let top = if end <= 2 { 1 } else { 2 };
+        let mut area = Rect::new(0, top, left, (end - top).max(0));
         let progress = self.draw_progress(&mut screen, &mut area);
         // The drawer goes right under the conversation, so what goes with the next message (waiting messages, files,
         // the pin) stays by the box, as it does beside the side pane; the strip sits between them and the box.
@@ -167,7 +172,9 @@ impl TuiApp {
                 state.select_areas.push(Rect::new(left, 0, pane, 1));
             }
         }
-        self.draw_conversation(&mut screen, area);
+        if area.height > 0 {
+            self.draw_conversation(&mut screen, area);
+        }
         if pane != 0 {
             self.draw_pane(&mut screen, Rect::new(left, 1, pane, rows - 1));
         } else if drawer {
@@ -358,7 +365,7 @@ impl TuiApp {
             self.wake_at(next, now);
         }
         if frame.lines.is_empty() {
-            self.draw_welcome(screen, x, area.y + 2, width, area.height - 2);
+            self.draw_welcome(screen, x, area.y, width, area.height);
             return;
         }
         // Scrolled up, the top row is the header's, and the content starts under it.
@@ -456,8 +463,16 @@ impl TuiApp {
     }
     fn draw_welcome(&self, screen: &mut Screen, x: i32, y: i32, width: i32, height: i32) {
         let state = self.0.state.borrow();
+        let ready = self.welcome_ready();
+        let available = height - i32::from(ready);
+        let clickable = ready && self.0.options.mouse && width >= 19;
+        let mut examples = vec![];
+        let heading;
         let mut rows: Vec<(String, Style, bool)> = vec![];
-        let mut add = |text: String, style: Style| rows.push((text, style, false));
+        let mut add = |text: String, style: Style| {
+            rows.push((text, style, false));
+            rows.len() - 1
+        };
         if state.connection == ConnectionState::Connected && state.set_name.as_ref().is_some_and(|s| !s.is_empty()) {
             let name = state.set_name.as_ref().unwrap();
             add(format!("Kumi can see {name}."), st::DIM);
@@ -477,19 +492,30 @@ impl TuiApp {
                 }
             }
             add(String::new(), st::TEXT);
-            add("Try".into(), st::FAINT);
+            let try_it = if clickable { "Try · click to edit" } else { "Try" };
+            heading = Some(add(try_it.into(), st::FAINT));
             // (a DAW Kumi only reads: a question, not a change it can't make)
-            let ask = if self.can().reads_only { "  “Which tracks are muted?”" } else { "  “Set the tempo to 124”" };
-            for text in ["  “What's on this track?”", ask, "  “Why might my low end sound muddy?”"] {
-                add(text.into(), st::TEXT);
+            let ask = if self.can().reads_only { "Which tracks are muted?" } else { "Set the tempo to 124" };
+            for prompt in ["What's on this track?", ask, "Why might my low end sound muddy?"] {
+                examples.push((add(format!("“{prompt}”"), st::TEXT), prompt));
             }
         } else {
             add("Ask anything about production.".into(), st::DIM);
             add(String::new(), st::TEXT);
-            add("  “How do I make my kick punchier?”".into(), st::TEXT);
+            heading = clickable.then(|| add("Try · click to edit".into(), st::FAINT));
+            let prompt = "How do I make my kick punchier?";
+            examples.push((add(format!("“{prompt}”"), st::TEXT), prompt));
         }
         add(String::new(), st::TEXT);
-        add(format!("Kumi keeps each {}'s conversations: /conversations goes back to one.", crate::daw::words().place), st::FAINT);
+        let history = format!("Kumi keeps each {}'s conversations: /conversations goes back to one.", crate::daw::words().place);
+        let history = if text_width(&history) <= width {
+            history
+        } else if width >= 34 {
+            "/conversations opens past chats".into()
+        } else {
+            "/conversations".into()
+        };
+        let history_index = add(history, st::FAINT);
         if let Some(line) = library_line(state.library.as_ref()) {
             add(line, st::FAINT);
         }
@@ -502,18 +528,46 @@ impl TuiApp {
             add(String::new(), st::TEXT);
             add(format!("Kumi {newer} is out · /update gets it"), st::ACCENT);
         }
-        if width >= LOGO_WIDTH && height >= rows.len() as i32 + LOGO_HEIGHT + 1 {
+        drop(state);
+        let body = rows.len();
+        // Along with the logo's own gap, leave at least a row above the content and one
+        // below it for the shortcuts or for the edge of a panel over the welcome screen.
+        if width >= LOGO_WIDTH && height >= rows.len() as i32 + LOGO_HEIGHT + 3 {
             let mut logo = LOGO_LETTERS.iter().map(|s| (s.to_string(), st::BRIGHT, true)).collect::<Vec<_>>();
             logo.extend([(String::new(), st::TEXT, false), (LOGO_RULE.into(), st::FAINT, true), (String::new(), st::TEXT, false)]);
             logo.extend(rows);
             rows = logo;
         }
-        let top = y + ((height - rows.len() as i32) as f64 / 2.).floor().max(0.) as i32;
+        let logo_rows = rows.len() - body;
+        let space = (available - rows.len() as i32).max(0);
+        let mut row = y + ((height - rows.len() as i32 + 2) / 2).clamp(0, space);
+        let bottom = y + available;
+        let compact = rows.len() as i32 > available;
+        let notes = rows[history_index + 1 + logo_rows..].iter().filter(|(text, _, _)| !text.is_empty()).count() as i32;
         for (index, (text, style, center)) in rows.iter().enumerate() {
+            if row >= bottom {
+                break;
+            }
+            let prompt = examples.iter().find(|(i, _)| i + logo_rows == index).map(|(_, prompt)| *prompt);
+            if compact {
+                let left = bottom - row - notes;
+                // Discard blank space first, then examples, preserving library and update notices.
+                if text.is_empty() || (heading == Some(index) && left < 2) || ((prompt.is_some() || index == history_index) && left <= 0) {
+                    continue;
+                }
+            }
             let text = truncate(if !string::trim(text).is_empty() && !*center { string::trim(text) } else { text }, width);
             if !text.is_empty() {
-                screen.put(x + ((width - text_width(&text)) as f64 / 2.).floor().max(0.) as i32, top + index as i32, &text, style);
+                let at = x + ((width - text_width(&text)) / 2).max(0);
+                let end = screen.put(at, row, &text, style);
+                if let Some(prompt) = prompt.filter(|_| ready) {
+                    self.0.state.borrow_mut().welcome.push((Rect::new(at, row, end - at, 1), super::welcome::Action::Fill(prompt)));
+                }
             }
+            row += 1;
+        }
+        if ready {
+            self.welcome_shortcuts(screen, x, bottom, width);
         }
     }
     pub(super) fn flashing(&self) -> Option<ChangeRecord> {

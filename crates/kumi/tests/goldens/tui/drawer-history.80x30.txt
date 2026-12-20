@@ -7,7 +7,7 @@
 
                             Kumi can see Night Drive.
 
-                                       Try
+                               Try · click to edit
                              “What's on this track?”
                              “Set the tempo to 124”
                        “Why might my low end sound muddy?”
@@ -15,7 +15,7 @@
       Kumi keeps each Set's conversations: /conversations goes back to one.
 
 
-
+                  f1 help   f2 settings   / commands   @ tracks
 ╭─ NOW   FOCUS   HISTORY 4 ──────────────────────────────────── ctrl+\ closes ─╮
 │ ♪ Tried 3 pads against the reference                                     82% │
 │ ○ Renamed 2-MIDI to Lead                                              undone │

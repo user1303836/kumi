@@ -403,7 +403,8 @@ impl TuiApp {
             .top_as(|panel: &PickPanel| {
                 panel.window.at(x, y).map(|value| PressedRow::Choice(Rc::downgrade(&panel.picker), value.to_string()))
             })
-            .flatten();
+            .flatten()
+            .or_else(|| self.welcome_at(x, y).map(PressedRow::Welcome));
         let mut state = self.0.state.borrow_mut();
         let row = row.or_else(|| {
             let window = state.menu_window.as_ref().filter(|_| state.overlays.is_empty())?;
@@ -432,6 +433,12 @@ impl TuiApp {
             return;
         }
         let pressed = match pressed {
+            PressedRow::Welcome(action) => {
+                if self.welcome_at(x, y) == Some(action) {
+                    self.use_welcome(action);
+                }
+                return;
+            }
             PressedRow::Choice(origin, value) => {
                 // Highlight only. Enter still confirms, including for destructive choices.
                 self.top_as(|panel: &PickPanel| {
