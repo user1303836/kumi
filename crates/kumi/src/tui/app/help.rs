@@ -91,6 +91,7 @@ pub(super) fn help_sections(has: Has, keymap: &Keymap, app: &str, tabs: &[String
             "ctrl+v",
             "Add the picture on the clipboard to your next message; files dragged in go with it too",
         ));
+        send.push(keyed(&["composer.files"], "f3", "Review attached files and remove one from the draft"));
         send.push(keyed(&["composer.take-back-file"], "backspace", "In an empty box, take back the last file added"));
     }
     if has.can.jobs {

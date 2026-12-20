@@ -1,7 +1,7 @@
   Kumi  ·  Night Drive                                                                                          ● Live
 
                                                                                 ╭─ FOCUS ──────────────────────────────╮
-╭─ Keys and commands ───────────────────────────────────────────── ↓ 82 more ─╮ │ Night Drive                          │
+╭─ Keys and commands ───────────────────────────────────────────── ↓ 83 more ─╮ │ Night Drive                          │
 │                                                                             │ │ Your selection will show here        │
 │  Send and steer                                                             │ │                                      │
 │    enter               Send. While Kumi works, it reads your message after  │ │                                      │
@@ -17,8 +17,9 @@
 │                        enter uses the message, esc goes back to your draft  │ │                                      │
 │    ctrl+v              Add the picture on the clipboard to your next        │ │                                      │
 │                        message; files dragged in go with it too             │ │                                      │
-│    backspace           In an empty box, take back the last file added       │ ├─ HISTORY ────────────────────────────┤
-│                                                                             │ │ Nothing changed yet                  │
+│    f3                  Review attached files and remove one from the draft  │ ├─ HISTORY ────────────────────────────┤
+│    backspace           In an empty box, take back the last file added       │ │ Nothing changed yet                  │
+│                                                                             │ │                                      │
 │  Move around                                                                │ │                                      │
 │    page up  page down  Scroll the conversation; the mouse wheel too (over   │ │                                      │
 │                        the tabs, it scrolls them)                           │ │                                      │
@@ -28,7 +29,6 @@
 │                        and answers. / searches, { } jump between requests,  │ │                                      │
 │                        [ prints to scrollback, v opens your editor          │ │                                      │
 │    drag                Copy text as you let go; double-click for a word,    │ │                                      │
-│                        triple-click for a line                              │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
                                                                                 │                                      │
 ╭───────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮ │                                      │

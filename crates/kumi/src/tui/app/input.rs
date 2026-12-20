@@ -518,15 +518,15 @@ impl TuiApp {
             {
                 return;
             }
-            // Visiting help or settings leaves the draft and the search exactly where they were.
+            // Keep the current search while visiting help, settings or the attached files.
             let keys = &self.0.keymap;
             let actions = keys.actions(Scope::Box, &chord);
-            if let Some(&id @ ("app.settings" | "app.help")) = actions.first() {
+            if let Some(&id @ ("app.settings" | "app.help" | "composer.files")) = actions.first() {
                 self.act(id);
                 return;
             }
             if actions.is_empty()
-                && ["app.help", "app.settings"]
+                && ["app.help", "app.settings", "composer.files"]
                     .iter()
                     .any(|id| keys.keys(id).iter().any(|pair| matches!(pair, [prefix, _] if prefix == &chord)))
             {
@@ -736,6 +736,7 @@ impl TuiApp {
             }
             "app.background" if self.can().jobs => self.background_now(),
             "app.paste-picture" if self.can().attachments => self.paste_picture(),
+            "composer.files" if self.can().attachments => self.open_files(None),
             // From an empty box while Kumi isn't working; otherwise ctrl+d deletes.
             "app.quit" if self.0.state.borrow().editor.is_empty() && !self.working() => self.quit_from_box("app.quit"),
             "app.stop" => {
@@ -1609,7 +1610,7 @@ impl TuiApp {
         self.0.scheduler.request();
     }
     /// Clipboard capture is asynchronous. Don't send a message without the picture just requested.
-    fn picture_pending(&self) -> bool {
+    pub(super) fn picture_pending(&self) -> bool {
         if !self.0.state.borrow().pasting {
             return false;
         }

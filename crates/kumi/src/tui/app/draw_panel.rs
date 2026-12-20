@@ -101,6 +101,8 @@ impl TuiApp {
         let mut lines: Vec<Line> = vec![];
         let visible = picker.visible();
         let selected = picker.selected();
+        let preview = selected.and_then(|item| item.preview.as_deref()).filter(|_| rows > 1);
+        let rows = rows - usize::from(preview.is_some());
         let inner = width - 4;
         let filter = if !picker.filter.is_empty() {
             Some(filter_label(&picker.filter, inner - 2 - (inner / 3).clamp(8, 14)))
@@ -181,6 +183,13 @@ impl TuiApp {
             }
             let chosen = selected.is_some_and(|s| std::ptr::eq(*item, s));
             let mark = if chosen { "› " } else { "  " };
+            if let Some(path) = item.preview.as_deref().filter(|_| preview.is_none()) {
+                let label = super::files::path_preview(path, inner - 2);
+                let mut line = Line::new(format!("{mark}{label}"), st::ACCENT);
+                line.band = chosen;
+                lines.push(line);
+                continue;
+            }
             let mut line = Line::new(
                 format!("{mark}{}", item.label),
                 if item.inert {
@@ -196,6 +205,9 @@ impl TuiApp {
             line.detail = item.detail.as_ref().filter(|s| !s.is_empty()).map(|s| sp(s, if chosen { st::BRIGHT } else { st::DIM }));
             line.right = right;
             lines.push(line);
+        }
+        if let Some(path) = preview {
+            lines.push(Line::new(super::files::path_preview(path, inner), st::DIM));
         }
         let (top, gap) = position(area.box_top, lines.len());
         let y = top + gap + 1;

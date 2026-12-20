@@ -813,7 +813,18 @@ impl TuiApp {
             }
         } else if busy {
             self.keys_hint(&[(&["app.stop"], "to stop")])
-        } else if state.stash.is_some() && state.editor.is_empty() && state.attachments.is_empty() {
+        } else if !state.attachments.is_empty() {
+            let hint = if state.editor.is_empty() {
+                self.keys_hint(&[(&["composer.files"], "files"), (&[], "type a message")])
+            } else {
+                self.keys_hint(&[(&["composer.files"], "files"), (&["composer.send"], "to send")])
+            };
+            if text_width(&hint) <= width {
+                hint
+            } else {
+                self.keys_hint(&[(&["composer.files"], "files")])
+            }
+        } else if state.stash.is_some() && state.editor.is_empty() {
             self.keys_hint(super::composer::STASH_HINT)
         } else if self.0.voice.is_some() && state.editor.is_empty() {
             self.keys_hint(&[(&["voice.talk"], "to talk")])

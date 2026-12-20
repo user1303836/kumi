@@ -1524,10 +1524,20 @@ impl TuiApp {
             self.0.state.borrow_mut().editor.insert(&typed);
             return Handled::Pass(event);
         }
-        if picker.borrow().filter.is_empty() && text.starts_with('/') {
+        let mut picker = picker.borrow_mut();
+        if picker.options.files {
+            // A path can start with a slash and be much longer than a typical filter.
+            // Clean the whole query in case a secret arrived over several keystrokes.
+            let query = format!("{}{}", picker.filter, text);
+            let clean = self.clean(&query, 32_768);
+            picker.filter.clear();
+            picker.r#type(&clean);
+            return Handled::Kept;
+        }
+        if picker.filter.is_empty() && text.starts_with('/') {
             return Handled::Pass(event);
         }
-        picker.borrow_mut().r#type(&text);
+        picker.r#type(&text);
         Handled::Kept
     }
     fn aside_input(&self, panel: &mut AsidePanel, event: InputEvent) -> Handled {
@@ -2389,7 +2399,11 @@ impl Overlay<TuiApp> for PickPanel {
         app.pick_input(self, event)
     }
     fn draw(&mut self, app: &TuiApp, screen: &mut Screen, area: Area) -> Option<Cursor> {
-        app.draw_pick(screen, area, &self.picker.borrow(), &mut self.window)
+        let mut picker = self.picker.borrow_mut();
+        if picker.options.files {
+            app.refresh_files(&mut picker);
+        }
+        app.draw_pick(screen, area, &picker, &mut self.window)
     }
     /// The list's own words when it has them (a countdown to Kumi's pick, another way to choose).
     fn hint(&self, app: &TuiApp) -> String {
@@ -2425,13 +2439,15 @@ impl Overlay<TuiApp> for PickPanel {
         // Keep useful, complete hints on narrow windows, including with wider remapped keys.
         let mut parts: Vec<(&[&str], &str)> = vec![];
         let tabs = picker.tabs.is_some();
-        if filtered {
+        if filtered && !picker.options.files {
             parts.push((&["list.clear"], "clear"));
         }
         if !filtered || picker.selected().is_some() {
             parts.push((
                 &["list.choose"],
-                if tabs {
+                if picker.options.files {
+                    "remove"
+                } else if tabs {
                     "resume"
                 } else if picker.options.answers {
                     "answer"
@@ -2442,6 +2458,9 @@ impl Overlay<TuiApp> for PickPanel {
             if picker.options.alternate {
                 parts.push((&["list.choose-other"], if tabs { "more" } else { "fallback" }));
             }
+        }
+        if filtered && picker.options.files {
+            parts.push((&["list.clear"], "clear"));
         }
         if tabs {
             parts.push((&["list.next-tab"], "switch"));

@@ -1,7 +1,7 @@
   Kumi  ·  Night Drive                                                  ● Live
 
 
-╭─ Keys and commands ────────────────────────────────────────────── ↓ 87 more ─╮
+╭─ Keys and commands ────────────────────────────────────────────── ↓ 88 more ─╮
 │                                                                              │
 │  Send and steer                                                              │
 │    enter               Send. While Kumi works, it reads your message after   │
@@ -17,12 +17,12 @@
 │                        enter uses the message, esc goes back to your draft   │
 │    ctrl+v              Add the picture on the clipboard to your next         │
 │                        message; files dragged in go with it too              │
+│    f3                  Review attached files and remove one from the draft   │
 │    backspace           In an empty box, take back the last file added        │
 │                                                                              │
 │  Move around                                                                 │
 │    page up  page down  Scroll the conversation; the mouse wheel too (over    │
 │                        the tabs, it scrolls them)                            │
-│    ctrl+home           The start of the conversation                         │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
 ╭────────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮
