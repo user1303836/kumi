@@ -949,9 +949,20 @@ impl Integration for Ableton {
         let outcome = outcome?;
         let refused = guard.take_refusal();
         match outcome.record {
-            Some(record) => {
+            Some(mut record) => {
                 if record.state == ChangeState::Undone {
                     guard.forget(id);
+                } else if record.state == ChangeState::Unsure {
+                    // Serve only sees the record. Keep Live's explanation for the audit
+                    // row, without copying the rest of the transaction into history.
+                    if let Ok(body) = serde_json::from_str::<Value>(&outcome.text) {
+                        if let Some(reason) = body["reason"].as_str().or_else(|| body["message"].as_str()) {
+                            let line = kumi_agent::core::recall::plain(reason, 420);
+                            if !line.is_empty() && !kumi_types::notes::suspect_note(&line) {
+                                record.note = Some(format!("Live didn't confirm the undo. {line}"));
+                            }
+                        }
+                    }
                 }
                 Ok(Ok(record))
             }

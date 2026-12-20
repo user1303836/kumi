@@ -44,6 +44,7 @@ struct Set {
     /// Each applied transaction: what was there before.
     applied: RefCell<HashMap<String, Value>>,
     undos: Cell<usize>,
+    undo_reply: RefCell<Option<Value>>,
     next: Cell<usize>,
     /// Another track sits at the track's place now (Kumi's own restructure, or Live's).
     track_moved: Cell<bool>,
@@ -315,6 +316,11 @@ impl McpEndpoint for Bridge {
         Ok(serde_json::from_value(json!({ "tools": tools })).unwrap())
     }
     async fn call(&self, name: &str, args: JsonObject, _: Signal) -> Result<CallToolResult, RuntimeError> {
+        if name == "live_undo" {
+            if let Some(reply) = self.set.undo_reply.borrow_mut().take() {
+                return Ok(serde_json::from_value(reply).unwrap());
+            }
+        }
         let body = self.set.answer(name, &args);
         Ok(serde_json::from_value(json!({"content": [{"type": "text", "text": body.to_string()}], "structuredContent": body})).unwrap())
     }
@@ -387,6 +393,26 @@ fn state(integration: &Ableton, id: &str) -> ChangeState {
 
 async fn local<F: std::future::Future<Output = ()>>(test: F) {
     tokio::task::LocalSet::new().run_until(test).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unconfirmed_undo_keeps_the_bridges_reason_for_the_audit_row() {
+    local(async {
+        for as_error in [false, true] {
+            let set = Set::new();
+            let integration = live_on(&set, plugin(), false).await;
+            let id = change(&integration, "set_tempo", json!({"tempo":124})).await;
+            let reply = json!({"state":"uncertain","reason":"Live changed the order.\nUndo stopped.","transactionId":"internal"});
+            set.undo_reply
+                .replace(Some(json!({"content":[{"type":"text","text":reply.to_string()}],"isError":as_error,"structuredContent":reply})));
+            let record = integration.guarded_undo(&id, Signal::new()).await.unwrap().unwrap();
+            assert_eq!(record.state, ChangeState::Unsure);
+            let note = record.note.unwrap();
+            assert!(note.contains("Live changed the order. Undo stopped."), "{note}");
+            assert!(!note.contains("internal") && !note.contains('\n'));
+        }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
