@@ -442,7 +442,9 @@ impl ResponsesModel {
         let mut effort =
             nonnull(&opts, "reasoningEffort").or_else(|| call.reasoning.filter(|r| *r != Reasoning::ProviderDefault).map(|r| json!(r)));
         if let (Some(effort_value), Some(efforts)) = (&effort, &cap.efforts) {
-            if !efforts.contains(&effort_value.as_str().unwrap_or("")) {
+            // Keep the SDK's name-based defaults for plain calls. Kumi has already checked a
+            // chosen effort against this provider's listing, which can be newer than the SDK.
+            if opts["forceReasoning"] != true && !efforts.contains(&effort_value.as_str().unwrap_or("")) {
                 warnings.push(warning(
                     "reasoningEffort",
                     format!("{model} only supports the following reasoning efforts: {}", efforts.join(", ")),

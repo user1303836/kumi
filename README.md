@@ -102,6 +102,8 @@ Kumi is free and open source (MIT). You choose the model:
 - **Local:** Ollama, LM Studio or any OpenAI-compatible server such as llama.cpp or vLLM, on hardware that can run a tool-calling model with a long context (Kumi asks for about 57k tokens).
 - **Audio models:** each Mirelo create spends your Mirelo credits, separately from chat, with a per-job credit notice. An API key alone never enables paid use. Self-hosted models have their own hardware costs and licenses.
 
+Use `/effort` to see the reasoning levels available for the model and provider you chose.
+
 </details>
 
 <details>

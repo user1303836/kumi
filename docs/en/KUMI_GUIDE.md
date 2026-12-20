@@ -90,13 +90,13 @@ supported yet.
 released today is there without a Kumi update; typing narrows the list. With no
 model chosen, Kumi uses the first model of the first provider you're signed in
 to (in the order of the table) and says which. `/effort` sets how hard the model
-thinks, from the levels that model offers (`none` to `max`); lower answers
-sooner. Both apply from your next message and are kept for next time. Changing
+thinks. It shows only levels listed for that model by its provider or the
+[models.dev](https://models.dev) catalog. If the list drops your choice, Kumi
+uses the model's default. Both settings apply from your next message and are kept for next time. Changing
 model keeps the conversation, except the earlier model's private reasoning,
 which belongs to that model.
 
-What Kumi knows of each model (its effort levels, whether it can use tools, what
-it takes beside words) comes from its provider's list first, then from
+Other information (whether it can use tools, what it takes beside words) comes from its provider's list first, then from
 [models.dev](https://models.dev)'s catalog, then from its name:
 
 - Models that don't chat (pictures, embeddings, speech) aren't listed.
@@ -1579,7 +1579,7 @@ Kumi keeps everything in `~/.kumi`. `~/.kumi/settings.json` holds:
 | Key | Meaning |
 | --- | --- |
 | `model` | The chosen model, `<provider>/<model>` (`/model`, `kumi model`) |
-| `effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; absent means the model's default (`/effort`) |
+| `effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; choose a listed level with `/effort` or omit for the default |
 | `fast` | `true` asks for the model's faster tier where its provider lists one (`/fast`) |
 | `fallbackModel` | The model that carries on when yours hits its plan's limit or its provider is down, `<provider>/<model>` (ctrl+f in `/model`) |
 | `panelTab` | The Live pane's tab you had open last |
