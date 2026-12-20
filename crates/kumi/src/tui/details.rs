@@ -9,7 +9,7 @@ use kumi_agent::core::export::Part;
 use super::markdown::render_markdown;
 use super::screen::{Rect, Screen};
 use super::style::{palette, Rgb, Style};
-use super::width::{graphemes, text_width};
+use super::width::{graphemes, text_width, truncate_left};
 use super::wrap::{wrap_carried, Carry, Span};
 
 /// A step's input and result show this many lines each; all of it is in the editor's copy (`v`).
@@ -35,6 +35,24 @@ struct Laid {
     rows: Vec<Row>,
     lines: Vec<String>,
     requests: Vec<usize>,
+    /// Rows, lines and request positions before the changing part of the conversation.
+    saved: (usize, usize, usize),
+    /// The end of each live item. Appending a word only rebuilds the last one.
+    live_ends: Vec<(usize, usize, usize)>,
+}
+
+/// Only public information that's already appeared in the conversation.
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct LiveTurn {
+    pub request: String,
+    pub lines: Vec<LiveLine>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum LiveLine {
+    Update(String),
+    Request(String),
+    Step(String),
 }
 
 /// What Kumi's own transcript knows of a finished answer: its words as answers are matched by ([`words_of`]), and its line
@@ -62,8 +80,8 @@ pub struct Match {
 
 pub struct Details {
     parts: Vec<Part>,
-    /// The turn still under way, from Kumi's own transcript (the saved conversation doesn't have it yet): its steps.
-    under_way: Vec<String>,
+    /// The saved conversation doesn't contain the turn still under way.
+    under_way: Option<LiveTurn>,
     /// The finished answers Kumi's own transcript has, oldest first.
     metas: Vec<AnswerMeta>,
     laid: Option<Laid>,
@@ -93,14 +111,44 @@ fn past_cells(text: &str, cells: i32) -> &str {
 }
 
 /// Lays the parts out at one width, row by row, keeping each line's whole text.
-struct Builder {
-    width: i32,
-    rows: Vec<Row>,
-    lines: Vec<String>,
-    requests: Vec<usize>,
-}
+impl Laid {
+    /// Replace just the live rows. Tool events never rewrap earlier answers or their step results.
+    fn show_live(&mut self, live: Option<&LiveTurn>, keep: usize) -> usize {
+        self.live_ends.truncate(keep);
+        let (rows, lines, requests) = self.live_ends.last().copied().unwrap_or(self.saved);
+        self.rows.truncate(rows);
+        self.lines.truncate(lines);
+        self.requests.truncate(requests);
+        let Some(live) = live else {
+            if rows == 0 {
+                self.line(&[span("There's nothing to show yet: ask Kumi something first.", palette::FAINT)], None, 0);
+            }
+            return lines;
+        };
+        if keep == 0 {
+            self.gap();
+            self.requests.push(self.rows.len());
+            let mut title = vec![span("Under way", palette::BRIGHT)];
+            if !live.request.is_empty() {
+                title.push(span(format!(" · {}", live.request), palette::DIM));
+            }
+            self.line(&title, None, 0);
+        }
+        for line in &live.lines[keep..] {
+            match line {
+                LiveLine::Request(text) => self.part(&Part::Request(text.clone()), &mut false),
+                LiveLine::Update(words) => {
+                    for line in words.lines() {
+                        self.line(&[span(line, palette::BRIGHT)], None, 0);
+                    }
+                }
+                LiveLine::Step(step) => self.line(&[span("▸ ", palette::FAINT), span(step, palette::DIM)], None, 0),
+            }
+            self.live_ends.push((self.rows.len(), self.lines.len(), self.requests.len()));
+        }
+        lines
+    }
 
-impl Builder {
     /// A row of a line: a new line where it doesn't carry one on (`carry`), joined to it with a space or nothing where
     /// it does; its own text is what's past its lead.
     fn row(&mut self, spans: Vec<Span>, band: Option<(Rgb, i32)>, carry: Option<Carry>, indent: i32) {
@@ -201,6 +249,8 @@ impl Builder {
 
 impl Details {
     pub fn new(parts: Vec<Part>, under_way: Vec<String>, metas: Vec<AnswerMeta>) -> Details {
+        let under_way = (!under_way.is_empty())
+            .then_some(LiveTurn { lines: under_way.into_iter().map(LiveLine::Step).collect(), ..Default::default() });
         Details { parts, under_way, metas, laid: None, top: 0, query: String::new(), matches: vec![], current: 0 }
     }
 
@@ -235,7 +285,7 @@ impl Details {
 
     fn lay_out(&mut self, width: i32) -> &Laid {
         if self.laid.as_ref().is_none_or(|laid| laid.width != width) {
-            let mut builder = Builder { width, rows: vec![], lines: vec![], requests: vec![] };
+            let mut builder = Laid { width, rows: vec![], lines: vec![], requests: vec![], saved: (0, 0, 0), live_ends: vec![] };
             let mut changes = false;
             let answer_lines = self.answer_lines();
             for (index, part) in self.parts.iter().enumerate() {
@@ -244,20 +294,85 @@ impl Details {
                     builder.line(&[span(line, palette::FAINT)], None, 0);
                 }
             }
-            if self.parts.is_empty() && self.under_way.is_empty() {
-                builder.line(&[span("There's nothing to show yet: ask Kumi something first.", palette::FAINT)], None, 0);
-            }
-            if !self.under_way.is_empty() {
-                builder.gap();
-                builder.line(&[span("Under way", palette::BRIGHT)], None, 0);
-                for step in &self.under_way {
-                    builder.line(&[span("▸ ", palette::FAINT), span(step, palette::DIM)], None, 0);
-                }
-            }
-            let Builder { rows, lines, requests, .. } = builder;
-            self.laid = Some(Laid { width, rows, lines, requests });
+            builder.saved = (builder.rows.len(), builder.lines.len(), builder.requests.len());
+            builder.show_live(self.under_way.as_ref(), 0);
+            self.laid = Some(builder);
+            // Wrapping can change which lines of a long tool result fit. Offsets from the old width
+            // may now land inside a different character, or even on the truncation marker.
+            self.index_matches(0, true);
         }
         self.laid.as_ref().expect("laid out")
+    }
+
+    /// Only the changed suffix needs redacting, layout and search while the answer streams.
+    pub(super) fn show_live(&mut self, request: String, keep: usize, changed: impl Iterator<Item = LiveLine>) {
+        let live = self.under_way.get_or_insert_with(LiveTurn::default);
+        live.request = request;
+        live.lines.truncate(keep);
+        live.lines.extend(changed);
+        if let Some(laid) = &mut self.laid {
+            let first = laid.show_live(self.under_way.as_ref(), keep);
+            self.index_matches(first, true);
+        }
+    }
+
+    /// Include the same redacted, public snapshot in the editor, even on the first turn.
+    pub(super) fn for_editor(&self, saved: &str) -> String {
+        let Some(live) = &self.under_way else { return saved.to_string() };
+        let mut markdown = format!("{saved}\n\n## Under way\n\n");
+        let mut append = |text: &str| {
+            for line in text.lines() {
+                markdown.push_str("    ");
+                markdown.push_str(line);
+                markdown.push('\n');
+            }
+        };
+        append(&live.request);
+        for line in &live.lines {
+            match line {
+                LiveLine::Update(words) | LiveLine::Request(words) => append(words),
+                LiveLine::Step(step) => append(&format!("▸ {step}")),
+            }
+        }
+        markdown
+    }
+
+    /// A completed turn replaces the live rows with its saved steps and answer.
+    pub(super) fn saved(&mut self, parts: Vec<Part>, metas: Vec<AnswerMeta>, width: i32, height: usize) {
+        let visible = self.matches.get(self.current).copied().is_some_and(|selected| {
+            let row = self.row_of(selected, width);
+            (self.top..self.top + height).contains(&row)
+        });
+        self.parts = parts;
+        self.metas = metas;
+        self.under_way = None;
+        self.laid = None;
+        self.lay_out(width);
+        if visible {
+            self.show_match(width, height);
+        }
+    }
+
+    /// Only new or changed lines need searching when live activity arrives. Keep the selected
+    /// occurrence when it still exists, even if another one has just appeared below it.
+    fn index_matches(&mut self, from: usize, preserve: bool) {
+        let previous = self.matches.get(self.current).copied().filter(|_| preserve);
+        self.matches.truncate(self.matches.partition_point(|m| m.line < from));
+        self.current = 0;
+        if self.query.is_empty() {
+            return;
+        }
+        let laid = self.laid.as_ref().expect("search needs the laid out text");
+        let needle = self.query.to_ascii_lowercase();
+        for (line, text) in laid.lines.iter().enumerate().skip(from) {
+            let lower = text.to_ascii_lowercase();
+            self.matches.extend(lower.match_indices(&needle).map(|(start, _)| Match { line, start, end: start + needle.len() }));
+        }
+        let top = laid.rows.get(self.top).map_or(0, |row| row.line);
+        let here = self.matches.partition_point(|m| m.line < top);
+        self.current = previous
+            .and_then(|m| self.matches.binary_search_by_key(&(m.line, m.start), |v| (v.line, v.start)).ok())
+            .unwrap_or(if here < self.matches.len() { here } else { 0 });
     }
 
     /// How many rows the view has at `width`.
@@ -267,27 +382,9 @@ impl Details {
 
     /// Searches every line for `query` (letters in any case), and goes to the first match at or below the top.
     pub fn search(&mut self, query: &str, width: i32) {
+        self.lay_out(width);
         self.query = query.to_string();
-        self.matches.clear();
-        let needle = query.to_ascii_lowercase();
-        let top = self.top;
-        let laid = self.lay_out(width);
-        if needle.is_empty() {
-            return;
-        }
-        let mut matches = vec![];
-        for (line, text) in laid.lines.iter().enumerate() {
-            let hay = text.to_ascii_lowercase();
-            let mut at = 0;
-            while let Some(found) = hay[at..].find(&needle) {
-                let start = at + found;
-                matches.push(Match { line, start, end: start + needle.len() });
-                at = start + needle.len();
-            }
-        }
-        let first_at_top = laid.rows.get(top).map_or(0, |row| row.line);
-        self.current = matches.iter().position(|found| found.line >= first_at_top).unwrap_or(0);
-        self.matches = matches;
+        self.index_matches(0, false);
     }
 
     /// The row a match starts on.
@@ -341,8 +438,8 @@ impl Details {
         let most = self.rows(width).saturating_sub(height);
         self.top = self.top.min(most);
         let (top, current) = (self.top, self.current);
-        let matches = self.matches.clone();
-        let laid = self.lay_out(width);
+        let matches = &self.matches;
+        let laid = self.laid.as_ref().expect("rows laid out above");
         for (index, row) in laid.rows.iter().skip(top).take(height).enumerate() {
             let y = area.y + index as i32;
             if let Some((bg, band)) = row.band {
@@ -354,7 +451,10 @@ impl Details {
             }
             // The matches on this row, over its text: the one gone to in the accent.
             let own = &laid.lines[row.line][row.from..row.from + row.len];
-            for (at, found) in matches.iter().enumerate().filter(|(_, found)| found.line == row.line) {
+            let begin = matches.partition_point(|found| (found.line, found.end) <= (row.line, row.from));
+            for (at, found) in
+                matches.iter().enumerate().skip(begin).take_while(|(_, found)| found.line == row.line && found.start < row.from + row.len)
+            {
                 let (start, end) = (found.start.max(row.from), found.end.min(row.from + row.len));
                 if start >= end {
                     continue;
@@ -371,11 +471,16 @@ impl Details {
         if searching {
             let y = area.y + area.height - 1;
             screen.fill(Rect::new(area.x, y, area.width, 1), &Style::bg(palette::SURFACE));
-            let found =
-                if self.matches.is_empty() { "no match".to_string() } else { format!("{} of {}", self.current + 1, self.matches.len()) };
-            let column = screen.put_in(x, y, "search: ", &Style { bg: Some(palette::SURFACE), ..Style::fg(palette::DIM) }, area);
-            let column = screen.put_in(column, y, &self.query, &Style { bg: Some(palette::SURFACE), ..Style::fg(palette::BRIGHT) }, area);
-            screen.put_in(column, y, &format!(" · {found}"), &Style { bg: Some(palette::SURFACE), ..Style::fg(palette::FAINT) }, area);
+            let (label, found) = match (width >= 28, self.matches.len()) {
+                (true, 0) => ("search: ", " · no match".into()),
+                (true, total) => ("search: ", format!(" · {} of {total}", self.current + 1)),
+                (false, 0) => ("/", " 0".into()),
+                (false, total) => ("/", format!(" {}/{total}", self.current + 1)),
+            };
+            let query = truncate_left(&self.query, (width - text_width(&found) - text_width(label)).max(1));
+            let column = screen.put_in(x, y, label, &Style { bg: Some(palette::SURFACE), ..Style::fg(palette::DIM) }, area);
+            let column = screen.put_in(column, y, &query, &Style { bg: Some(palette::SURFACE), ..Style::fg(palette::BRIGHT) }, area);
+            screen.put_in(column, y, &found, &Style { bg: Some(palette::SURFACE), ..Style::fg(palette::FAINT) }, area);
         }
     }
 
@@ -511,6 +616,20 @@ mod tests {
     }
 
     #[test]
+    fn resizing_reindexes_matches_when_a_tool_result_is_cut_earlier() {
+        let step = Part::Step { label: "Inspect".into(), input: Some(format!("{}\nabx", "x".repeat(260))), result: None };
+        let mut details = Details::new(vec![step], vec![], vec![]);
+        details.search("b", 80);
+        assert_eq!(details.matches.len(), 1);
+        let mut screen = Screen::new(24, 24);
+        // The 'b' would now point into the multi-byte ellipsis on the last row.
+        details.draw(&mut screen, Rect::new(0, 0, 24, 24));
+        assert!(details.matches.is_empty());
+        details.rows(80);
+        assert_eq!(details.matches.len(), 1);
+    }
+
+    #[test]
     fn a_search_finds_words_a_wrap_split_and_marks_them_on_both_rows() {
         let mut details = sample("Use the low end of the kick.");
         // At 12 cells of text the answer wraps between "low" and "end".
@@ -525,7 +644,10 @@ mod tests {
         let first = 3 + text_width("Use the ");
         assert!((first..first + 3).all(|x| lit(x, low)) && !lit(first - 1, low), "low, lit");
         assert!((3..6).all(|x| lit(x, low + 1)) && !lit(6, low + 1), "end, lit");
-        assert!(screen.lines()[39].trim_start().starts_with("search: LOW"), "the search line, cut to the narrow area");
+        assert_eq!(screen.lines()[39].trim(), "/LOW END 1/1");
+        details.search("a longer search than fits", 12);
+        details.draw(&mut screen, Rect::new(0, 0, 17, 40));
+        assert_eq!(screen.lines()[39].trim(), "/…han fits 0");
     }
 
     #[test]

@@ -417,6 +417,8 @@ struct State {
     stream: StreamingText,
     secrets: Vec<String>,
     current: Option<EntryRef>,
+    /// The first answer in the running turn. A steer starts another answer within it.
+    turn_first: Option<u64>,
     used: Used,
     connection: ConnectionState,
     set_name: Option<String>,
@@ -732,6 +734,7 @@ impl State {
             stream: StreamingText::new(&options.secrets),
             secrets: options.secrets.clone(),
             current: None,
+            turn_first: None,
             used: Used::default(),
             connection: if options.mode == "inference-only" { ConnectionState::Disconnected } else { ConnectionState::Connecting },
             set_name: None,
