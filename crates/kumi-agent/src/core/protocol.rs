@@ -291,6 +291,9 @@ requests! {
     ConversationToExport {} -> Option<ConversationToExport>;
     /// What Kumi remembers now: about the producer, and about the open project once it's saved.
     Memory {} -> Option<MemoryView>;
+    /// Save the current project's discussion as a study, or read one locally.
+    KeepStudy {} -> ();
+    ReadStudy { #[serde(default, skip_serializing_if = "Option::is_none")] id: Option<String> } -> String;
     /// What Kumi's searches remember: None without its database.
     Remembered {} -> Option<SearchMemoryStatus>;
     /// What Kumi learned from the producer's own projects, a line each.
@@ -862,6 +865,10 @@ impl Session {
                 answered(request, |op::ConversationToExport {}| async move { Ok(session.conversation_to_export().await) }).await
             }
             Op::Memory(request) => answered(request, |op::Memory {}| async move { session.memory().await }).await,
+            Op::KeepStudy(request) => answered(request, |op::KeepStudy {}| async move { session.keep_conversation_study().await }).await,
+            Op::ReadStudy(request) => {
+                answered(request, |op::ReadStudy { id }| async move { session.read_study(id.as_deref()).await }).await
+            }
             Op::Remembered(request) => answered(request, |op::Remembered {}| async move { Ok(session.remembered().await) }).await,
             Op::Taste(request) => answered(request, |op::Taste {}| async move { session.taste().await }).await,
             Op::ForgetTaste(request) => answered(request, |op::ForgetTaste { id }| async move { session.forget_taste(&id).await }).await,

@@ -119,8 +119,8 @@ impl LiveRenderer {
                 Ok(())
             })
             .await;
-        if started {
-            self.history.stop_everything(self.cleanup()).await;
+        if started && !self.history.stop_everything(self.cleanup()).await {
+            self.stop_unconfirmed(rig, &[]);
         }
         for (_, tap) in &taps {
             link.stop(tap);

@@ -295,6 +295,18 @@ pub const COMMANDS: &[Command] = {
             &["objective"],
             can(|c| c.goal && !c.reads_only),
         ),
+        command("/readonly", "◌", Work, "Inspect without changing the project or capturing audio", &["inspect"], ALWAYS),
+        Command {
+            args: &[arg("action", 1, &[], Completes::Words(&["keep", "show"]))],
+            ..command(
+                "/study",
+                "≡",
+                Work,
+                "Study the project read-only. /study keep saves this conversation and /study show reads the report",
+                &["analyze"],
+                can(|c| c.memory),
+            )
+        },
         command("/memory", "★", Work, "What Kumi remembers", &["notes"], can(|c| c.memory)),
         command("/note", "✎", Work, "Change a note's words: /note <id> <new words>", &[], can(|c| c.change_note)),
         command("/recipes", "≣", Work, "Your saved ways of working", &[], can(|c| c.recipes)),
@@ -595,6 +607,12 @@ pub enum Effect {
     /// `/goal` alone while a goal works: its tab.
     ShowGoal,
     Goal,
+    /// A read-only inspection or a saved study.
+    Inspect,
+    KeepStudy,
+    ShowStudy {
+        id: Option<String>,
+    },
     /// `/loop <what>`: the line goes as a request.
     Loop,
     Undo,
@@ -729,6 +747,19 @@ pub fn run(line: &str, now: &Now) -> Effect {
     }
     if with_words("/goal") && can.goal {
         return Effect::Goal;
+    }
+    if argument(line, "/readonly").is_some() {
+        return Effect::Inspect;
+    }
+    if let Some(words) = argument(line, "/study").filter(|_| can.memory) {
+        return match words.as_str() {
+            "keep" => Effect::KeepStudy,
+            "show" => Effect::ShowStudy { id: None },
+            _ => match argument(&words, "show") {
+                Some(id) => Effect::ShowStudy { id: Some(id) },
+                None => Effect::Inspect,
+            },
+        };
     }
     if with_words("/loop") {
         return Effect::Loop;

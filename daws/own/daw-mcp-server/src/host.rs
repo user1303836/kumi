@@ -8,6 +8,7 @@ use daw_bridge::Daw;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const CLIENT_NAME: &str = concat!("daw-mcp-server/", env!("CARGO_PKG_VERSION"));
@@ -97,6 +98,7 @@ pub struct Host {
     pub(crate) listening_floor: Duration,
     /// Whether each connection's hello asks the bridge to keep the project's id in the project ([`Host::with_keep_identity`]).
     keep_identity: bool,
+    passive: AtomicBool,
 }
 
 /// Which running instance a tool means, when several run.
@@ -186,6 +188,7 @@ impl Host {
             spawn: Spawn::of(daw, kumi_home),
             listening_floor: Duration::ZERO,
             keep_identity: false,
+            passive: AtomicBool::new(false),
         };
         if daw == Daw::Renoise && listening_mode == ListeningMode::Standalone {
             crate::renoise::instruments::sweep_work(&host.paths.root.join("work"), std::time::SystemTime::now());
@@ -213,6 +216,31 @@ impl Host {
     pub fn with_keep_identity(mut self, keep_identity: bool) -> Self {
         self.keep_identity = keep_identity;
         self
+    }
+
+    /// keepIdentity belongs to one bridge connection. Switch that connection in place so
+    /// the same host keeps the undo journal, watches and chosen instance. Only a host
+    /// already started with permission to keep IDs can ever ask for them.
+    pub(crate) async fn set_passive(&self, passive: bool) -> Result<(), String> {
+        if !self.keep_identity || self.passive.load(Ordering::Acquire) == passive {
+            return Ok(());
+        }
+        let mut current = self.current.lock().await;
+        if self.passive.swap(passive, Ordering::AcqRel) == passive {
+            return Ok(());
+        }
+        if let Some(open) = current.take() {
+            let pick = Pick { pid: Some(open.pid), resource: Some(open.resource), started: Some(open.started_ms) };
+            let closed = open.client.is_closed();
+            open.client.close().await;
+            if !closed {
+                self.ensure_connected(&mut current, &pick).await.map_err(|error| match error {
+                    Unconnected::Why(why) => why,
+                    Unconnected::Gone => "The DAW closed while switching project identity access.".into(),
+                })?;
+            }
+        }
+        Ok(())
     }
 
     /// The host keeping its catch-up snapshots in `folder` instead of in the Kumi home's `bridges/<daw>/snapshots`: the
@@ -289,7 +317,15 @@ impl Host {
     /// and the result is None.
     async fn connect(&self, discovery: &Discovery, secret: &daw_bridge::auth::Secret) -> Option<Result<BridgeClient, String>> {
         let address = SocketAddr::from(([127, 0, 0, 1], discovery.port));
-        let client = match BridgeClient::connect_asking(address, secret.clone(), CLIENT_NAME, self.keep_identity, CONNECT_TIMEOUT).await {
+        let client = match BridgeClient::connect_asking(
+            address,
+            secret.clone(),
+            CLIENT_NAME,
+            self.keep_identity && !self.passive.load(Ordering::Acquire),
+            CONNECT_TIMEOUT,
+        )
+        .await
+        {
             Ok(client) => client,
             Err(ConnectError::Io(error)) if (discovery.pid == 0 || self.spawn.is_some()) && no_listener(&error) => {
                 let _ = std::fs::remove_file(self.paths.discovery().join(discovery.file_name()));

@@ -160,6 +160,11 @@ impl LiveRenderer {
             }
         }
         signal.check()?;
+        // Removing even a newly loaded device must be inside a Live undo step. An older
+        // bridge without that operation cannot safely take the device back (#1101).
+        if link.is_some() && ["live_undo", "live_undo_step_begin", "live_undo_step_end"].iter().any(|name| !self.connection().has(name)) {
+            return Err(observation("This bridge can't safely remove Kumi Ears. Update the bridge and restart Live before listening."));
+        }
         Ok(link)
     }
     pub(super) async fn lom_track_path(&self, track: &str, signal: Signal) -> Result<String, RuntimeError> {
@@ -344,7 +349,10 @@ impl LiveRenderer {
             rig.notes.push("Kumi's listening device may still be first on Main's chain: delete it in Live.".into());
         }
     }
-    pub(super) async fn remove_taps(&self, rig: &mut Rig) {
+    /// Only the listening devices, never an earlier clip copy. An uncertain undo stops
+    /// the listen. Leave its history intact and don't try to undo the same load twice.
+    pub(super) async fn remove_taps(&self, rig: &mut Rig) -> bool {
+        let before = rig.notes.len();
         self.remove_before_main(rig, self.cleanup()).await;
         let cleanup = self.cleanup();
         let loads: Vec<_> = rig
@@ -354,17 +362,13 @@ impl LiveRenderer {
             .cloned()
             .collect();
         for id in loads.iter().rev() {
-            // A device Live wouldn't take back stays the rig's: closing it tries again, and says so if it can't.
-            if matches!(self.history.undo(id, cleanup.clone(), false).await, Ok(undone) if !undone.is_error) {
-                self.history.entries.borrow_mut().shift_remove(id);
-                if let Some(at) = rig.steps.iter().position(|step| step == id) {
-                    rig.steps.remove(at);
-                }
+            if let Some(warning) = self.take_back(id, cleanup.clone(), false).await {
+                rig.failed_undo.push(id.clone());
+                rig.notes.push(warning);
             }
         }
-        if let Some(ears) = &mut rig.ears {
-            ears.taps.clear();
-        }
+        rig.steps.retain(|id| !loads.contains(id));
+        rig.notes.len() == before
     }
     /// Kumi's own takes in its folder (see `prune_takes`).
     /// The plugin host's per-call scratch goes with its call, so it isn't pruned.

@@ -20,6 +20,9 @@ pub(super) fn kumi_recording(file: &std::path::Path, tracks: &[String]) -> bool 
 
 impl LiveRenderer {
     pub(super) async fn render_pass(self: &Rc<Self>, rig: &mut Rig, signal: Signal) -> Result<IndexMap<String, Render>, RuntimeError> {
+        if rig.stop_uncertain {
+            return Err(observation("Stop recording in Live before trying another listen."));
+        }
         // A pass writes each take before it's read: with too little room for them, it's refused before Live plays.
         if let Some(why) = self.no_room_for(rig).await {
             return Err(observation(why));
@@ -30,6 +33,9 @@ impl LiveRenderer {
         }
         if rig.ears.is_some() {
             return self.ears_pass(rig, signal).await;
+        }
+        if rig.scratch.len() > rig.sources.len() {
+            return Err(observation("A recording track could not be set up. End this listen before recording."));
         }
         let tempo = self.pass_tempo(rig)?;
         let mut lap_at = now_ms();
@@ -51,15 +57,18 @@ impl LiveRenderer {
             .quietly(None, async {
                 // Main stays as the producer has it: they hear the pass as Kumi does.
                 if !rig.noted {
-                    self.note_render(rig);
+                    self.note_render(rig)?;
                 }
-                let tracks = self.rows("track", json!({"fields":["name","armed"]}), signal.clone()).await?;
+                let tracks = self.rows("track", json!({"fields":["name","armed","objectIdentity"]}), signal.clone()).await?;
                 lap("tracks read");
                 let mut indices = vec![];
                 for source in &rig.sources {
-                    let index = tracks
-                        .iter()
-                        .position(|track| track.get("name").and_then(Value::as_str) == Some(&source.scratch))
+                    let mut found =
+                        tracks.iter().enumerate().filter(|(_, track)| track.get("name").and_then(Value::as_str) == Some(&source.scratch));
+                    let index = found
+                        .next()
+                        .filter(|_| found.next().is_none())
+                        .map(|(index, _)| index)
                         .filter(|index| tracks[*index].get("ref").is_some_and(Value::is_string))
                         .ok_or_else(|| observation(format!("Kumi's render track “{}” is gone.", source.scratch)))?;
                     indices.push(index);
@@ -77,8 +86,19 @@ impl LiveRenderer {
                     {
                         continue;
                     }
+                    let identity = track
+                        .get("objectIdentity")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(|| observation("Live couldn't identify an armed track. Kumi won't disarm it to listen."))?;
+                    if !rearm.iter().any(|p| p.identity == identity) {
+                        rearm.push(super::rig::Arm {
+                            identity: identity.into(),
+                            name: track.get("name").and_then(Value::as_str).unwrap_or("track").into(),
+                            lease: self.connection().lease.get(),
+                        });
+                    }
                     self.step("set_routing", json!({"trackRef":track["ref"],"arm":false}), signal.clone()).await?;
-                    rearm.push(track["ref"].as_str().unwrap().to_owned());
                 }
                 let destination = refs.first().ok_or_else(|| RuntimeError::plain("Cannot read properties of undefined (reading 'ref')"))?;
                 let mut record = object(json!({"action":"start","lane":"arrangement","destinationTrackRef":destination.get("ref")}));
@@ -158,11 +178,11 @@ impl LiveRenderer {
                         self.step("record", json!({"action":"stop","lane":"arrangement"}), signal.clone()).await?;
                         lap("record stop");
                     } else {
-                        rig.hold.as_mut().unwrap().recording = false;
                         // Nothing here waits on stopping the recording, as the line above does: Live shows the take only once
                         // it has stopped playing, a moment after it's asked, and till then a clip read here finds none, or the
                         // pass before's.
                         self.stopped_playing(signal.clone()).await?;
+                        rig.hold.as_mut().unwrap().recording = false;
                         lap("stopped");
                     }
                     started = false;
@@ -234,24 +254,20 @@ impl LiveRenderer {
             .await;
         let cleanup = self.cleanup();
         if started {
-            self.history.stop_everything(cleanup.clone()).await;
-            if let Some(held) = &mut rig.hold {
+            if !self.history.stop_everything(cleanup.clone()).await {
+                self.stop_unconfirmed(rig, &rearm);
+            } else if let Some(held) = &mut rig.hold {
                 held.recording = false;
             }
         }
-        if !held || result.is_err() {
-            for reference in rearm.drain(..) {
-                if self
-                    .history
-                    .quietly(None, self.step("set_routing", json!({"trackRef":reference,"arm":true}), cleanup.clone()))
-                    .await
-                    .is_err()
-                {
-                    rig.notes.push("A track Kumi disarmed to render may still be disarmed; arm it again in Live.".into());
-                }
+        if !rig.stop_uncertain {
+            if let Some(hold) = rig.hold.as_mut() {
+                // A goal holds the record arms until close_rig verifies playback
+                // and recording have both stopped, even if reading this take failed.
+                hold.rearm = rearm;
+            } else {
+                self.rearm(rearm, cleanup, &mut rig.notes).await;
             }
-        } else {
-            rig.hold.as_mut().unwrap().rearm = rearm;
         }
         if std::env::var("KUMI_TIMING").is_ok_and(|s| !s.is_empty()) {
             eprintln!("[render pass · {} sources{}] {} ms", rig.sources.len(), if held { " · held" } else { "" }, laps.join(" · "));
@@ -291,12 +307,13 @@ impl LiveRenderer {
     async fn stopped_playing(&self, signal: Signal) -> Result<(), RuntimeError> {
         for _ in 0..40 {
             let set = self.rows("set", json!({"fields":["playing"]}), signal.clone()).await?;
-            if set.first().and_then(|set| set.get("playing")) != Some(&Value::Bool(true)) {
-                break;
+            match set.first().and_then(|set| set.get("playing")).and_then(Value::as_bool) {
+                Some(false) if set.len() == 1 => return Ok(()),
+                Some(true) => delay(50., signal.clone()).await?,
+                _ => break,
             }
-            delay(50., signal.clone()).await?;
         }
-        Ok(())
+        Err(observation("Live didn't confirm that playback stopped. Kumi couldn't verify the take."))
     }
 
     /// Why a pass can't go ahead for lack of disk, when it can't. Kumi's own folder holds every take; a record pass's

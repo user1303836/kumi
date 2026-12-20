@@ -2357,6 +2357,7 @@ struct SearchRig {
     put_back_says: Option<&'static str>,
     /// A generation fails.
     fails: bool,
+    stop_failed: bool,
     kept_only: Option<String>,
 }
 impl SearchRig {
@@ -2374,6 +2375,7 @@ impl SearchRig {
             keep_says: "Kumi · Goal best",
             put_back_says: None,
             fails: false,
+            stop_failed: false,
             kept_only: None,
         }
     }
@@ -2459,6 +2461,12 @@ impl GoalRig for SearchRig {
         self.cleanup.borrow_mut().push("close".into());
         Ok(vec![])
     }
+    async fn check_stopped(&self) -> Result<(), RuntimeError> {
+        if self.stop_failed {
+            return Err(RuntimeError::plain("Recording may still be running."));
+        }
+        Ok(())
+    }
     async fn put_back(&self, signal: Signal) -> Vec<String> {
         assert!(!signal.is_cancelled());
         self.cleanup.borrow_mut().push("put back".into());
@@ -2520,6 +2528,24 @@ local_test!(goal_reaches_target_cleans_in_order_keeps_best_and_lesson, {
     assert_eq!(h.session.lessons().await.unwrap().len(), 1);
     h.session.close().await.unwrap();
     assert_eq!(store.load("unsaved").await.unwrap().unwrap().status, GoalRun::Done);
+});
+local_test!(an_unconfirmed_stop_blocks_followup_writes_after_a_score_and_before_a_structural_change, {
+    for leap in [false, true] {
+        let mut raw = SearchRig::new(if leap { vec![55., 60., 96.] } else { vec![96.] });
+        raw.structural = leap;
+        raw.stop_failed = true;
+        let rig = Rc::new(raw);
+        let h = goal_harness(rig.clone(), true, |_| {});
+        h.session.start().await.unwrap();
+        h.session.submit("/loop match the reference", None).await.unwrap();
+        assert_eq!(*rig.cleanup.borrow(), ["close"]);
+        assert_eq!(h.record.calls.borrow().len(), 1);
+        let status = h.session.goal_status().unwrap();
+        assert_eq!(status.state, GoalPhase::Paused);
+        assert!(status.best_track.is_none());
+        assert!(h.notice("Recording may still be running."));
+        h.session.close().await.unwrap();
+    }
 });
 local_test!(the_end_of_a_goal_is_told_to_the_next_turn_too, {
     let mut raw = SearchRig::new(vec![96.]);
