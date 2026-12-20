@@ -1,7 +1,7 @@
 //! Conversation rows and timed repeated-step folding.
 use super::{
     activity::{activity_of, blend, blend_steps, Activity},
-    markdown::{render_markdown_with, MarkdownCache},
+    markdown::{render_markdown, render_markdown_with, MarkdownCache, MarkdownRow},
     style::{palette, theme, Rgb, Style},
     width::text_width,
     wrap::{wrap_carried, Carry, Span},
@@ -19,6 +19,10 @@ use std::{
 #[serde(rename_all = "camelCase")]
 pub struct Step {
     pub id: String,
+    /// Byte offset in the answer's sanitized words when this step started. A conversation kept as words
+    /// alone has no such timing, so its steps stay together after the words.
+    #[serde(skip)]
+    pub after: Option<usize>,
     pub tool: Option<String>,
     pub label: String,
     pub state: StepState,
@@ -272,8 +276,21 @@ fn fold_span(extra: usize) -> f64 {
     FOLD_FADE_MS + extra as f64 * 70f64.min(380. / extra.max(1) as f64)
 }
 fn alike(a: &Step, b: &Step) -> bool {
-    a.label == b.label && a.state == b.state && a.state != StepState::Running
+    a.after == b.after && a.label == b.label && a.state == b.state && a.state != StepState::Running
 }
+
+/// A model can speak before a group of calls and again after them. Keep those breaks in the conversation
+/// and in terminal scrollback, even if the provider doesn't put a newline between its replies.
+fn rounds<'a>(text: &'a str, steps: &'a [Step]) -> impl Iterator<Item = (&'a str, &'a [Step])> {
+    let mut start = 0;
+    steps.chunk_by(|a, b| a.after == b.after).chain([&[][..]]).map(move |group| {
+        let end = group.first().and_then(|step| step.after).unwrap_or(text.len());
+        let words = &text[start..end];
+        start = end;
+        (words, group)
+    })
+}
+
 pub fn fold_steps(steps: &mut [Step], now: f64) -> bool {
     let mut changed = false;
     let mut start = 0;
@@ -404,6 +421,13 @@ pub fn entry_rows(entry: &Entry, width: i32, now: f64) -> Vec<Row> {
 /// `entry_rows`, with an answer's Markdown kept in `markdown` between calls, so a streaming answer renders only its
 /// last line again.
 pub fn entry_rows_with(entry: &Entry, width: i32, now: f64, markdown: &mut MarkdownCache) -> Vec<Row> {
+    entry_rows_cached(entry, width, now, markdown, &mut HashMap::new())
+}
+
+/// The text of an earlier update no longer changes. Keep its rows by byte range until the answer finishes.
+type Updates = HashMap<(usize, usize), Vec<MarkdownRow>>;
+
+fn entry_rows_cached(entry: &Entry, width: i32, now: f64, markdown: &mut MarkdownCache, updates: &mut Updates) -> Vec<Row> {
     let inner = width.max(1);
     match entry {
         Entry::User { text } => {
@@ -488,60 +512,78 @@ pub fn entry_rows_with(entry: &Entry, width: i32, now: f64, markdown: &mut Markd
             .collect(),
         Entry::Assistant { text, steps, status, elapsed_ms, started_at, thinking, footer } => {
             let mut rows = vec![];
-            if !text.is_empty() {
-                let streaming = *status == AnswerStatus::Running;
-                for r in render_markdown_with(text.trim_end_matches('\n'), inner, &style(palette::TEXT), markdown, streaming) {
-                    rows.push(Row {
-                        spans: r.spans,
-                        band: r.bg.map(|bg| Band { bg, width: inner + 2 }),
-                        carry: r.carry,
-                        ..Default::default()
-                    });
-                }
-            }
-            // The model thinking between steps, its headline on a row of its own under them, as a step at work.
+            // Keep the latest words at the bottom, where the conversation follows them, even after a long
+            // stretch of tools. Only the last reply is still streaming and needs its Markdown cache.
             let thinking = thinking
                 .as_ref()
                 .filter(|_| *status == AnswerStatus::Running && !steps.iter().any(|step| step.state == StepState::Running));
-            if !steps.is_empty() || thinking.is_some() {
-                if !rows.is_empty() {
+            let mut header = true;
+            for (words, calls) in rounds(text, steps) {
+                if !words.trim().is_empty() {
+                    if !rows.is_empty() {
+                        rows.push(Row::default());
+                    }
+                    let reply = words.trim_matches('\n');
+                    let rendered = match calls.first().and_then(|step| step.after) {
+                        Some(end) => updates
+                            .entry((end, words.len()))
+                            .or_insert_with(|| render_markdown(reply, inner, &style(palette::TEXT)))
+                            .clone(),
+                        None => render_markdown_with(reply, inner, &style(palette::TEXT), markdown, *status == AnswerStatus::Running),
+                    };
+                    for r in rendered {
+                        rows.push(Row {
+                            spans: r.spans,
+                            band: r.bg.map(|bg| Band { bg, width: inner + 2 }),
+                            carry: r.carry,
+                            ..Default::default()
+                        });
+                    }
+                }
+                if calls.is_empty() && thinking.is_none() {
+                    break;
+                }
+                if !words.is_empty() && !rows.is_empty() {
                     rows.push(Row::default());
                 }
-                if *status == AnswerStatus::Running {
-                    rows.push(Row {
-                        spans: vec![span("▾ ", palette::FAINT), span("working", palette::DIM)].into(),
-                        live: Some(LiveRow::Header { label: "working".into(), since: *started_at }),
-                        ..Default::default()
-                    });
-                } else {
-                    let mut spans = vec![
-                        span("▾ ", palette::FAINT),
-                        span(format!("{} {}", steps.len(), if steps.len() == 1 { "step" } else { "steps" }), palette::DIM),
-                    ];
-                    // (the answer's own line under it says its time, when it has one)
-                    if let Some(ms) = elapsed_ms.filter(|_| footer.is_none() || *status != AnswerStatus::Done) {
-                        spans.push(span(format!(" · {}", seconds(ms)), palette::FAINT));
+                if header {
+                    header = false;
+                    if *status == AnswerStatus::Running {
+                        rows.push(Row {
+                            spans: vec![span("▾ ", palette::FAINT), span("working", palette::DIM)].into(),
+                            live: Some(LiveRow::Header { label: "working".into(), since: *started_at }),
+                            ..Default::default()
+                        });
+                    } else {
+                        let mut spans = vec![
+                            span("▾ ", palette::FAINT),
+                            span(format!("{} {}", steps.len(), if steps.len() == 1 { "step" } else { "steps" }), palette::DIM),
+                        ];
+                        // (the answer's own line under it says its time, when it has one)
+                        if let Some(ms) = elapsed_ms.filter(|_| footer.is_none() || *status != AnswerStatus::Done) {
+                            spans.push(span(format!(" · {}", seconds(ms)), palette::FAINT));
+                        }
+                        rows.push(row(spans));
                     }
-                    rows.push(row(spans));
                 }
-                rows.extend(step_rows(steps, now));
-                if let Some(thinking) = thinking {
-                    rows.push(Row {
-                        spans: vec![
-                            span("│ ", palette::RULE),
-                            span(" ", palette::ACCENT),
-                            span(format!(" {}", thinking.headline), palette::DIM),
-                        ]
-                        .into(),
-                        live: Some(LiveRow::Step {
-                            activity: Activity::Think,
-                            since: thinking.since,
-                            label: thinking.headline.clone(),
-                            doing: None,
-                        }),
-                        ..Default::default()
-                    });
-                }
+                rows.extend(step_rows(calls, now));
+            }
+            if let Some(thinking) = thinking {
+                rows.push(Row {
+                    spans: vec![
+                        span("│ ", palette::RULE),
+                        span(" ", palette::ACCENT),
+                        span(format!(" {}", thinking.headline), palette::DIM),
+                    ]
+                    .into(),
+                    live: Some(LiveRow::Step {
+                        activity: Activity::Think,
+                        since: thinking.since,
+                        label: thinking.headline.clone(),
+                        doing: None,
+                    }),
+                    ..Default::default()
+                });
             }
             if *status == AnswerStatus::Stopped {
                 rows.push(row(vec![span("stopped", palette::FAINT)]));
@@ -948,6 +990,7 @@ struct Cache {
     theme: &'static str,
     /// Shared with each layout made from it: a frame borrows these, it doesn't copy them.
     rows: Rc<[Row]>,
+    updates: Updates,
     moving: bool,
 }
 /// The transcript laid out at one width: each entry's rows as cached, after an empty row once any came before.
@@ -973,9 +1016,43 @@ pub struct EntryState {
     /// Its place in the order entries came in, whatever `insert_before` does to their indices.
     pub id: u64,
     revision: Cell<u64>,
+    /// The last reply, for /copy, question choices and notifications. Quiet calls separate replies too.
+    reply_start: Cell<usize>,
     cache: RefCell<Option<Cache>>,
     /// An answer's Markdown as rendered so far: a streaming answer renders only its last line again.
     markdown: RefCell<MarkdownCache>,
+}
+impl EntryState {
+    /// Append one sanitized chunk. An offset marks the boundary the stream held across a tool call.
+    pub(super) fn append_reply(&self, words: &mut String, steps: &mut [Step], (chunk, split): (String, Option<usize>)) {
+        if let Some(at) = split {
+            // A prefix held back while it might be a secret still belongs before the steps.
+            let before = words.len();
+            words.push_str(&chunk[..at]);
+            for step in steps.iter_mut().rev().take_while(|step| step.after == Some(before)) {
+                step.after = Some(words.len());
+            }
+            if at == chunk.len() {
+                return;
+            }
+            if !words.is_empty() {
+                words.push_str("\n\n");
+            }
+            self.reply_start.set(words.len());
+            words.push_str(&chunk[at..]);
+        } else {
+            words.push_str(&chunk);
+        }
+    }
+
+    pub(super) fn last_reply<'a>(&self, text: &'a str) -> &'a str {
+        let last = text[self.reply_start.get()..].trim_start_matches('\n');
+        if last.trim().is_empty() {
+            text
+        } else {
+            last
+        }
+    }
 }
 impl Deref for EntryState {
     type Target = RefCell<Entry>;
@@ -1003,6 +1080,7 @@ impl Transcript {
             entry: RefCell::new(entry),
             id: self.next_id,
             revision: Cell::new(0),
+            reply_start: Cell::new(0),
             cache: RefCell::new(None),
             markdown: RefCell::new(MarkdownCache::default()),
         });
@@ -1067,12 +1145,20 @@ impl Transcript {
         let mut cached = entry.cache.borrow_mut();
         if cached.as_ref().is_none_or(|c| c.width != width || c.revision != revision || c.theme != drawn_in || moving || c.moving) {
             self.laid_out += 1;
-            let rows = entry_rows_with(&entry.borrow(), width, now, &mut entry.markdown.borrow_mut());
+            let mut updates = match cached.as_mut() {
+                Some(last) if last.width == width && last.theme == drawn_in => std::mem::take(&mut last.updates),
+                _ => {
+                    *entry.markdown.borrow_mut() = MarkdownCache::default();
+                    Updates::new()
+                }
+            };
+            let rows = entry_rows_cached(&entry.borrow(), width, now, &mut entry.markdown.borrow_mut(), &mut updates);
             // The kept lines serve while the answer streams; a settled answer's rows are the cache above.
             if !matches!(&*entry.borrow(), Entry::Assistant { status: AnswerStatus::Running, .. }) {
                 *entry.markdown.borrow_mut() = MarkdownCache::default();
+                updates = Updates::new();
             }
-            *cached = Some(Cache { width, revision, theme: drawn_in, rows: rows.into(), moving });
+            *cached = Some(Cache { width, revision, theme: drawn_in, rows: rows.into(), updates, moving });
         }
         cached.as_ref().unwrap().rows.clone()
     }
@@ -1116,24 +1202,26 @@ pub fn printed(entries: &[EntryRef], most: usize, plain: bool) -> String {
                 }
             }
             Entry::Assistant { text, steps, status, .. } => {
-                if !text.trim().is_empty() {
-                    out.push_str(&format!("{}\n", text.trim_end()));
-                }
-                let mut start = 0;
-                while start < steps.len() {
-                    let mut end = start + 1;
-                    while end < steps.len() && alike(&steps[start], &steps[end]) {
-                        end += 1;
+                for (text, steps) in rounds(text, steps) {
+                    if !text.trim().is_empty() {
+                        out.push_str(&format!("{}\n", text.trim_end()));
                     }
-                    let step = &steps[start];
-                    let glyph = match step.state {
-                        StepState::Done => done,
-                        StepState::Error => failed,
-                        StepState::Running => running,
-                    };
-                    let count = if end - start > 1 { format!(" {times}{}", end - start) } else { String::new() };
-                    out.push_str(&format!("\x1b[2m  {glyph} {}{count}\x1b[22m\n", step.label));
-                    start = end;
+                    let mut start = 0;
+                    while start < steps.len() {
+                        let mut end = start + 1;
+                        while end < steps.len() && alike(&steps[start], &steps[end]) {
+                            end += 1;
+                        }
+                        let step = &steps[start];
+                        let glyph = match step.state {
+                            StepState::Done => done,
+                            StepState::Error => failed,
+                            StepState::Running => running,
+                        };
+                        let count = if end - start > 1 { format!(" {times}{}", end - start) } else { String::new() };
+                        out.push_str(&format!("\x1b[2m  {glyph} {}{count}\x1b[22m\n", step.label));
+                        start = end;
+                    }
                 }
                 match status {
                     AnswerStatus::Stopped => out.push_str("\x1b[2mstopped\x1b[22m\n"),

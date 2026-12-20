@@ -883,7 +883,7 @@ async fn a_saved_model_its_provider_no_longer_lists_is_said_in_one_line() {
 }
 #[tokio::test]
 async fn model_listing_choosing_effort_and_auth_advice() {
-    tokio::task::LocalSet::new().run_until(async{let f=Fixture::new(false,false,None,None,Some(FakeModels::catalog()));flush().await;f.input.write("/model\n/model openai-codex\n/model openai-codex/gpt-6-luna\n/effort low\n/effort turbo\n/logout openai-codex\n");flush().await;f.emit(json!({"type":"error","message":"Not signed in to Anthropic: add its API key with /login (or set ANTHROPIC_API_KEY).","kind":"auth","provider":"anthropic"}));f.input.end();f.quit().await;let text=f.text();for want in ["Kumi · openai-codex/gpt-6-astra","[model] openai-codex/gpt-6-astra. List a provider's with /model <provider> (openai-codex)","[model] openai-codex: gpt-6-astra, gpt-6-luna","[model] openai-codex/gpt-6-luna from the next answer on.","[effort] low.","[effort] Choose one of none, minimal, low, medium, high, xhigh, max or default.","login anthropic"]{assert!(text.contains(want),"{text}");}assert!(!text.contains("no longer offers"),"{text}");assert_eq!(*f.models.calls.borrow(),["list:openai-codex","list:openai-codex","choose:openai-codex/gpt-6-luna","effort:low","signout:openai-codex"]);}).await;
+    tokio::task::LocalSet::new().run_until(async{let f=Fixture::new(false,false,None,None,Some(FakeModels::catalog()));flush().await;f.input.write("/model\n/model openai-codex\n/model openai-codex/gpt-6-luna\n/effort low\n/effort\n/effort max\n/effort turbo\n/logout openai-codex\n");flush().await;f.emit(json!({"type":"error","message":"Not signed in to Anthropic: add its API key with /login (or set ANTHROPIC_API_KEY).","kind":"auth","provider":"anthropic"}));f.input.end();f.quit().await;let text=f.text();for want in ["Kumi · openai-codex/gpt-6-astra","[model] openai-codex/gpt-6-astra. List a provider's with /model <provider> (openai-codex)","[model] openai-codex: gpt-6-astra, gpt-6-luna","[model] openai-codex/gpt-6-luna from the next answer on.","[effort] low.","[effort] low. Choose one of low, medium or default.","[effort] Choose one of low, medium or default.","login anthropic"]{assert!(text.contains(want),"{text}");}assert!(!text.contains("no longer offers"),"{text}");assert_eq!(f.models.calls.borrow().iter().filter(|call| !call.starts_with("list:")).collect::<Vec<_>>(),["choose:openai-codex/gpt-6-luna","effort:low","signout:openai-codex"]);}).await;
 }
 #[tokio::test]
 async fn memory_and_library_learning_taste_are_listed_and_forgotten() {
@@ -1411,7 +1411,7 @@ async fn plain_mode_answers_every_command_the_table_offers_its_session() {
             let text = f.text();
             assert!(!text.contains("Unknown command"), "{text}");
             let submitted: Vec<String> = f.control.calls.borrow().iter().filter(|call| call.starts_with("submit:")).cloned().collect();
-            assert_eq!(submitted, ["submit:/loop"], "{text}");
+            assert_eq!(submitted, ["submit:/loop", "submit:/readonly", "submit:/study"], "{text}");
             // /help says a line each, so its last line comes whole: the keys and how to sign in.
             let help: Vec<&str> = text.lines().filter(|line| line.starts_with("[help] ")).collect();
             assert!(help.len() >= 25 && help.iter().all(|line| line.chars().count() < 300), "{help:#?}");

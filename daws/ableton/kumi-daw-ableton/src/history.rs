@@ -618,6 +618,11 @@ impl LiveChanges {
                 read.get("items").and_then(Value::as_array).and_then(|a| a.first()).filter(|v| !v.is_null()).unwrap_or(&json!({})),
             )?;
             let transport = context::object(playback.get("transport").filter(|v| !v.is_null()).unwrap_or(&json!({})))?;
+            // Missing playback state is not evidence that recording stopped. A
+            // failed listen may use this answer to decide whether it can rearm.
+            if ["playing", "sessionRecord", "arrangementRecord"].iter().any(|key| transport.get(*key).is_none_or(|v| !v.is_boolean())) {
+                return Ok(false);
+            }
             let mut targets = IndexSet::new();
             for key in ["firedTargets", "playingTargets"] {
                 for target in playback.get(key).and_then(Value::as_array).into_iter().flatten() {
@@ -645,7 +650,7 @@ impl LiveChanges {
                 return Ok(true);
             }
             let result=self.connection.call(EMERGENCY_STOP,object(json!({"confirmation":"emergency-stop","expectedTargets":targets,"expectedRecording":recording,"idempotencyKey":uuid::Uuid::new_v4().to_string()})),signal.clone()).await?;
-            if result.is_error != Some(true) {
+            if result.is_error != Some(true) && context::payload(&result)?.get("stopped") == Some(&Value::Bool(true)) {
                 return Ok(true);
             }
         }

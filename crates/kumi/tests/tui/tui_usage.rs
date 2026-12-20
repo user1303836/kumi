@@ -90,6 +90,61 @@ case!(a_think_after_a_step_has_its_own_headline_and_time, async {
     h.close().await;
 });
 
+case!(updates_and_the_answer_stay_in_order_even_after_the_steps_fill_the_screen, async {
+    let copied = Rc::new(RefCell::new(String::new()));
+    let copy = copied.clone();
+    let h = Harness::with(76, 16, Rc::new(Control::default()), move |o| {
+        o.copy = Some(Rc::new(move |text| {
+            *copy.borrow_mut() = text.to_owned();
+            true
+        }));
+    });
+    h.start().await;
+    h.connect();
+    asked(&h, "balance the drums").await;
+    h.emit(json!({"type":"text","text":"I'll check the levels."}));
+    for id in 0..16 {
+        let name = if id % 2 == 0 { "live_discover" } else { "listen" };
+        h.emit(json!({"type":"tool-start","id":id.to_string(),"name":name}));
+        h.emit(json!({"type":"tool-end","id":id.to_string(),"name":name,"isError":false,"elapsedMs":1000}));
+    }
+    let before = h.screen();
+    assert!(has(&before, "16 steps"), "{}", before.join("\n"));
+    h.emit(json!({"type":"text","text":"The **snare** peaks first."}));
+    h.has("The snare peaks first.");
+    h.emit(json!({"type":"tool-start","id":"last","name":"live_discover"}));
+    h.emit(json!({"type":"tool-end","id":"last","name":"live_discover","isError":false,"elapsedMs":220}));
+    h.emit(json!({"type":"text","text":"I brought the snare "}));
+    h.emit(json!({"type":"text","text":"down 2 dB."}));
+    h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":37000}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    let lines = h.screen().join("\n");
+    let update = lines.find("The snare peaks first.").unwrap();
+    let step = lines.rfind("looked at your Set").unwrap();
+    let answer = lines.find("I brought the snare down 2 dB.").unwrap();
+    assert!(update < step && step < answer && !lines.contains("working"), "{lines}");
+    h.type_text("/copy\r").await;
+    assert_eq!(&*copied.borrow(), "I brought the snare down 2 dB.");
+    // Even calls the screen doesn't list separate the model's replies. A secret held by the
+    // streaming redactor across that break stays out of both replies.
+    asked(&h, "find the bass").await;
+    h.emit(json!({"type":"text","text":"Looking for private-"}));
+    h.emit(json!({"type":"tool-start","id":"find","name":"find_tools"}));
+    h.emit(json!({"type":"tool-end","id":"find","name":"find_tools","isError":false,"elapsedMs":20}));
+    h.emit(json!({"type":"text","text":"token\n\nBass is on track 3."}));
+    h.emit(json!({"type":"tool-start","id":"note","name":"remember"}));
+    h.emit(json!({"type":"tool-end","id":"note","name":"remember","isError":false,"elapsedMs":20}));
+    h.emit(json!({"type":"text","text":"\n"}));
+    h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":2150}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.has("Looking for [redacted]");
+    h.has("Bass is on track 3.");
+    assert!(!has(&h.screen(), "private-") && !has(&h.screen(), "find_tools"));
+    h.type_text("/copy\r").await;
+    assert_eq!(&*copied.borrow(), "Bass is on track 3.");
+    h.close().await;
+});
+
 case!(the_context_meter_shows_from_half_full_or_as_set, async {
     for (meter, input, shown) in [
         (ContextMeter::Auto, 81_000., None),

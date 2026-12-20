@@ -149,7 +149,9 @@ pub(crate) async fn connect_when_daw_answers<F, A, O, B, W, R, S>(
     R: std::future::Future<Output = Option<String>>,
     S: Reconnect + ?Sized,
 {
-    let mut began = Some(std::time::Instant::now());
+    // Deadlines and sleeps must advance on the same clock, including in paused tests.
+    use tokio::time::Instant;
+    let mut began = Some(Instant::now());
     let open = live_open().await;
     let absent = absent.filter(|_| !told && !open);
     // Told what to do already (restart Live, when it runs another version of the bridge): nothing more to say until
@@ -166,14 +168,13 @@ pub(crate) async fn connect_when_daw_answers<F, A, O, B, W, R, S>(
         emit(SessionEvent::Notice { message });
     }
     let mut tries = 0;
-    let mut next: Option<std::time::Instant> = Some(std::time::Instant::now());
+    let mut next: Option<Instant> = Some(Instant::now());
     let mut failure_said: Option<String> = None;
     // When a failed start is next looked for: at the usual pace, quick looks or not.
-    let mut next_failure = std::time::Instant::now();
+    let mut next_failure = Instant::now();
     // When the DAW was seen open, or its port began to answer: looks come quickly for a while from then.
-    let mut seen_open = open.then(std::time::Instant::now);
-    let quick_since =
-        |seen: Option<std::time::Instant>| seen.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(pace.quick_for_ms));
+    let mut seen_open = open.then(Instant::now);
+    let quick_since = |seen: Option<Instant>| seen.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(pace.quick_for_ms));
     // (None until the first look: a port answering then is no Live starting, and a failure that persists there, a
     // restart told or a stale secret, gets no quick tries)
     let (mut looks, mut was_answering) = (0, None::<bool>);
@@ -187,13 +188,13 @@ pub(crate) async fn connect_when_daw_answers<F, A, O, B, W, R, S>(
         }
         if let Some(absent) = absent.as_ref().filter(|_| began.is_none()) {
             if (absent.opened)().await {
-                began = Some(std::time::Instant::now());
+                began = Some(Instant::now());
                 seen_open = began;
                 emit(SessionEvent::Notice { message: words.starting.into() });
             }
         }
-        if std::time::Instant::now() >= next_failure {
-            next_failure = std::time::Instant::now() + std::time::Duration::from_millis(pace.look_ms);
+        if Instant::now() >= next_failure {
+            next_failure = Instant::now() + std::time::Duration::from_millis(pace.look_ms);
             if let Some(failure) = failure().await.filter(|failure| failure_said.as_ref() != Some(failure)) {
                 said = true;
                 emit(SessionEvent::Notice { message: failure.clone() });
@@ -207,12 +208,12 @@ pub(crate) async fn connect_when_daw_answers<F, A, O, B, W, R, S>(
         let answering = answers().await;
         // Its port answering now and not before: Live is starting its Remote Script (opened after Kumi, say).
         if answering && was_answering == Some(false) {
-            seen_open = Some(std::time::Instant::now());
+            seen_open = Some(Instant::now());
         }
         was_answering = Some(answering);
         let quick = quick_since(seen_open);
         if answering {
-            if (quick || tries < pace.tries) && next.is_some_and(|at| std::time::Instant::now() >= at) {
+            if (quick || tries < pace.tries) && next.is_some_and(|at| Instant::now() >= at) {
                 // A quick try doesn't count against the tries: a Live that takes a while to answer after its port
                 // opens would otherwise use them all up within the minute.
                 if !quick {
@@ -224,11 +225,11 @@ pub(crate) async fn connect_when_daw_answers<F, A, O, B, W, R, S>(
                     break;
                 }
                 let retry = if quick { pace.look_ms } else { pace.retry_ms };
-                next = Some(std::time::Instant::now() + std::time::Duration::from_millis(retry));
+                next = Some(Instant::now() + std::time::Duration::from_millis(retry));
             }
         } else {
             tries = 0;
-            next = Some(std::time::Instant::now());
+            next = Some(Instant::now());
         }
         drop(session);
         tokio::time::sleep(std::time::Duration::from_millis(if quick { pace.quick_ms } else { pace.look_ms })).await;
@@ -270,6 +271,8 @@ pub(crate) struct Recipe {
     /// Start the background learners, or just read what has already been learned.
     pub learn: bool,
     pub full_screen: bool,
+    /// The interactive terminal can show updates between steps of an answer.
+    pub progress_updates: bool,
     /// What the watch for the DAW says while it isn't open, when the producer works in several DAWs here.
     pub absent_words: Option<String>,
     /// Where the session finds the DAW's bridge: first-run setup sets it once the bridge is in place.
@@ -284,8 +287,22 @@ pub(crate) async fn build_session(
     answers: Answers,
     emit: Rc<dyn Fn(SessionEvent)>,
 ) -> Result<(Built, Option<String>), RuntimeError> {
-    let Recipe { daw, env, inference, settings_file, settings, keeps, taken_up, secrets, learn, full_screen, absent_words, bridge, device } =
-        recipe;
+    let Recipe {
+        daw,
+        env,
+        inference,
+        settings_file,
+        settings,
+        keeps,
+        taken_up,
+        secrets,
+        learn,
+        full_screen,
+        progress_updates,
+        absent_words,
+        bridge,
+        device,
+    } = recipe;
     // This thread works with the DAW too.
     crate::daw::work_with(daw);
     let provider = crate::daw::provider(daw).expect("a chosen DAW is registered");
@@ -401,9 +418,18 @@ pub(crate) async fn build_session(
                 let checkpoint = options.checkpoint.clone();
                 let result = async {
                     let binding = models.binding().await?;
+                    let mut instructions = options.instructions;
+                    if progress_updates {
+                        instructions.push_str(
+                            "\n\nFor a long task, give the producer a brief update in their language before a slow step and when \
+                             you have a meaningful finding or need to change course. Say what you found or changed and what \
+                             comes next, in one sentence before the tool call. Keep working in the same turn. Skip updates for \
+                             quick requests, routine steps, and requests for an exact output format.",
+                        );
+                    }
                     let kernel = create_agent_kernel(AgentKernelOptions {
                         conversation: options.conversation,
-                        instructions: options.instructions,
+                        instructions,
                         tools: options.tools,
                         signal: options.signal,
                         checkpoint: options.checkpoint,
@@ -698,6 +724,8 @@ pub(crate) async fn build_session(
             crate::daw::registry::places(),
         ),
     });
+    options.studies =
+        Some(kumi_agent::core::study::Studies::new(projects_dir.into(), crate::daw::registry::places(), log_redactor(secrets)));
     options.listen = true;
     options.recipes = Some(create_recipe_store(load_recipes_dir(&env)?));
     options.techniques = Some(match &database {

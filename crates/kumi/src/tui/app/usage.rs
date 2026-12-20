@@ -121,7 +121,7 @@ impl TuiApp {
     /// How full the answering model's context is, for the header: "context ▰▰▰▰▱▱▱▱▱▱ 41%", from half full (or always,
     /// or never, as `contextMeter` says); none while that model's window isn't known.
     pub(super) fn context_meter(&self) -> Option<Vec<Span>> {
-        let mode = self.0.options.context_meter;
+        let mode = self.0.preferences.get().context_meter;
         if mode == ContextMeter::Off {
             return None;
         }

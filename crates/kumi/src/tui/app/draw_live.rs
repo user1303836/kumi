@@ -992,28 +992,74 @@ impl TuiApp {
     pub(super) fn draw_held(&self, screen: &mut Screen, x: i32, mut y: i32, width: i32, rows: i32) {
         let state = self.0.state.borrow();
         let shown = if state.held.len() > rows as usize { &state.held[state.held.len() - (rows - 1) as usize..] } else { &state.held };
-        if state.held.len() > rows as usize {
-            screen.put(x, y, &format!("  and {} more waiting · alt+↑ takes the last back", state.held.len() - shown.len()), &st::FAINT);
+        if state.held.len() > shown.len() {
+            let rest = format!("  and {} more waiting", state.held.len() - shown.len());
+            screen.put(x, y, &truncate(&rest, width), &st::FAINT);
             y += 1;
         }
+        let last = state.held.iter().rfind(|h| h.delivery.get() == Delivery::Waiting);
+        let mut hits = vec![];
         for item in shown {
-            let when = if item.when == "now" && (state.current.is_some() || state.pending_turn) {
-                "at the next step"
-            } else {
-                "after this answer"
+            let soon = item.when == "now" && (state.current.is_some() || state.pending_turn);
+            let when = match (soon, width >= 38) {
+                (true, true) => "at the next step",
+                (false, true) => "after this answer",
+                (true, false) => "next step",
+                (false, false) => "after",
             };
-            let words = sanitize_text(&item.text, &state.secrets)
-                .split(|c: char| string::trim(&c.to_string()).is_empty())
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
+            let mut right = x + width;
+            if item.delivery.get() == Delivery::Waiting {
+                let key = last.filter(|h| std::ptr::eq(*h, item)).and_then(|_| self.0.keymap.key("composer.take-back-waiting"));
+                let edit = if let Some(key) = key {
+                    format!("{key} edit")
+                } else if self.0.options.mouse {
+                    "edit".into()
+                } else {
+                    String::new()
+                };
+                if !edit.is_empty() && text_width(&edit) + text_width(when) + 28 <= width {
+                    right -= text_width(&edit);
+                    screen.put(right, y, &edit, &st::ACCENT);
+                    right -= 2;
+                }
+                hits.push((y, item.delivery.clone()));
+            }
+            right -= text_width(when);
+            screen.put(right, y, when, &st::FAINT);
             let column = screen.put(x, y, "↳ ", &st::FAINT);
-            screen.put(column, y, &truncate(&words, (width - text_width(when) - 4).max(1)), &st::DIM);
-            screen.put(x + width - text_width(when), y, when, &st::FAINT);
+            let mut available = (right - column - 2).max(1);
+            let files = &item.message.attachments;
+            let note = match files.as_slice() {
+                [] => item.message.pinned.as_ref().map(|p| p.pin.name.clone()),
+                [one] => Some(one.name.clone()),
+                _ => Some(format!("{} files", files.len())),
+            };
+            if let Some(note) = note.filter(|_| available >= 10) {
+                let note = truncate(&alerts::one_line(&sanitize_text(&note, &state.secrets), 80), (available / 2).min(28));
+                let label = format!(" · {note}");
+                available -= text_width(&label);
+                screen.put(column + available, y, &label, &st::FAINT);
+            }
+            let words = alerts::one_line(&sanitize_text(&item.shown, &state.secrets), usize::MAX);
+            screen.put(column, y, &truncate(&words, available), &st::DIM);
             y += 1;
+        }
+        drop(state);
+        for (y, delivery) in hits {
+            self.hit(x, y, width, move |app| {
+                // A turn may have finished or taken the steer since the row was drawn.
+                let mut state = app.0.state.borrow_mut();
+                if let Some(index) =
+                    state.held.iter().position(|h| Rc::ptr_eq(&h.delivery, &delivery) && h.delivery.get() == Delivery::Waiting)
+                {
+                    let item = state.held.remove(index);
+                    state.search = None;
+                    state.put_back([item.message]);
+                }
+            });
         }
     }
-    /// The files that go with the next message: name, kind and size, each with × to take it back.
+    /// Keep the file name and its remove button visible even beside the DAW in a narrow terminal.
     pub(super) fn draw_attachments(&self, screen: &mut Screen, x: i32, y: i32, width: i32) {
         let files = self.0.state.borrow().attachments.clone();
         let mut column = screen.put(x, y, "with ", &st::FAINT);
@@ -1021,13 +1067,18 @@ impl TuiApp {
             let details = format!(" · {} · {}", super::super::attach::kind_of(file), super::super::attach::size_of(file.bytes));
             let left = files.len() - index;
             let more = if left > 1 { format!("   +{} more", left - 1) } else { String::new() };
-            let need = text_width(&file.name).min(32) + text_width(&details) + 2 + text_width(&more);
-            if index > 0 && column + need > x + width {
-                screen.put(column, y, &format!("+{left} more"), &st::FAINT);
+            let name = self.clean(&file.name, 256).replace(['\n', '\t'], " ");
+            let room = x + width - column;
+            let budget = room - text_width(&more) - 2;
+            if index > 0 && text_width(&name).min(32) + text_width(&details) > budget {
+                screen.put(column, y, &truncate(&format!("+{left} more"), room), &st::FAINT);
                 return;
             }
-            column = screen.put(column, y, &truncate(&file.name, 32), &st::BRIGHT);
-            column = screen.put(column, y, &details, &st::DIM);
+            let label = truncate(&name, budget.clamp(3, 32));
+            column = screen.put(column, y, &label, &st::BRIGHT);
+            if text_width(&label) + text_width(&details) <= budget {
+                column = screen.put(column, y, &details, &st::DIM);
+            }
             let at = column + 1;
             screen.put(at, y, "×", &st::FAINT);
             let path = file.path.clone();

@@ -690,6 +690,13 @@ local_test!(refresh_failure_never_calls_inference_or_exposes_private_errors, {
     assert!(h.record.calls.borrow().is_empty());
     assert!(h.error("Context refresh failed"));
     assert!(!format!("{:?}", h.events.borrow()).contains("secret-token"));
+    // The same desktop session can inspect a project without granting a device edit.
+    h.record.refresh_error.set(false);
+    let has_device = || h.record.created.borrow().last().unwrap().tools.iter().any(|tool| tool.name() == "desktop_device");
+    h.session.submit("/readonly describe these chords", None).await.unwrap();
+    assert!(!has_device());
+    h.session.submit("Transpose these chords up a tone", None).await.unwrap();
+    assert!(has_device());
     h.session.close().await.unwrap();
 });
 local_test!(set_identity_resets_but_label_and_tools_keep_context, {
@@ -1158,8 +1165,8 @@ local_test!(queued_conversation_write_reports_failure_and_the_next_save_can_succ
     h.session.submit("remember this", None).await.unwrap();
     // Export waits for the queued save and can still use the in-memory conversation.
     assert!(h.session.conversation_to_export().await.is_some());
-    assert!(h.error("couldn't save conversation data"));
-    assert!(!h.error(&dir.path().to_string_lossy()));
+    assert!(h.notice("couldn't save the latest conversation"));
+    assert!(!h.notice(&dir.path().to_string_lossy()));
     std::fs::remove_dir(&blocker).unwrap();
     h.session.submit("this too", None).await.unwrap();
     h.session.close().await.unwrap();
@@ -2436,12 +2443,14 @@ struct SearchRig {
     ms: u64,
     values_score: bool,
     settled: RefCell<Vec<f64>>,
+    settle_refusal: Option<&'static str>,
     /// What keeping the best answers: the best's name, unless the test says why not.
     keep_says: &'static str,
     /// What putting the candidates back says.
     put_back_says: Option<&'static str>,
     /// A generation fails.
     fails: bool,
+    stop_failed: bool,
     kept_only: Option<String>,
 }
 impl SearchRig {
@@ -2456,9 +2465,11 @@ impl SearchRig {
             ms: 1,
             values_score: false,
             settled: RefCell::new(vec![]),
+            settle_refusal: None,
             keep_says: "Kumi · Goal best",
             put_back_says: None,
             fails: false,
+            stop_failed: false,
             kept_only: None,
         }
     }
@@ -2533,7 +2544,7 @@ impl GoalRig for SearchRig {
         assert!(!signal.is_cancelled());
         *self.settled.borrow_mut() = values.to_vec();
         self.cleanup.borrow_mut().push("settle".into());
-        Ok(None)
+        Ok(self.settle_refusal.map(str::to_owned))
     }
     async fn tidy(&self, top: &[String], signal: Signal) -> Result<Vec<String>, RuntimeError> {
         assert!(!signal.is_cancelled());
@@ -2543,6 +2554,12 @@ impl GoalRig for SearchRig {
     async fn close(&self) -> Result<Vec<String>, RuntimeError> {
         self.cleanup.borrow_mut().push("close".into());
         Ok(vec![])
+    }
+    async fn check_stopped(&self) -> Result<(), RuntimeError> {
+        if self.stop_failed {
+            return Err(RuntimeError::plain("Recording may still be running."));
+        }
+        Ok(())
     }
     async fn put_back(&self, signal: Signal) -> Vec<String> {
         assert!(!signal.is_cancelled());
@@ -2600,11 +2617,29 @@ local_test!(goal_reaches_target_cleans_in_order_keeps_best_and_lesson, {
     assert_eq!(status.best.as_ref().unwrap().score, 96.);
     assert_eq!(status.generation, 3);
     assert_eq!(status.why.as_deref(), Some("reached 96%"));
-    assert_eq!(*rig.cleanup.borrow(), ["close", "tidy:Candidate", "keep:Candidate", "put back"]);
+    assert_eq!(*rig.cleanup.borrow(), ["close", "keep:Candidate", "tidy:Candidate", "put back"]);
     assert_eq!(h.record.calls.borrow().len(), 1);
     assert_eq!(h.session.lessons().await.unwrap().len(), 1);
     h.session.close().await.unwrap();
     assert_eq!(store.load("unsaved").await.unwrap().unwrap().status, GoalRun::Done);
+});
+local_test!(an_unconfirmed_stop_blocks_followup_writes_after_a_score_and_before_a_structural_change, {
+    for leap in [false, true] {
+        let mut raw = SearchRig::new(if leap { vec![55., 60., 96.] } else { vec![96.] });
+        raw.structural = leap;
+        raw.stop_failed = true;
+        let rig = Rc::new(raw);
+        let h = goal_harness(rig.clone(), true, |_| {});
+        h.session.start().await.unwrap();
+        h.session.submit("/loop match the reference", None).await.unwrap();
+        assert_eq!(*rig.cleanup.borrow(), ["close"]);
+        assert_eq!(h.record.calls.borrow().len(), 1);
+        let status = h.session.goal_status().unwrap();
+        assert_eq!(status.state, GoalPhase::Paused);
+        assert!(status.best_track.is_none());
+        assert!(h.notice("Recording may still be running."));
+        h.session.close().await.unwrap();
+    }
 });
 local_test!(the_end_of_a_goal_is_told_to_the_next_turn_too, {
     let mut raw = SearchRig::new(vec![96.]);
@@ -2631,6 +2666,11 @@ local_test!(a_goal_says_why_its_best_wasnt_kept, {
     h.session.submit("/loop make my pad sound like the reference", None).await.unwrap();
     assert!(h.notice("Its best wasn't kept: “EQ” moved or went on “Candidate” since the search began."));
     assert!(!h.notice("the best is on"), "no best is named");
+    assert_eq!(
+        *rig.cleanup.borrow(),
+        ["close", "keep:Candidate", "put back"],
+        "no candidate is muted or removed if keeping the best failed"
+    );
     h.session.close().await.unwrap();
 });
 local_test!(a_goals_end_says_when_its_best_holds_only_a_part_of_its_track, {
@@ -2695,6 +2735,22 @@ local_test!(goal_pauses_persists_resumes_without_setup_and_stop_finishes, {
     h.session.close().await.unwrap();
     let kept = store.load("unsaved").await.unwrap().unwrap();
     assert_eq!(kept.status, GoalRun::Paused);
+    assert!(kept.best_track.is_some());
+    // If a replacement fails on resume, the old location cannot be advertised as
+    // holding the new result, either in this session or after another restart.
+    {
+        let copy = create_goal_store(dir.path().join("failed-resume"));
+        copy.save("unsaved", &kept).await.unwrap();
+        let mut raw = SearchRig::new(vec![96.]);
+        raw.keep_says = "the copy couldn't be made";
+        let h = goal_harness(Rc::new(raw), true, |o| o.goals = Some(copy.clone()));
+        h.session.start().await.unwrap();
+        h.session.submit("/loop", None).await.unwrap();
+        assert!(h.notice("Its best wasn't kept"));
+        assert!(h.session.goal_status().unwrap().best_track.is_none());
+        h.session.close().await.unwrap();
+        assert!(copy.load("unsaved").await.unwrap().unwrap().best_track.is_none());
+    }
     let mut raw = SearchRig::new(vec![65.]);
     raw.ms = 10;
     let rig = Rc::new(raw);
@@ -3887,9 +3943,10 @@ local_test!(a_match_whose_search_failed_still_says_what_putting_back_said, {
 local_test!(match_polish_confirms_improvement_at_full_length_and_restores_if_not_better, {
     // Exercise the full search budget independently of the host timer resolution.
     tokio::time::pause();
-    for improves in [false, true] {
+    for (improves, refused) in [(false, false), (true, false), (true, true), (false, true)] {
         let mut raw = SearchRig::new(vec![50.]);
         raw.values_score = improves;
+        raw.settle_refusal = refused.then_some("Filter Freq changed before the settings could be applied.");
         let rig = Rc::new(raw);
         let h = match_harness(vec![Some(("Drift", 50.)), None], |o| {
             o.match_budget = Some(MatchBudget { rounds: 0, polish_ms: Some(50), ..MATCH_BUDGET });
@@ -3901,7 +3958,14 @@ local_test!(match_polish_confirms_improvement_at_full_length_and_restores_if_not
         h.session.submit("match this reference", None).await.unwrap();
         assert_eq!(h.record.calls.borrow().len(), 2);
         assert_eq!(rig.cleanup.borrow().as_slice(), ["close", "settle", "put back"]);
-        if improves {
+        if refused {
+            let calls = h.record.calls.borrow();
+            let summary = &calls[1];
+            assert!(summary.contains("Filter Freq changed"), "{summary}");
+            for claim in ["kept on the track", "settings are as you left them", "Drift, tuned"] {
+                assert!(!summary.contains(claim), "{summary}");
+            }
+        } else if improves {
             assert!(h.record.calls.borrow()[1].contains("kept on the track"), "{}", h.record.calls.borrow()[1]);
             assert!(rig.settled.borrow()[0] > 0.2);
         } else {

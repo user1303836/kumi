@@ -104,6 +104,8 @@ pub trait ObservationHost {
 }
 #[derive(Clone)]
 struct Previous {
+    /// The first ordinary request after a passive look can keep a missing project id.
+    read_only: bool,
     key: String,
     identity: String,
     path: Option<String>,
@@ -668,7 +670,12 @@ impl Observer {
             *self.selected_track.borrow_mut() =
                 selected.as_ref().and_then(|s| s.get("track")).and_then(|t| t.get("name")).and_then(Value::as_str).map(str::to_owned);
             connection.notify_connected();
-            let restored = host.restore_after_crash(&identity, row.get("filePath").and_then(Value::as_str), signal.clone()).await?;
+            let read_only = hints.as_ref().is_some_and(|h| h.read_only);
+            let restored = if read_only {
+                None
+            } else {
+                host.restore_after_crash(&identity, row.get("filePath").and_then(Value::as_str), signal.clone()).await?
+            };
             connection.assert_lease(lease, &signal)?;
 
             let name = row
@@ -684,7 +691,8 @@ impl Observer {
             // Never saved, as Live says (a saved Set whose file can't be found now has no path either).
             let mut unsaved = !new_set && project.as_ref().is_some_and(|p| p.unsaved);
 
-            if new_set || project.as_ref().is_some_and(|p| p.name != name) {
+            // Save As can keep the same name and open identity in another directory.
+            if row.contains_key("filePath") || new_set || project.as_ref().is_some_and(|p| p.name != name) {
                 if row.contains_key("filePath") {
                     let file = row.get("filePath").and_then(Value::as_str).filter(|s| !s.is_empty());
                     unsaved = file.is_none();
@@ -748,10 +756,11 @@ impl Observer {
             }
 
             // The saved Set's project: decided once for a Set at a path, from the id kept inside it.
-            let known_project = project.as_ref().filter(|p| p.identity == identity && p.path == path).and_then(|p| p.project.clone());
+            let deferred = previous.as_ref().is_some_and(|p| p.read_only) && !read_only;
+            let known_project = project.as_ref().filter(|p| !deferred && p.identity == identity && p.path == path).and_then(|p| p.project.clone());
             let project_id = match (&path, known_project) {
                 (Some(_), Some(known)) => Some(known),
-                (Some(path), None) => Some(self.remember.project_of(&identity, path, signal.clone()).await),
+                (Some(path), None) => Some(self.remember.project_for_look(&identity, path, signal.clone(), read_only).await),
                 (None, _) => None,
             };
             connection.assert_lease(lease, &signal)?;
@@ -764,7 +773,7 @@ impl Observer {
             let scope = project_id.clone().unwrap_or_else(|| format!("unsaved:{identity}"));
             // Nothing is written when the host keeps nothing in the Set: the pass still runs without writing, so the
             // ids the tracks already carry are read and kept, and none it would have given is taken as theirs.
-            let writable = self.remember.persist_identity.get() && path.as_deref().is_none_or(|path| !project::template_location(path));
+            let writable = !read_only && self.remember.persist_identity.get() && path.as_deref().is_none_or(|path| !project::template_location(path));
             let structure = connection.structure_events.get();
             let gaps = if writable { track_gaps } else { vec![] };
             if self.remember.track_ids.due(&scope, track_revision.as_deref(), &gaps, structure) {
@@ -777,7 +786,7 @@ impl Observer {
             }
             let project_ref = project_id.map(|id| ProjectRef { id, name: name.clone() });
             *self.previous.borrow_mut() =
-                Some(Previous { key: key.clone(), identity: identity.clone(), path: path.clone(), project: project_ref.clone() });
+                Some(Previous { read_only, key: key.clone(), identity: identity.clone(), path: path.clone(), project: project_ref.clone() });
 
             let saved_at = path
                 .as_ref()

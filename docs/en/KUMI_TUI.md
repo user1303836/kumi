@@ -33,6 +33,10 @@ set into the frame's top edge; the frame the keyboard is in has the brighter lin
   own, as a step at work. Each finished answer ends with one quiet line: its
   time, its changes, and its tokens on an API key or its share of the plan on a
   subscription ("6.2s · 2 changes · 18.4k in · 1.2k out").
+- **Long tasks**. Kumi can give brief updates between steps. After 15 seconds
+  or five steps, a progress line shows the time, steps, changes and what Kumi
+  is doing or waiting for. It gives way to the reply as it arrives. `/copy`
+  takes the last reply without earlier updates.
 - **FOCUS** (top right): where you are in Live, following your selection as it
   changes: a track's device tree with rack chains, a clip's notes as a small
   piano roll, or a Session or Arrangement strip. A device you point at (click
@@ -217,7 +221,10 @@ Run these as `kumi <command>`; from a copy of the repository, as
 
 ## Commands inside Kumi
 
-Type `/` for a menu of these: ↑↓ choose, Tab completes, Enter runs, Esc closes.
+Type `/` to browse commands or `@` to name something in the project. Use ↑↓,
+Page Up/Down or the mouse wheel over the menu. Click a suggestion or press Tab
+to fill the box. Enter runs a command or inserts an `@` reference. Esc closes
+the menu and keeps what you typed.
 Each command has an icon beside its name, here and in the help, coloured by what
 it's about: the conversation, Live and your sounds, the models, Kumi's work and
 memory, or Kumi itself.
@@ -257,6 +264,10 @@ message, not a command.
 | `/map` | Your sounds and songs as two maps, full screen (Tab switches): sounds coloured by class, songs by style. The arrows move to the nearest point that way, Shift and the arrows pan, + and − zoom, a click chooses a point, `/` filters by class, folder, pack or genre tag, Space plays the point, and a point plays as soon as the mouse is on it (two seconds of it; `h` turns that off and on, and Kumi remembers). Drag a box, Ctrl and a click, `x`, `a` (all the filter keeps) or `g` (each one's nearest) pick points, and Enter puts them (or the point chosen) into your palette; Esc lets them go first. The map turns so its long side runs across the screen. Zoomed out on a big library, the busiest places are brightest; as you zoom in, points grow (a typical sound a little bigger), a soft light shows where they gather, and names appear. In braille, zooming and moving glide. An image where the terminal shows images (kitty, Ghostty), braille elsewhere, a list on a basic console. Esc closes it. With sounds picked, `d` and a way's key make a new sound from them (`b` blend, `a` attack, `r` resonate, `m` modulate, `t` texture, `l` loop, `s` smear, `k` stack): it plays when it's made, its recipe shows under the map, and `r` makes another variation, `k` keeps it in your palette, `p` plays it again. Shift or Ctrl and a drag adds another box to the picks (some terminals keep Shift and a drag for selecting text; Ctrl works there). Esc, or a click on no point, lets the picks go, and the keys under the map say how many. The middle button drags the map. Drag a point to move it: Kumi keeps where you put it, by its file (in `~/.kumi/map-moves.json`, `KUMI_MAP_MOVES_FILE`), and Shift+R puts the moved points back (the picked ones, or all). `l` lays the sounds out another way, the points gliding there: by similarity, character (dark ↔ bright, punchy ↔ soft), texture (tonal ↔ noisy, high ↔ low), keys (the circle of fifths), tempo, families, length or folders; Shift+L goes back. `n` picks more sounds like the ones picked, by how they sound (marked ✦). A make takes every sound picked. The sounds made are listed under the map: `1`–`9` (or a click) pick them to make the next one from, with or without points on the map. `e` opens the Make options: every way's steer (dark ↔ bright, body, filter, resonance, noise, punch, length, drive, crush, width, space; and for each sound pitch, reverse, start, delay, pan and level), Resonate's pairing, ring and decay, Modulate's carrier, kinds, stages and retrigger, and Loop's tempo (the DAW's unless you set one), bars, style and each beat and melody choice. ↑ ↓ choose, ← → change (Shift: more), Backspace leaves a row to the seed, `0` resets, `r` rolls, Tab goes to the next way and Enter makes; each way keeps its own while Kumi runs. `v` grows the sound picked toward the point chosen (or the first of two picked toward the second): seven sounds along the way, made one after another and drawn on the map as a path; `[` and `]` play them, `k` keeps one, `1`–`9` make from them, and `r` grows another path. |
 | `/map open` | The map in your browser: a point's name when you point at it, the wheel zooms, Shift and drag (or Lasso) picks points, the filter keeps what has its words, groups show or hide, and a click plays a point. Its actions put their message in the input box, and Add to palette puts the points picked into your palette. Served from this computer only, at a link with a random key; over SSH, Kumi says which port to forward. `/map close` closes it, and so does quitting Kumi. The middle button drags the map, Shift and a drag adds to the picks, and a drag from a point moves it (on that page, until it closes). The layout buttons lay the sounds out by similarity, character, texture, keys, tempo, families, length or folders. With points picked, More like these (from the first 16) puts its message in the input box, and Clear (or Esc, or a click on no point) lets them go. |
 | `/palette` | Your palettes: the sounds you gather to work with, on `/map` or the browser's map. `/palette` lists them; `/palette new <name>`, `use <name>`, `rename <name>` and `forget <name>`. They're kept between sessions, and each session works with one. Kumi reads it with each request: `/palette strict` keeps Kumi to its sounds, and `/palette loose [k]` lets each sound bring its k nearest in your library (5 unless you say), the ones your own projects use first. Those are marked faintly on `/map`, and Kumi says when it uses one and offers to add it. PALETTE, in the right pane, lists its sounds: Space plays one, `x` takes it out, and its last row asks Kumi to load them as a kit. Under them, MAKE turns its sounds, however many, into a new one (Blend, Attack, Resonate, Modulate, Texture, Loop, Smear or Stack; see the guide's "Making sounds from your sounds"): it plays as soon as it's made and is listed under MADE, where Space plays it, `r` makes another variation, `k` keeps it in your palette and `x` lets it go. Made sounds are kept in `~/.kumi/audio/design` |
+| `/readonly <question>` | Inspect the project for one request with edits, playback and capture disabled |
+| `/study [question]` | Inspect a saved project read-only and keep the report |
+| `/study keep` | Keep this project's conversation as a study |
+| `/study show [id]` | Read the latest study or one from `/memory` |
 | `/memory` | Everything Kumi keeps: notes about you and this Set, what it learned from your Sets, techniques, recipes and lessons; choose one to forget it (a note to change its words or pin it, a recipe to run or forget) |
 | `/note <id> <new words>` | Change a note's words without the model; a note's "Change the words" in `/memory` starts it for you |
 | `/recipes` | Your recipes: run one or forget it. One with blanks starts a `/recipe` line for you to finish, with what's pinned filled in |
@@ -266,11 +277,19 @@ message, not a command.
 | `/voice` | Talking instead of typing: start or stop, "Send when you stop", the language you speak and the microphone |
 | `/update` | Get the newest Kumi: it asks, closes, updates and opens again with the same conversation |
 | `/changelog` | What's new in Kumi: every note since the version you updated from, or the latest three releases, and where the whole history is |
+| `/settings [filter]` | Change the theme, progress line, notifications and more. F2 opens settings with your draft intact. Try `/settings theme` |
 | `/help` | The keys and commands, in sections, in a panel that scrolls; `?` on an empty box opens it too |
 | `/quit` | Close Kumi |
 
 `/new`, `/reconnect`, `/refresh`, `/undo` and `/takeback` work only while Kumi
 isn't answering; during an answer, Kumi says so and leaves things as they are.
+
+### Changing settings
+
+- Type to filter, then use ↑ and ↓ or the wheel to move. Press ← or → to cycle through values. Enter or a click changes a value or opens its picker.
+- Changes save immediately in `~/.kumi/settings.json`. The **On next start** section takes effect when you reopen Kumi.
+- Esc clears a filter, goes back from a picker or closes settings. Ctrl+U clears just the filter.
+- Turn **Progress line** off to hide the live summary on longer tasks (`"progressLine": false`). Replies still appear between steps.
 
 ## Instant phrases
 
@@ -308,9 +327,9 @@ its undo. They're in English for now.
 
 | Key | Action |
 | --- | --- |
-| Enter | Send. While Kumi works, it reads the message after the step under way; one that names something with `@` waits for the answer |
-| Tab, while Kumi works | Send the message after the answer instead; it waits above the box |
-| Alt-↑ | Take the last waiting message back into the box |
+| Enter | Send. While Kumi works, plain text goes in at the next step. A file, an `@` reference or a change of pin makes the message wait for the answer |
+| Tab, while Kumi works | Queue the message for after the answer. It keeps its files and pinned target even if you start another draft |
+| Alt-↑ | Bring the last waiting message and its files back into the box. Click a waiting row to edit that message |
 | Ctrl-J, Alt-Enter, Shift-Enter | New line (Shift-Enter in terminals that report it) |
 | ↑ and ↓ | Move through the box's lines, then through what you sent before (kept across `/new` and restarts, without secrets) |
 | Ctrl-A / Ctrl-E, Home / End | Start / end of the line |
@@ -399,15 +418,16 @@ it):
 | Where | Actions, with Kumi's own keys |
 | --- | --- |
 | The box | `composer.send` (enter), `composer.send-after` (tab, while Kumi works), `composer.take-back-waiting` (alt+↑), `composer.new-line` (ctrl+j, alt+enter, shift+enter), `composer.up`, `composer.down`, `composer.left`, `composer.right`, `composer.word-left` (alt+←, ctrl+←, alt+b), `composer.word-right` (alt+→, ctrl+→, alt+f), `composer.line-start` (home, ctrl+a), `composer.line-end` (end, ctrl+e), `composer.backspace`, `composer.take-back-file` (backspace, in an empty box), `composer.delete` (delete, ctrl+d), `composer.cut-word` (ctrl+w, alt+backspace, ctrl+backspace), `composer.cut-to-end` (ctrl+k), `composer.cut-to-start` (ctrl+u), `composer.yank` (ctrl+y), `composer.yank-earlier` (alt+y), `composer.undo` (ctrl+-, ctrl+_), `composer.history-search` (ctrl+r), `composer.editor` (ctrl+g), `composer.stash` (ctrl+s) |
-| Kumi | `app.stop` (esc), `app.take-back` (esc esc, in an empty box), `app.interrupt` (ctrl+c), `app.quit` (ctrl+d), `app.background` (ctrl+b), `app.paste-picture` (ctrl+v), `app.redraw` (ctrl+l), `app.help` (none of its own: `?`), `voice.talk` (ctrl+t), `conversation.page-up`, `conversation.page-down`, `conversation.start` (ctrl+home), `conversation.latest` (ctrl+end), `conversation.details` (ctrl+o) |
+| Kumi | `app.stop` (esc), `app.take-back` (esc esc, in an empty box), `app.interrupt` (ctrl+c), `app.quit` (ctrl+d), `app.background` (ctrl+b), `app.paste-picture` (ctrl+v), `app.redraw` (ctrl+l), `app.settings` (f2), `app.help` (none of its own: `?`), `voice.talk` (ctrl+t), `conversation.page-up`, `conversation.page-down`, `conversation.start` (ctrl+home), `conversation.latest` (ctrl+end), `conversation.details` (ctrl+o) |
 | The pane | `pane.toggle` (ctrl+\\), `pane.tabs` (shift+tab), `pane.tree` (tab); in the tabs, `tabs.up`, `tabs.down`, `tabs.page-up`, `tabs.page-down`, `tabs.open` (enter), `tabs.next` (shift+tab), `tabs.leave` (esc, tab); in the tree, `tree.up`, `tree.down`, `tree.pin` (enter), `tree.leave` (esc, tab) |
-| The `/` and `@` menus | `menu.up`, `menu.down`, `menu.complete` (tab), `menu.run` (enter; after `@`, it puts in the one chosen, as tab does), `menu.close` (esc) |
+| The `/` and `@` menus | `menu.up`, `menu.down`, `list.page-up`, `list.page-down`, `menu.complete` (tab), `menu.run` (enter; after `@`, it puts in the one chosen, as tab does), `menu.close` (esc) |
 | Looking back (ctrl+r) | `search.back` (ctrl+r), `search.erase` (backspace), `search.take` (enter, tab), `search.cancel` (esc, ctrl+c) |
 | While Kumi listens | `voice.send` (enter), `voice.drop` (esc, ctrl+c) |
 | Selected text | `selection.copy` (ctrl+c), `selection.clear` (esc) |
 | The help | `help.up`, `help.down`, `help.page-up`, `help.page-down`, `help.top` (home), `help.end` (end), `help.close` (esc, enter, ctrl+c, `?`) |
 | A side answer (`/btw`) | `aside.up`, `aside.down`, `aside.page-up`, `aside.page-down`, `aside.earlier` (←), `aside.later` (→), `aside.copy` (c), `aside.close` (esc, enter, space, ctrl+c) |
 | A job's details | `job.up`, `job.down`, `job.page-up`, `job.page-down`, `job.stop` (x), `job.again` (r), `job.copy` (c), `job.close` (esc, enter, space, ctrl+c) |
+| Settings | `settings.previous` (←), `settings.next` (→), `list.first` (home), `list.last` (end), `list.page-up`, `list.page-down`, `list.clear` (ctrl+u) |
 | A list | `list.up`, `list.down` (↓, tab), `list.next-tab` (tab, where the list has tabs), `list.erase` (backspace), `list.choose` (enter), `list.choose-other` (ctrl+f), `list.close` (esc, ctrl+c) |
 | The key box | `key.check` (enter), `key.erase` (backspace), `key.clear` (ctrl+u), `key.cancel` (esc, ctrl+c) |
 | ChatGPT's sign-in | `chatgpt.copy` (c), `chatgpt.by-code` (d), `chatgpt.by-browser` (b), `chatgpt.cancel` (esc, ctrl+c) |
@@ -429,7 +449,7 @@ text, and `/help` lists those this session has.
   words here, where the full-screen app opens a panel.
 - `/export [md|html|json]` and `/share` each save a file and say where.
 - `/pin <id>`, `/unpin <id>` and `/forget <id>` keep or forget a note from `/memory`.
-- `/audio`, `/voice`, `/map`, `/palette`, `/copy`, `/recipe` and `/takeback` are only in the
+- `/settings`, `/audio`, `/voice`, `/map`, `/palette`, `/copy`, `/recipe` and `/takeback` are only in the
   full-screen app, and plain mode says so.
 - `/resume` numbers this Set's conversations, then other Sets'. Kumi's question about
   another Set's conversation takes 1, 2 or 3 (commands still run while it waits, and

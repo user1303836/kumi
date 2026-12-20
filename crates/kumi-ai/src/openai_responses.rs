@@ -442,7 +442,9 @@ impl ResponsesModel {
         let mut effort =
             nonnull(&opts, "reasoningEffort").or_else(|| call.reasoning.filter(|r| *r != Reasoning::ProviderDefault).map(|r| json!(r)));
         if let (Some(effort_value), Some(efforts)) = (&effort, &cap.efforts) {
-            if !efforts.contains(&effort_value.as_str().unwrap_or("")) {
+            // Keep the SDK's name-based defaults for plain calls. Kumi has already checked a
+            // chosen effort against this provider's listing, which can be newer than the SDK.
+            if opts["forceReasoning"] != true && !efforts.contains(&effort_value.as_str().unwrap_or("")) {
                 warnings.push(warning(
                     "reasoningEffort",
                     format!("{model} only supports the following reasoning efforts: {}", efforts.join(", ")),
@@ -899,7 +901,7 @@ struct State {
     annotations: Vec<Value>,
     has_function: bool,
     failed: bool,
-    /// The response said it was done (completed, incomplete or failed), or the stream sent an error.
+    /// The response itself said it was done. An error frame can still be followed by usage.
     ended: bool,
     finish: FinishReason,
     usage: Option<Value>,
@@ -1009,7 +1011,7 @@ impl State {
             self.error(LanguageModelError::other(format!("Invalid OpenAI response data: {}", stringify(&value))));
             return;
         }
-        if matches!(value["type"].as_str(), Some("response.completed" | "response.incomplete" | "response.failed" | "error")) {
+        if matches!(value["type"].as_str(), Some("response.completed" | "response.incomplete" | "response.failed")) {
             self.ended = true;
         }
         let index = value["output_index"].as_u64().unwrap_or(0);
@@ -1128,7 +1130,10 @@ fn convert_stream(
             if state.done {
                 return None;
             }
-            match state.input.next().await {
+            // A final provider event finishes the answer even if the socket
+            // stays open or disconnects before the HTTP body reaches EOF.
+            let next = if state.ended { None } else { state.input.next().await };
+            match next {
                 Some(Ok(value)) => state.accept(value),
                 Some(Err(error)) => state.error(error),
                 None => {

@@ -276,6 +276,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
         secrets: secrets.clone(),
         learn: print.is_none(),
         full_screen,
+        progress_updates: full_screen && print.is_none(),
         absent_words,
         bridge: session_bridge.clone(),
     };
@@ -491,6 +492,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
         options.transcript_on_quit = transcript_on_quit;
         options.full_repaint = full_repaint;
         options.context_meter = context_meter;
+        options.settings_file = Some(settings_file.clone());
         options.keys = read_keys(&load_keys_file(&io.env)?);
         options.theme = theme;
         options.next_time = install::next_time(&io.env);
@@ -542,9 +544,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
             save: {
                 let settings_file = settings_file.clone();
                 Rc::new(move |id| {
-                    let mut settings = read_settings(&settings_file);
-                    settings.panel_tab = Some(id.into());
-                    let _ = write_settings(&settings_file, &serde_json::to_value(&settings).unwrap());
+                    let _ = crate::config::write_preference(&settings_file, "panelTab", Some(id.into()));
                 })
             },
         });
@@ -557,9 +557,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
             save: {
                 let settings_file = settings_file.clone();
                 Rc::new(move |on| {
-                    let mut settings = read_settings(&settings_file);
-                    settings.map_hover = Some(on);
-                    let _ = write_settings(&settings_file, &serde_json::to_value(&settings).unwrap());
+                    let _ = crate::config::write_preference(&settings_file, "mapHover", (!on).then_some(false.into()));
                 })
             },
         });
@@ -1055,7 +1053,7 @@ mod watch_tests {
         Pace { look_ms, quick_ms, quick_for_ms, retry_ms: 60_000, tries, looks: 10_000, hold_ms: 60_000 }
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn an_open_live_not_answering_yet_is_looked_at_quickly_for_a_while_then_at_the_usual_pace() {
         // Open as Kumi starts: every 20 ms for its first 600 ms (about 30 looks), then every 500 ms.
         let (counts, _) = watched(pace(500, 20, 600, 10), true, usize::MAX, u32::MAX, &[550, 1550]).await;
@@ -1066,7 +1064,7 @@ mod watch_tests {
         assert!(counts[0] <= 3, "the usual pace: {} looks in 550 ms", counts[0]);
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_failed_reconnect_while_looking_quickly_is_tried_again_at_the_look_pace_and_not_against_the_tries() {
         // Its port answers before Live serves through it: three reconnects fail. While looking quickly each next one
         // comes a look's pace later (300 ms), not the retry's (a minute), and one try in all doesn't stop them.
@@ -1077,14 +1075,14 @@ mod watch_tests {
         assert_eq!(reconnects, 1);
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_port_answering_from_the_first_look_with_live_not_seen_open_gets_no_quick_tries() {
         // A failure that persists there (a restart told, a stale secret): the retry's pace and the tries, as before.
         let (_, reconnects) = watched(pace(300, 20, 5_000, 1), false, 0, 4, &[2_500]).await;
         assert_eq!(reconnects, 1);
     }
 
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_live_opened_after_kumi_is_looked_at_quickly_once_its_port_begins_to_answer() {
         // Closed as Kumi starts (one DAW here, so no process check meanwhile): its port answers from the third look,
         // the first reconnect fails (Live not serving yet), and the next comes a look's pace later, not a minute.

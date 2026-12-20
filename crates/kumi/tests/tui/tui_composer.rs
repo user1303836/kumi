@@ -327,6 +327,19 @@ fn with_history(entries: &[&str]) -> (tempfile::TempDir, Rc<std::cell::RefCell<k
     (tmp, Rc::new(std::cell::RefCell::new(history)))
 }
 
+case!(taking_a_message_back_keeps_edits_to_recalled_words, async {
+    let (_tmp, history) = with_history(&["from history"]);
+    let h = Harness::with(120, 36, Rc::new(Control::default()), |o| o.history = Some(history));
+    h.start().await;
+    h.connect();
+    h.emit(serde_json::json!({"type":"state","state":"running"}));
+    h.type_text("later\t\x1b[A\x1b[A and more\x1b[1;3A").await;
+    h.emit(serde_json::json!({"type":"state","state":"idle"}));
+    h.type_text("\r").await;
+    h.wait_for_call("submit:later\nfrom history and more").await;
+    h.close().await;
+});
+
 case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
     let (_tmp, history) = with_history(&["make the kick punchier", "add reverb to the snare", "make the kick shorter"]);
     let h = Harness::with(120, 36, Rc::new(Control::default()), |o| o.history = Some(history));
@@ -346,6 +359,12 @@ case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
     h.type_text("zz").await;
     assert!(has(&composer(&h), "Nothing sent has these words"));
     h.type_text("\x7f\x7f").await;
+    assert!(has(&composer(&h), "make the kick shorter"));
+    // Opening settings over the search must not silently accept its result.
+    h.type_text("\x1bOQ").await;
+    h.wait_for("Settings").await;
+    h.escape().await;
+    h.has("search:");
     assert!(has(&composer(&h), "make the kick shorter"));
     // esc goes back to the draft as it was.
     h.type_text("\x1b").await;
@@ -753,6 +772,23 @@ case!(a_held_paste_keeps_its_chip_wherever_it_goes, async {
     h.emit(serde_json::json!({"type":"steer","text":meter}));
     h.has("[pasted 41 lines] peak 1: the meter read hot");
     assert!(!has(&h.screen(), "peak 2"));
+    // The session can deliver a queued message before the screen gets its acknowledgement.
+    // It belongs in the conversation once, as its chip, even when the kernel cleaned the paste.
+    c.steer_echo.set(true);
+    for (start, prefix) in [("level", "steer:level"), ("rms\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}", "steer:rms")] {
+        let levels = meter.replace("peak", start);
+        h.type_text(&format!("\x1b[200~{levels}\x1b[201~")).await;
+        h.type_text("\r").await;
+        assert!(!has(&h.screen(), "38: the meter read hot"), "the paste was expanded before the acknowledgement");
+        assert_eq!(h.calls().iter().filter(|call| call.starts_with(prefix)).count(), 1, "{start}");
+    }
+    h.emit(serde_json::json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":900}));
+    h.emit(serde_json::json!({"type":"state","state":"idle"}));
+    tokio::task::yield_now().await;
+    assert!(
+        !h.calls().iter().any(|call| call.starts_with("submit:level") || call.starts_with("submit:rms")),
+        "a delivered steer started a second request"
+    );
     h.close().await;
 });
 
@@ -1032,6 +1068,73 @@ case!(typing_an_at_asks_the_session_what_it_names_as_the_words_change, async {
     h.type_text(" now").await;
     delay(5).await;
     assert_eq!(h.calls().iter().filter(|call| call.starts_with("references:")).count(), 3, "{:?}", h.calls());
+    h.close().await;
+});
+
+case!(a_pending_reference_lookup_never_uses_an_older_match_or_sends_raw_words, async {
+    let (_tmp, history) = with_history(&["an older request"]);
+    let h = Harness::with(120, 36, Rc::new(Control::default()), |o| o.history = Some(history));
+    h.start().await;
+    h.connect();
+    let row = |label: &str| serde_json::json!({"label":label,"kind":"track","reference":drums()});
+    h.control.set("references", serde_json::json!([row("Delay"), row("Distortion")]));
+    h.type_text("shape @d").await;
+    h.wait_for("Distortion").await;
+    h.type_text("\x1b[B").await;
+    let late = kumi_common::abort::Signal::new();
+    *h.control.reference_gate.borrow_mut() = Some(late.clone());
+    h.control.set("references", serde_json::json!([row("Drone")]));
+    h.type_text("r\t\x1b[A\r").await;
+    h.wait_for_call("references:dr").await;
+    h.has("Looking up @");
+    assert_eq!(h.app.draft(), "shape @dr");
+    assert!(!has(&h.screen(), "Distortion"));
+    assert!(!h.calls().iter().any(|call| call.starts_with("submit:")));
+
+    h.control.set("references", serde_json::json!([row("Drums"), row("Drum bus")]));
+    h.type_text("u").await;
+    h.wait_for("Drum bus").await;
+    late.cancel();
+    h.wait_for_call("returned-references:dr").await;
+    h.type_text("\t").await;
+    assert!(has(&composer(&h), "shape @Drums "));
+    h.type_text("\r").await;
+    h.wait_for_call("submit:shape @Drums ").await;
+
+    // Even the shortest supported height keeps the selected row visible above a multiline draft.
+    h.resize(40, 8);
+    h.type_text("one\x0atwo\x0athree\x0afour\x0a@dr").await;
+    h.wait_for("Drums").await;
+    h.type_text("\x1b[B").await;
+    h.wait_for("Drum bus").await;
+    // A click inserts the same chip. Nothing is sent until Enter.
+    h.resize(120, 36);
+    h.wait_for("Drum bus").await;
+    let lines = h.screen();
+    let at = lines.iter().position(|s| s.contains("Drum bus")).unwrap();
+    h.type_text(&click(&lines, at, "Drum bus")).await;
+    assert!(has(&composer(&h), "@Drum bus "));
+    assert_eq!(h.calls().iter().filter(|call| call.starts_with("submit:")).count(), 1);
+
+    // A result that appeared under a press on the transcript isn't a click on that result.
+    h.control.set("references", serde_json::json!([row("Drone")]));
+    let release = kumi_common::abort::Signal::new();
+    *h.control.reference_gate.borrow_mut() = Some(release.clone());
+    h.type_text("\x03@drone").await;
+    h.wait_for("Looking up @").await;
+    let y = h.screen().iter().position(|s| s.contains("Looking up @")).unwrap() - 2;
+    h.type_text(&format!("\x1b[<0;5;{y}M")).await;
+    release.cancel();
+    h.wait_for("Drone").await;
+    h.type_text(&format!("\x1b[<0;5;{y}m")).await;
+    assert_eq!(h.app.draft(), "@drone");
+
+    // With no match the literal text can still be sent.
+    h.control.set("references", serde_json::json!([]));
+    h.type_text("\x03mention @nobody").await;
+    h.wait_for("No matches").await;
+    h.type_text("\r").await;
+    h.wait_for_call("submit:mention @nobody").await;
     h.close().await;
 });
 

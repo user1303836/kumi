@@ -295,6 +295,18 @@ pub const COMMANDS: &[Command] = {
             &["objective"],
             can(|c| c.goal && !c.reads_only),
         ),
+        command("/readonly", "◌", Work, "Inspect without changing the project or capturing audio", &["inspect"], ALWAYS),
+        Command {
+            args: &[arg("action", 1, &[], Completes::Words(&["keep", "show"]))],
+            ..command(
+                "/study",
+                "≡",
+                Work,
+                "Study the project read-only. /study keep saves this conversation and /study show reads the report",
+                &["analyze"],
+                can(|c| c.memory),
+            )
+        },
         command("/memory", "★", Work, "What Kumi remembers", &["notes"], can(|c| c.memory)),
         command("/note", "✎", Work, "Change a note's words: /note <id> <new words>", &[], can(|c| c.change_note)),
         command("/recipes", "≣", Work, "Your saved ways of working", &[], can(|c| c.recipes)),
@@ -302,6 +314,14 @@ pub const COMMANDS: &[Command] = {
         command("/jobs", "◐", Work, "What's running in the background: see, stop or run one again", &[], can(|c| c.jobs)),
         command("/logout", "⇤", Models, "Sign out of a provider", &[], can(|c| c.models)),
         command("/status", "⊙", Kumi, "What Kumi is connected to", &["connection"], ALWAYS),
+        command(
+            "/settings",
+            "⚙",
+            Kumi,
+            "Change how Kumi looks and works",
+            &["preferences", "config", "appearance", "colors", "notifications", "mouse"],
+            ALWAYS,
+        ),
         command("/update", "⇪", Kumi, "Get the newest Kumi", &["upgrade", "version"], front(Front::Updates)),
         command("/changelog", "¶", Kumi, "What's new in Kumi", &["release", "news"], ALWAYS),
         command("/help", "?", Kumi, "Keys and commands", &[], ALWAYS),
@@ -547,6 +567,9 @@ pub enum Why {
 pub enum Effect {
     Quit,
     Help,
+    Settings {
+        filter: String,
+    },
     Changelog,
     Jobs,
     Voice,
@@ -595,6 +618,12 @@ pub enum Effect {
     /// `/goal` alone while a goal works: its tab.
     ShowGoal,
     Goal,
+    /// A read-only inspection or a saved study.
+    Inspect,
+    KeepStudy,
+    ShowStudy {
+        id: Option<String>,
+    },
     /// `/loop <what>`: the line goes as a request.
     Loop,
     Undo,
@@ -651,6 +680,9 @@ pub fn run(line: &str, now: &Now) -> Effect {
         "/recipes" if can.recipes => return Effect::Recipes,
         "/memory" if can.memory => return Effect::Memory,
         _ => {}
+    }
+    if let Some(filter) = argument(line, "/settings") {
+        return Effect::Settings { filter };
     }
     if let Some(words) = argument(line, "/model").filter(|_| can.models) {
         return Effect::Model { words };
@@ -729,6 +761,19 @@ pub fn run(line: &str, now: &Now) -> Effect {
     }
     if with_words("/goal") && can.goal {
         return Effect::Goal;
+    }
+    if argument(line, "/readonly").is_some() {
+        return Effect::Inspect;
+    }
+    if let Some(words) = argument(line, "/study").filter(|_| can.memory) {
+        return match words.as_str() {
+            "keep" => Effect::KeepStudy,
+            "show" => Effect::ShowStudy { id: None },
+            _ => match argument(&words, "show") {
+                Some(id) => Effect::ShowStudy { id: Some(id) },
+                None => Effect::Inspect,
+            },
+        };
     }
     if with_words("/loop") {
         return Effect::Loop;

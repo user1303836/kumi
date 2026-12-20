@@ -21,7 +21,9 @@ mod models;
 mod music;
 mod palette;
 mod panels;
+mod progress;
 mod records;
+mod settings;
 mod setup;
 use kumi_daw::setup::DawSetup;
 pub use music::{music_lines, parse_music, MusicAsked, MUSIC_FOOTER};
@@ -205,6 +207,8 @@ pub struct TuiOptions {
     /// The colours the screen is drawn in (`theme`): dark, light or colour-blind; None follows the terminal (`system`),
     /// light on a light background, and switches as the terminal says its colours changed.
     pub theme: Option<&'static super::style::Theme>,
+    /// Where to keep changes from /settings. Without a file they last for this session.
+    pub settings_file: Option<String>,
 }
 /// When the header shows how full the answering model's context is: from half full (`auto`), always, or never.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -289,6 +293,7 @@ impl TuiOptions {
             typeahead: Vec::new(),
             keys: None,
             theme: None,
+            settings_file: None,
         }
     }
 }
@@ -309,20 +314,33 @@ struct Aside {
 struct Naming {
     query: String,
     asked: u64,
-    rows: Vec<kumi_agent::core::references::Candidate>,
+    /// None until the session has replied for this query. A finished search can have no matches.
+    rows: Option<Rc<[kumi_agent::core::references::Candidate]>>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Waiting,
+    Asked,
+    Accepted,
+}
+
+/// Everything that belongs to one request, captured before the producer can start another draft.
 #[derive(Clone)]
-struct Held {
+struct Outgoing {
     /// What the session gets: each chip's whole paste in its place.
     text: String,
-    /// What the conversation shows: each chip as its label.
-    shown: String,
     /// The words as the box held them, to come back there as they were, chips and all.
     words: Composed,
+    attachments: Vec<Attachment>,
+    pinned: Option<Pin>,
+}
+struct Held {
+    message: Outgoing,
+    /// What the conversation shows: each chip as its label.
+    shown: String,
     when: &'static str,
-    taken: bool,
-    /// Sent to the answer under way, and not answered yet: the events before the answer don't send it again.
-    asked: bool,
+    /// An acknowledgement can arrive after other entries (or this one) left the queue.
+    delivery: Rc<Cell<Delivery>>,
 }
 #[derive(Clone)]
 struct Pin {
@@ -462,6 +480,9 @@ struct State {
     /// Where the conversation is scrolled to.
     view: super::transcript_view::TranscriptView,
     page: i32,
+    menu_window: Option<complete::MenuWindow>,
+    /// A press on a suggestion, only completed by a release on that same cell and suggestion.
+    menu_press: Option<(i32, i32, complete::Insert)>,
     menu_index: usize,
     menu_dismissed: bool,
     /// The box's words when ↑↓ last chose in the `/` menu: a command found only by the words of what it does runs on
@@ -517,6 +538,8 @@ struct State {
     instant_running: bool,
     instant_changes: Vec<String>,
     busy_since: f64,
+    /// The last public words streamed this turn. A progress line gives way to the reply as it arrives.
+    spoke_at: Option<(f64, usize)>,
     turn_changes: usize,
     /// Which earlier message ↑ shows, and the draft set aside meanwhile.
     recall: Option<(usize, Draft)>,
@@ -528,12 +551,8 @@ struct State {
     references: Option<Naming>,
     /// How many times the session was asked what `@` names: an answer to an older ask is dropped.
     reference_asks: u64,
-    last_sent: Option<String>,
-    /// The last message sent, as the box held it: the session handing it back puts its chips back too.
-    last_words: Option<Composed>,
-    /// A held message being sent after an answer: handed back by the session meanwhile, it's left to the send's own
-    /// failure to put back, so it comes back once.
-    sending_held: Option<String>,
+    /// Retrying a request must not take the files or pin of a newer draft.
+    last_sent: Option<Outgoing>,
     /// The messages sent this run with chips, by their history entry, newest last: ↑ brings them back as chips.
     sent_words: Vec<(String, Composed)>,
     tree: Option<DeviceTree>,
@@ -642,6 +661,62 @@ struct State {
     plan_before: Option<kumi_ai::providers::usage::PlanWindow>,
 }
 impl State {
+    fn take_message(&mut self, text: String, words: Composed) -> Outgoing {
+        Outgoing { text, words, attachments: std::mem::take(&mut self.attachments), pinned: self.pinned.clone() }
+    }
+
+    /// Steering delivers only words. A file, a reference, or a different target needs its own request.
+    fn needs_own_turn(&self) -> bool {
+        !self.attachments.is_empty()
+            || !self.editor.references().is_empty()
+            || self.pinned.as_ref().map(|pin| &pin.pin) != self.last_sent.as_ref().and_then(|m| m.pinned.as_ref()).map(|pin| &pin.pin)
+    }
+
+    fn return_files(&mut self, mut files: Vec<Attachment>) {
+        if files.is_empty() {
+            return;
+        }
+        files.append(&mut self.attachments);
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|file| seen.insert(file.path.clone()));
+        self.attachments = files;
+    }
+
+    /// Messages come back above the draft in sending order, with any new files kept after theirs.
+    fn put_back(&mut self, messages: impl IntoIterator<Item = Outgoing>) {
+        self.finish_recall();
+        let mut files = vec![];
+        let mut words = vec![];
+        let mut conflict = false;
+        for message in messages {
+            if words.is_empty() && self.editor.is_empty() && self.attachments.is_empty() && !self.pasting {
+                self.pinned = message.pinned;
+            } else if self.pinned.as_ref().map(|p| &p.pin) != message.pinned.as_ref().map(|p| &p.pin) {
+                conflict = true;
+            }
+            words.push(message.words);
+            files.extend(message.attachments);
+        }
+        if conflict {
+            self.pinned = None;
+            self.transcript.add(Entry::Notice {
+                text: "These drafts had different targets. Check the combined message and pin a target before sending.".into(),
+                tone: NoticeTone::Warn,
+            });
+        }
+        self.editor.put_back(&words);
+        self.return_files(files);
+        self.menu_dismissed = true;
+    }
+
+    /// A refusal can arrive through Resend, through the submit result, or both. Restore the request only once.
+    fn return_last(&mut self) {
+        if let Some(sent) = self.last_sent.take() {
+            let rest = std::mem::take(&mut self.held);
+            self.put_back(std::iter::once(sent).chain(rest.into_iter().map(|h| h.message)));
+        }
+    }
+
     fn new(options: &TuiOptions) -> Self {
         Self {
             shared: None,
@@ -693,6 +768,8 @@ impl State {
             answer_models: Default::default(),
             view: Default::default(),
             page: 10,
+            menu_window: None,
+            menu_press: None,
             menu_index: 0,
             menu_dismissed: false,
             menu_chosen: None,
@@ -735,6 +812,7 @@ impl State {
             instant_running: false,
             instant_changes: Vec::new(),
             busy_since: 0.,
+            spoke_at: None,
             turn_changes: 0,
             recall: None,
             search: None,
@@ -742,8 +820,6 @@ impl State {
             references: None,
             reference_asks: 0,
             last_sent: None,
-            last_words: None,
-            sending_held: None,
             sent_words: Vec::new(),
             tree: None,
             tree_revision: 0,
@@ -813,6 +889,8 @@ impl State {
 }
 struct Inner {
     options: TuiOptions,
+    preferences: Cell<settings::Preferences>,
+    system_theme: Cell<&'static super::style::Theme>,
     state: RefCell<State>,
     tty: Tty,
     renderer: RefCell<Renderer>,
@@ -928,7 +1006,8 @@ impl TuiApp {
             let resize = weak.clone();
             let profile = options.terminal.clone().unwrap_or_else(away::detect_profile_here);
             // The producer's theme, or the terminal's: before anything is drawn or mixed in it.
-            super::style::set_theme(options.theme.unwrap_or_else(|| super::style::for_background(profile.background)));
+            let system_theme = super::style::for_background(profile.background);
+            super::style::set_theme(options.theme.unwrap_or(system_theme));
             super::markdown::set_terminal_opens_links(profile.hyperlinks);
             let graphics = options.graphics.unwrap_or_else(|| {
                 let cells_only = std::env::var("KUMI_PICTURES").is_ok_and(|value| value == "cells");
@@ -1016,6 +1095,8 @@ impl TuiApp {
                 .linking(profile.status);
             Inner {
                 state: RefCell::new(State::new(&options)),
+                preferences: Cell::new(settings::Preferences::new(&options)),
+                system_theme: Cell::new(system_theme),
                 options,
                 tty,
                 renderer: RefCell::new(renderer),
@@ -1043,6 +1124,11 @@ impl TuiApp {
     #[doc(hidden)]
     pub fn transcript_layout_count(&self) -> usize {
         self.0.state.borrow().transcript.laid_out
+    }
+    /// Whether commands that need an idle session still have to wait for Start.
+    #[doc(hidden)]
+    pub fn starting_session(&self) -> bool {
+        self.0.state.borrow().starting
     }
     /// Whether typed bytes wait to be read as a key, for the tests: an Escape typed alone is a key once its delay passes,
     /// and the next key typed before then would be read with it, as that key with alt.
@@ -1075,7 +1161,7 @@ impl TuiApp {
                 willington: self.willington().is_some(),
             },
             mouse: options.mouse,
-            copy_on_select: options.copy_on_select,
+            copy_on_select: self.0.preferences.get().copy_on_select,
         }
     }
     /// A hint whose keys are as the keymap has them (`Keymap::hint`).
@@ -1090,6 +1176,19 @@ impl TuiApp {
     /// nothing there.
     fn actions(&self, scope: Scope, event: &InputEvent) -> Vec<&'static str> {
         Chord::of(event).map(|chord| self.0.keymap.actions(scope, &chord)).unwrap_or_default()
+    }
+    /// An unsolicited choice or job must not claim Enter while the producer is composing.
+    fn free_for_prompt(&self, state: &State) -> bool {
+        !state.closing
+            && state.setup.is_none()
+            && state.overlays.is_empty()
+            && state.held.is_empty()
+            && state.editor.is_empty()
+            && state.attachments.is_empty()
+            && state.search.is_none()
+            && !state.pasting
+            && !self.0.tty.lent()
+            && !self.0.voice.as_ref().is_some_and(|voice| voice.active())
     }
     fn busy(&self) -> bool {
         matches!(self.session().status().state, TurnState::Running | TurnState::Cancelling)
@@ -1172,7 +1271,7 @@ impl TuiApp {
             state.suppress = true;
             state.stream.discard();
             // The producer quitting, not Kumi closing to open again (with another DAW, or updated) or failing to start.
-            printing = self.0.options.transcript_on_quit && message.is_none() && !state.reopening;
+            printing = self.0.preferences.get().transcript_on_quit && message.is_none() && !state.reopening;
             let flashes = std::mem::take(&mut state.flash_timers);
             let timers = [
                 state.tree_refresh.take(),

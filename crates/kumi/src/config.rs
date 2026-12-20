@@ -451,6 +451,9 @@ pub struct Settings {
     /// "always" or "off": when the header shows how full the model's context is; "auto" shows it past half.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_meter: Option<String>,
+    /// false hides the live summary between replies on a long task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_line: Option<bool>,
     /// Whether every frame is drawn whole; the terminal decides when none is set (Windows Terminal draws whole).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full_repaint: Option<bool>,
@@ -520,7 +523,7 @@ fn server_settings(value: &Value) -> Vec<ServerSetting> {
         })
         .collect()
 }
-fn voice_settings(value: &Value) -> Option<VoiceSettings> {
+pub(crate) fn voice_settings(value: &Value) -> Option<VoiceSettings> {
     let send = (value.get("send") == Some(&Value::Bool(true))).then_some(true);
     let language = value
         .get("language")
@@ -608,6 +611,7 @@ pub fn read_settings(file: &str) -> Settings {
         transcript_on_quit: (value["transcriptOnQuit"] == false).then_some(false),
         theme: value["theme"].as_str().filter(|theme| ["dark", "light", "colorblind"].contains(theme)).map(str::to_string),
         context_meter: value["contextMeter"].as_str().filter(|meter| ["always", "off"].contains(meter)).map(str::to_string),
+        progress_line: (value["progressLine"] == false).then_some(false),
         full_repaint: value["fullRepaint"].as_bool(),
     }
 }
@@ -641,6 +645,7 @@ const KNOWN_SETTINGS: &[&str] = &[
     "transcriptOnQuit",
     "theme",
     "contextMeter",
+    "progressLine",
     "fullRepaint",
 ];
 /// The longest wait before Kumi answers for the producer: an hour.
@@ -650,6 +655,7 @@ const MAX_ANSWER_AFTER: u64 = 3600;
 /// file holds now: what this Kumi added or took away since `before` (the folders it last kept, or read), so another
 /// Kumi's folders stay too. None forgets them all.
 pub fn write_music_settings(file: &str, folders: Option<&[String]>, before: Option<&[String]>, offered: bool) -> Result<(), RuntimeError> {
+    let _lock = settings_writer();
     let mut next = match read_json(file) {
         Some(Value::Object(raw)) => raw,
         _ => Map::new(),
@@ -671,7 +677,7 @@ pub fn write_music_settings(file: &str, folders: Option<&[String]>, before: Opti
     if offered {
         next.insert("musicOffered".into(), json!(true));
     }
-    write_settings(file, &Value::Object(next))?;
+    write_settings_locked(file, &Value::Object(next))?;
     write_private(&music_answer_file(file), &file_text(&json!({"musicFolders": folders, "musicOffered": offered})))
 }
 /// Whether the settings say Kumi offered to learn the producer's music (another Kumi may have since this one read them).
@@ -686,6 +692,7 @@ fn music_answer_file(settings: &str) -> String {
 }
 /// Only the audio editor writes typed audio changes; untouched future tasks, protocols and options stay raw.
 pub(crate) fn write_audio_settings(file: &str, config: &kumi_ai::audio::Config) -> Result<(), RuntimeError> {
+    let _lock = settings_writer();
     let settings = read_settings(file);
     let before = serde_json::to_value(&settings.audio_models).map_err(|error| RuntimeError::plain(error.to_string()))?;
     let after = serde_json::to_value(config).map_err(|error| RuntimeError::plain(error.to_string()))?;
@@ -696,7 +703,7 @@ pub(crate) fn write_audio_settings(file: &str, config: &kumi_ai::audio::Config) 
     patch_audio_settings(&mut audio, &before, &after);
     let mut next = serde_json::to_value(settings).map_err(|error| RuntimeError::plain(error.to_string()))?;
     next["audioModels"] = audio;
-    write_settings(file, &next)
+    write_settings_locked(file, &next)
 }
 fn patch_audio_settings(raw: &mut Value, before: &Value, after: &Value) {
     if before == after {
@@ -720,8 +727,38 @@ fn patch_audio_settings(raw: &mut Value, before: &Value, after: &Value) {
         *raw = after.clone();
     }
 }
+// The session and its screen run on separate threads and use the same temporary file for settings.
+// Lock the whole read, edit and write, so a library or audio save cannot restore stale preferences.
+fn settings_writer() -> std::sync::MutexGuard<'static, ()> {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITER.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Change one terminal preference in the latest file. Leave the model, provider configuration and
+/// unknown fields alone, even if this Kumi can't read them. None restores the default.
+pub(crate) fn write_preference(file: &str, key: &str, value: Option<Value>) -> Result<(), RuntimeError> {
+    let _lock = settings_writer();
+    let mut raw: Map<String, Value> = match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| RuntimeError::plain("Check settings.json. Kumi needs a JSON object to save changes."))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(error) => return Err(RuntimeError::plain(error.to_string())),
+    };
+    if let Some(value) = value {
+        raw.insert(key.into(), value);
+    } else {
+        raw.remove(key);
+    }
+    write_private(file, &file_text(&Value::Object(raw)))
+}
+
 /// A JSON object preserves the difference between omitting a setting and explicitly clearing it.
 pub fn write_settings(file: &str, next: &Value) -> Result<(), RuntimeError> {
+    let _lock = settings_writer();
+    write_settings_locked(file, next)
+}
+
+fn write_settings_locked(file: &str, next: &Value) -> Result<(), RuntimeError> {
     let before = serde_json::to_value(read_settings(file)).unwrap();
     let raw = read_json(file);
     let mut settings = Map::new();
@@ -802,6 +839,7 @@ pub fn write_settings(file: &str, next: &Value) -> Result<(), RuntimeError> {
         ("transcriptOnQuit", Some(json!(true))),
         ("theme", Some(json!("system"))),
         ("contextMeter", Some(json!("auto"))),
+        ("progressLine", Some(json!(true))),
         ("fullRepaint", None),
     ] {
         if let Some(value) = next.get(key).or_else(|| raw.as_ref().and_then(|raw| raw.get(key))) {

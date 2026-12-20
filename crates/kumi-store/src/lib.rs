@@ -18,6 +18,7 @@ pub mod observations;
 pub mod palettes;
 mod reader;
 mod schema;
+pub mod studies;
 pub mod sync;
 pub mod techniques;
 mod writer;
@@ -99,6 +100,11 @@ impl Store {
     /// Open a Set's history (`history`) the same way: its own file, with its own schema.
     pub fn open_history(path: impl AsRef<Path>) -> Result<Store, StoreError> {
         Store::open_with(path.as_ref(), |connection| schema::migrate_with(connection, history::MIGRATIONS))
+    }
+    /// A project's studies live next to its history and have their own schema. Older versions
+    /// can still open the producer's notes and undo history after a rollback.
+    pub fn open_studies(path: impl AsRef<Path>) -> Result<Store, StoreError> {
+        Store::open_with(path.as_ref(), |connection| schema::migrate_with(connection, studies::MIGRATIONS))
     }
     fn open_with(path: &Path, migrate: impl FnOnce(&mut Connection) -> Result<(), StoreError>) -> Result<Store, StoreError> {
         let path = path.to_path_buf();

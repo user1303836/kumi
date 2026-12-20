@@ -10,6 +10,7 @@ Kumi はターミナルウィンドウ全体を使い、Kumi が閉じたとき�
 
 - **ヘッダー：** Kumi、Set の名前、モデルとその effort（どれだけ深く考えるか）、動いているバックグラウンドジョブの数（◐ 2 jobs）、Live との接続。Live の再生中は、テンポの横で黄色いライトが拍に合わせて点滅します（小節の最初の拍で最も明るくなります）。フォールバックモデルが答えている間は、そのモデルが「· fallback」付きで表示されます。プランの上限が近いとき（枠の 80% を使ったとき）は、モデルの横に「plan 84% · resets 14:20」と表示されます。モデルのコンテキストが半分を超えると、モデルの横のメーターがどれだけ埋まったかを示します（「context ▰▰▰▰▰▰▱▱▱▱ 62%」、80% からは警告の色）。settings.json の `"contextMeter": "always"` で最初から表示し、`"off"` で表示しません。
 - **会話**（左）：あなたのメッセージ、Kumi の答えとそのステップを、普段の言葉で（"looked at your Set"）、それぞれの所要時間とともに表示します。作業中のステップは種類ごとにアニメーションします（検索、読み込み、デバイスの作成、変更、試聴、再生）。同じステップを何度も行うと一行にまとまります（"read a page ×3"）。Kumi が聴いたファイルはスペクトラムとして表示されます：10 の帯域を周波数軸の上に実際の幅で並べ、高さは 1 オクターブあたりのエネルギー（いちばん大きい帯域から何 dB 下か）、その下にバランスの傾き（ピンクノイズが 0、それより下ほど暗い）。リファレンスと比べたときは、帯域ごとの差を表示します。Kumi が保存したものは専用の行として表示されます：✎ メモ、◆ テクニック、↻ レシピ、✦ マッチングから得た教訓。モデルがステップの合間に考えている間は、その推論の見出しが作業中のステップと同じように専用の行に表示されます。終わった答えには、目立たない一行が付きます：かかった時間、変更の数、そして API キーならトークン数、サブスクリプションならプランのうち使った割合（「6.2s · 2 changes · 18.4k in · 1.2k out」）。
+- **時間のかかる作業**では、ステップの合間に Kumi が短い報告をすることがあります。15 秒経つか 5 ステップに達すると、経過時間、ステップ数、変更数、今の作業や待っている対象が表示されます。回答が届くとこの表示は消えます。`/copy` でコピーするのは途中経過を除いた最後の回答です。
 - **FOCUS**（右上）：Live でいまいる場所を、選択の変化に合わせて表示します。ラックのチェーンを含むトラックのデバイスツリー、小さなピアノロールで表したクリップのノート、またはセッションやアレンジメントの帯です。指し示したデバイス（クリックするか、Live で **Ask Kumi about this** を使う）は、次からのメッセージのためにピン留めされます。
 - **NOW**（右中央）：Kumi がしていることを、その場で描きます。値の変更前と変更後、EQ やコンプレッサーのカーブ、オートメーションのレーン、新しいクリップのノート、色見本、チェーンに収まるデバイス、Set のトラックの中の新しいトラック、タイムライン上の新しいロケーター、"▶ Playing from the start marker" などです。Kumi がモデルを待っている間は、その理由といつまで待つかを表示します：「retrying in 5s · ChatGPT is busy」「carrying on at 14:20 (in 2h 13m) · ChatGPT's plan limit」「offline · trying again in 20s」（どれも Esc で止められます）。モデルが考えている間は、NOW がその長さ（「thinking · 31s」）と推論の見出しを表示します。一行だけで、推論そのものは表示されず、答えにも `/copy` にも入りません。
 - **タブ**（右下）：**HISTORY** には、Kumi が最近保存した三つのもの（それぞれに **forget**）、続いてすべての変更が新しい順に並び、それぞれに **undo**、取り消せないものには **kept** / **no undo** / **check Live** が付きます。変更を開くと、その図が表示されます：EQ のカーブ、コンプレッサーのカーブ、ノート（新しいものは色付き、消えたものは薄く）、オートメーションのレーン（パラメーター名付きで、その範囲で描きます）、ルート（一つのバスに送るトラックはそこで合流するように描きます）、トランスポートの設定、ロケーター、クリップのワープマーカー、WAV か AIFF のオーディオクリップの波形（再生される部分は色付き）、または各値の変更前と変更後。Live が頼んだ値と違う値を設定したときは、頼んだ値も添えます（"asked -2 dB"）。プランが複数のトラックにまたがって行った変更（「ドラム、ベース、キーをミュート」）は一つの項目になります：図には各トラックの値が出て、undo でそれぞれを新しい順に取り消し、取り消せないものがあればどれを残したかを伝えます。**GOAL** は `/goal` を表示します（設定されるまでは "No goal yet"）：ゴール、予算に対する済んだターン数と時間（ステータス行は進行中のターンを数えます）、最後の確認、次にやること。音を合わせる `/loop` では、最高スコアとその推移、首位の候補、経過時間です。最初のバックグラウンドジョブとともに **JOBS** が加わります：それぞれの進み具合、時間、トークンが新しい順に並び、**stop** が付きます。Enter でそのステップとレポートを開きます。
@@ -88,7 +89,7 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 
 ## Kumi の中のコマンド
 
-`/` を入力するとこれらのメニューが出ます：↑↓ で選び、Tab で補完、Enter で実行、Esc で閉じます。どのコマンドも、ここでもヘルプでも名前の横にアイコンが付き、何についてのコマンドかで色分けされます：会話、Live とあなたのサウンド、モデル、Kumi の作業と記憶、Kumi 自身。コマンドとスペースを入力すると、メニューはそのコマンドが取る言葉を出します：`/palette use` ならパレット、`/resume` なら保存された会話、`/slots listening` ならそのスロットに使えるモデル、`/model` なら使えるモデル、`/export` なら形式。Tab で選んだものを入れます。Enter は名前を入力したものだけを実行するので、途中まで入力した言葉はまず入力欄に入ります。パスで始まるメッセージ（ターミナルにドラッグしたファイル）は、コマンドではなくメッセージとして扱われます。
+`/` でコマンド、`@` でプロジェクト内の対象を探せます。↑↓、Page Up/Down、メニュー上でのマウスホイールで移動します。候補をクリックするか Tab を押すと入力欄に入ります。Enter でコマンドを実行するか、`@` の参照を挿入します。Esc で入力は残したままメニューを閉じます。どのコマンドも、ここでもヘルプでも名前の横にアイコンが付き、何についてのコマンドかで色分けされます：会話、Live とあなたのサウンド、モデル、Kumi の作業と記憶、Kumi 自身。コマンドとスペースを入力すると、メニューはそのコマンドが取る言葉を出します：`/palette use` ならパレット、`/resume` なら保存された会話、`/slots listening` ならそのスロットに使えるモデル、`/model` なら使えるモデル、`/export` なら形式。Tab で選んだものを入れます。Enter は名前を入力したものだけを実行するので、途中まで入力した言葉はまず入力欄に入ります。パスで始まるメッセージ（ターミナルにドラッグしたファイル）は、コマンドではなくメッセージとして扱われます。
 
 | コマンド | 内容 |
 | --- | --- |
@@ -118,6 +119,10 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | `/map` | あなたのサウンドと曲を 2 枚の地図として全画面で表示する（Tab で切り替え）：サウンドは種類ごと、曲はスタイルごとの色。矢印キーでその方向のいちばん近い点へ、Shift と矢印で移動、+ と − でズーム、クリックで点を選び、`/` で種類・フォルダー・パック・ジャンルタグで絞り込み、Space で点を再生、マウスが点の上に来るとすぐその点が再生される（2 秒まで。`h` でオンとオフを切り替え、Kumi が記憶）。ボックスのドラッグ、Ctrl を押しながらのクリック、`x`、`a`（絞り込みで残るものすべて）、`g`（それぞれのいちばん近いもの）で点を拾い、Enter でそれら（または選んだ点）をパレットに入れる。Esc はまず拾ったものを放す。地図は長い辺が画面の横に来るように回転する。大きなライブラリーを縮小すると、密集している場所ほど明るく、ズームすると点が大きくなり（典型的なサウンドは少し大きめ）、点が集まる場所はほのかに光り、名前が出る。点字ではズームと移動がなめらかに動く。画像を表示できるターミナル（kitty、Ghostty）では画像、それ以外では点字、基本的なコンソールでは一覧。Esc で閉じる。サウンドを選んだら、`d` と作り方のキーで新しいサウンドを作れます（`b` blend、`a` attack、`r` resonate、`m` modulate、`t` texture、`l` loop、`s` smear、`k` stack）。できると鳴り、地図の下にレシピが出ます。`r` で別のバリエーション、`k` でパレットに残し、`p` でもう一度再生します。 Shift か Ctrl を押しながらドラッグすると、拾った点に別のボックスを足せる（Shift とドラッグを文字の選択に使うターミナルでは Ctrl で）。Esc か、点のない所のクリックで拾った点を放し、地図の下のキーに数が出る。中ボタンのドラッグで地図を動かす。点をドラッグすると動かせ、Kumi がファイルごとにその場所を覚える（`~/.kumi/map-moves.json`、`KUMI_MAP_MOVES_FILE`）。Shift+R で動かした点を元に戻す（拾った点、なければすべて）。`l` でサウンドの並べ方を切り替え、点が滑らかに移る：類似度、キャラクター（暗い ↔ 明るい、パンチ ↔ ソフト）、質感（トーナル ↔ ノイジー、高い ↔ 低い）、キー（五度圏）、テンポ、ファミリー、長さ、フォルダー。Shift+L で戻る。`n` で拾った点に音が似たサウンドを拾い足す（✦ の印）。作るときは拾ったサウンドをすべて使う。作ったサウンドは地図の下に並び、`1`〜`9`（またはクリック）で次を作る素材として拾える（地図の点と一緒でも、それだけでも）。`e` で作り方のオプションを開く：どの作り方にもあるステア（暗い ↔ 明るい、ボディ、フィルター、レゾナンス、ノイズ、パンチ、長さ、ドライブ、クラッシュ、幅、空間、各サウンドのピッチ、リバース、開始位置、ディレイ、パン、レベル）、Resonate のペアリング・リング・ディケイ、Modulate のキャリア・種類・段数・リトリガー、Loop のテンポ（設定しなければ DAW のテンポ）・小節数・スタイルとビートやメロディーの各設定。↑ ↓ で選び、← → で変え（Shift で大きく）、Backspace で行をシード任せに戻し、`0` でリセット、`r` でランダム、Tab で次の作り方、Enter で作る。作り方ごとに Kumi の実行中は保たれる。`v` で拾ったサウンドを選んだ点に向けて育てる（2 つ拾ったときは 1 つ目から 2 つ目へ）：途中の 7 つのサウンドを順に作り、地図に道として描く。`[` と `]` で再生、`k` で残し、`1`〜`9` で素材にし、`r` で別の道を育てる。 |
 | `/map open` | 地図をブラウザーに表示する：点にポインターを合わせると名前、ホイールでズーム、Shift とドラッグ（または Lasso）で点を選び、絞り込みは言葉を含むものを残し、グループは表示と非表示を切り替えられ、クリックで点を再生。アクションは入力欄に言葉を入れ、Add to palette は拾った点をパレットに入れる。このコンピューターだけから、ランダムな鍵の付いたリンクで提供する。SSH 越しでは、転送するポートを Kumi が伝える。`/map close` で閉じ、Kumi を終了しても閉じる。 中ボタンのドラッグで地図を動かし、Shift とドラッグで拾った点に足し、点からドラッグするとその点を動かせる（そのページを閉じるまで）。並べ方のボタンで、類似度、キャラクター、質感、キー、テンポ、ファミリー、長さ、フォルダーで並べ替える。点を拾うと「More like these」（最初の 16 個から）が入力欄にメッセージを入れ、「Clear」（または Esc、点のない所のクリック）で放す。 |
 | `/palette` | パレット：`/map` やブラウザーの地図で集めた、使いたいサウンド。`/palette` で一覧、`/palette new <名前>`、`use <名前>`、`rename <名前>`、`forget <名前>`。セッションをまたいで残り、各セッションはそのうち一つを使う。Kumi は依頼のたびにパレットを読む。`/palette strict` ではパレットのサウンドだけを使い、`/palette loose [k]` ではそれぞれのサウンドに、ライブラリーでいちばん近い k 個（指定がなければ 5 個、あなたのプロジェクトで使われているものが先）も加わる。それらは `/map` にうっすら印が付き、Kumi はそれを使うとそう伝えて、パレットに加えるか尋ねる。右ペインの PALETTE にそのサウンドが並び、Space で再生、`x` で外し、最後の行でキットとして読み込むよう Kumi に頼める。その下の MAKE は、そのサウンド（いくつでも）から新しいサウンドを作ります（Blend、Attack、Resonate、Modulate、Texture、Loop、Smear、Stack。ガイドの「手持ちのサウンドから新しいサウンドを作る」を参照）。できるとすぐに鳴り、MADE に並びます。Space で再生、`r` で別のバリエーション、`k` でパレットに残し、`x` で一覧から外します。作ったサウンドは `~/.kumi/audio/design` に保存されます |
+| `/readonly <質問>` | この依頼の間、編集・再生・録音を無効にしてプロジェクトを調査 |
+| `/study [質問]` | 保存済みのプロジェクトを読み取り専用で調べ、レポートを保存 |
+| `/study keep` | このプロジェクトの会話を調査結果として保存 |
+| `/study show [id]` | 最新のレポート、または `/memory` の ID を指定して表示 |
 | `/memory` | Kumi が保存しているすべて：あなたとこの Set についてのメモ、あなたの Set から学んだこと、テクニック、レシピ、教訓。一つ選ぶと忘れさせられる（メモは言葉を変えるかピン留めもでき、レシピは実行するか忘れさせる） |
 | `/note <id> <new words>` | モデルを使わずにメモの言葉を変える。`/memory` でメモの「Change the words」を選ぶと入力が始まる |
 | `/recipes` | あなたのレシピ：実行するか、忘れさせる。空欄のあるレシピは `/recipe` の行を書き始め、ピン留めしたものを埋めておくので、続きを入力する |
@@ -127,10 +132,18 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | `/voice` | 話しかける機能：開始と停止、「止めたら送る」、話す言語、マイク |
 | `/update` | 最新の Kumi を取得する：確認してから閉じ、更新し、同じ会話で再び開く |
 | `/changelog` | Kumi の新機能：アップデート前のバージョン以降のすべての項目（なければ最新の 3 リリース）と、全履歴の場所を表示する |
+| `/settings [filter]` | テーマ、進捗表示、通知などを変更します。F2 なら下書きを残したまま開けます。例：`/settings theme` |
 | `/help` | キーとコマンドを、セクションに分けてスクロールするパネルで表示する。空の入力欄で `?` を押しても開く |
 | `/quit` | Kumi を閉じる |
 
 `/new`、`/reconnect`、`/refresh`、`/undo`、`/takeback` は Kumi が答えていないときだけ使えます。答えの途中では、Kumi はそう伝え、何も変えません。
+
+### 設定を変更する
+
+- 文字を入力して絞り込み、↑ ↓ またはホイールで移動します。← → で値を切り替えます。Enter またはクリックで値を変えるか、選択画面を開きます。
+- 変更はすぐに `~/.kumi/settings.json` に保存されます。**On next start** の項目は次回の起動時に反映されます。
+- Esc で絞り込みを解除し、選択画面から戻るか、設定を閉じます。Ctrl+U は絞り込みだけを解除します。
+- **Progress line** をオフにすると、長い作業中の進捗表示を隠せます（`"progressLine": false`）。ステップの間の返答は引き続き表示されます。
 
 ## 即時フレーズ
 
@@ -158,9 +171,9 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 
 | キー | 動作 |
 | --- | --- |
-| Enter | 送信。Kumi の作業中は、進行中のステップの後にメッセージを読む。`@` で何かを指したメッセージは、答えが終わるまで待つ |
-| Tab（Kumi の作業中） | 答えが終わった後に送る。メッセージは入力欄の上で待つ |
-| Alt-↑ | 最後の待機中のメッセージを入力欄に戻す |
+| Enter | 送信。Kumi の作業中は、文章だけなら次のステップで読みます。ファイルや `@` の参照があるとき、ピンを変更したときは、回答が終わるまで待ちます |
+| Tab（Kumi の作業中） | 回答の後に送るようにします。別の下書きを始めても、待機中のメッセージのファイルとピン留めした対象は変わりません |
+| Alt-↑ | 最後の待機中のメッセージをファイルと一緒に入力欄に戻します。待機中の行をクリックすると、そのメッセージを編集できます |
 | Ctrl-J, Alt-Enter, Shift-Enter | 改行（Shift-Enter は、それを報告するターミナルで） |
 | ↑ と ↓ | 入力欄の行を移動し、その先は以前に送ったものをたどる（`/new` や再起動をまたいで保持。秘密情報は除く） |
 | Ctrl-A / Ctrl-E, Home / End | 行の先頭 / 末尾 |
@@ -219,15 +232,16 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | 場所 | アクションと Kumi 自身のキー |
 | --- | --- |
 | 入力欄 | `composer.send`（enter）、`composer.send-after`（Kumi の作業中の tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.take-back-file`（空の入力欄での backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
-| Kumi | `app.stop`（esc）、`app.take-back`（空の入力欄での esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.help`（自身のキーはなし：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
+| Kumi | `app.stop`（esc）、`app.take-back`（空の入力欄での esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（自身のキーはなし：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | ペイン | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）。タブでは `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）。ツリーでは `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
-| `/` と `@` のメニュー | `menu.up`、`menu.down`、`menu.complete`（tab）、`menu.run`（enter。`@` では tab と同じく選んだものを入れる）、`menu.close`（esc） |
+| `/` と `@` のメニュー | `menu.up`、`menu.down`、`list.page-up`、`list.page-down`、`menu.complete`（tab）、`menu.run`（enter。`@` では tab と同じく選んだものを入れる）、`menu.close`（esc） |
 | 振り返り（ctrl+r） | `search.back`（ctrl+r）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
 | 聴いている間 | `voice.send`（enter）、`voice.drop`（esc、ctrl+c） |
 | 選択したテキスト | `selection.copy`（ctrl+c）、`selection.clear`（esc） |
 | ヘルプ | `help.up`、`help.down`、`help.page-up`、`help.page-down`、`help.top`（home）、`help.end`（end）、`help.close`（esc、enter、ctrl+c、`?`） |
 | サイドの答え（`/btw`） | `aside.up`、`aside.down`、`aside.page-up`、`aside.page-down`、`aside.earlier`（←）、`aside.later`（→）、`aside.copy`（c）、`aside.close`（esc、enter、space、ctrl+c） |
 | ジョブの詳細 | `job.up`、`job.down`、`job.page-up`、`job.page-down`、`job.stop`（x）、`job.again`（r）、`job.copy`（c）、`job.close`（esc、enter、space、ctrl+c） |
+| 設定 | `settings.previous`（←）、`settings.next`（→）、`list.first`（home）、`list.last`（end）、`list.page-up`、`list.page-down`、`list.clear`（ctrl+u） |
 | 一覧 | `list.up`、`list.down`（↓、tab）、`list.next-tab`（タブがある一覧の tab）、`list.erase`（backspace）、`list.choose`（enter）、`list.choose-other`（ctrl+f）、`list.close`（esc、ctrl+c） |
 | キーの入力欄 | `key.check`（enter）、`key.erase`（backspace）、`key.clear`（ctrl+u）、`key.cancel`（esc、ctrl+c） |
 | ChatGPT のサインイン | `chatgpt.copy`（c）、`chatgpt.by-code`（d）、`chatgpt.by-browser`（b）、`chatgpt.cancel`（esc、ctrl+c） |
@@ -244,7 +258,7 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 - `/model [provider/model]`、`/effort [level|default]`、`/logout <provider>` は、フルスクリーンのアプリではパネルを開きますが、ここでは言葉で指定します。
 - `/export [md|html|json]` と `/share` はどちらもファイルを保存し、場所を伝えます。
 - `/pin <id>`、`/unpin <id>`、`/forget <id>` で `/memory` のメモを残したり忘れさせたりします。
-- `/audio`、`/voice`、`/map`、`/palette`、`/copy`、`/recipe`、`/takeback` はフルスクリーンのアプリだけにあり、プレーンモードではそう伝えます。
+- `/settings`、`/audio`、`/voice`、`/map`、`/palette`、`/copy`、`/recipe`、`/takeback` はフルスクリーンのアプリだけにあり、プレーンモードではそう伝えます。
 - `/resume` はこの Set の会話、次にほかの Set の会話に番号を付けます。別の Set の会話についての Kumi の質問には 1、2、3 で答えます（答えを待つ間もコマンドは使え、ほかの言葉にはもう一度質問します）。
 - バックグラウンドジョブが始まったときと終わったときは知らせ、あなたの依頼に必要なジョブは Kumi が何もしていないときに続きを進めます。
 - サインインはシェルから `kumi login` で行います。Ctrl-C は答えを止め、Kumi が何もしていないときは終了します。

@@ -3,6 +3,7 @@
 //! conversations; the last two are read through the session once, as the word starts, and kept until the line's
 //! command changes, never a request a frame.
 
+use super::super::width::text_width;
 use super::*;
 use kumi_agent::core::commands::{self, By, Completes, Completing, Found};
 use kumi_common::time::since;
@@ -36,13 +37,30 @@ pub(super) enum Menu {
     /// The commands the name being typed finds.
     Commands(Vec<Found>),
     /// The words the command takes for the word being typed.
-    Words { completing: Completing, offered: Vec<Offered> },
+    Words { completing: Completing, offered: Vec<Offered>, pending: bool },
     /// What `@` names, as the session ranked it for what's typed after it: `count` characters before the cursor are the
     /// `@` and those.
-    References { count: usize, rows: Vec<kumi_agent::core::references::Candidate> },
+    References { count: usize, rows: Rc<[kumi_agent::core::references::Candidate]>, pending: bool },
+}
+
+/// The rows the producer can actually see. A click must still refer to the same suggestion on release.
+pub(super) struct MenuWindow {
+    pub area: Rect,
+    pub first: usize,
+    pub menu: Menu,
+    pub line: String,
+    pub cursor: usize,
+}
+
+impl MenuWindow {
+    pub fn at(&self, x: i32, y: i32) -> Option<usize> {
+        let a = self.area;
+        (x >= a.x && x < a.x + a.width && y >= a.y && y < a.y + a.height).then(|| self.first + (y - a.y) as usize)
+    }
 }
 
 /// What the menu puts in the box for an item.
+#[derive(PartialEq)]
 pub(super) enum Insert {
     /// The line, as it now reads.
     Text(String),
@@ -63,6 +81,44 @@ impl Menu {
         }
     }
 
+    /// Guidance for an empty menu is useful too, particularly before a slow lookup returns.
+    pub(super) fn hint(&self, app: &TuiApp, width: i32) -> Option<String> {
+        let fits = |full: String, short: &str| {
+            if text_width(&full) <= width {
+                full
+            } else {
+                short.into()
+            }
+        };
+        Some(match self {
+            Menu::References { pending: true, .. } => {
+                fits(app.key_words("menu.close", "Looking up @… · {} keeps text", "Looking up @…"), "Looking up @…")
+            }
+            Menu::References { rows, .. } if rows.is_empty() => {
+                fits(app.key_words("composer.send", "No matches · {} sends text", "No matches"), "No matches")
+            }
+            Menu::Words { completing, pending: true, .. } => {
+                let what = match completing.arg.completes {
+                    Completes::Models => "Loading models…",
+                    Completes::Conversations => "Loading conversations…",
+                    Completes::Palettes => "Loading palettes…",
+                    _ => return None,
+                };
+                fits(what.into(), "Loading…")
+            }
+            _ if self.is_empty() => return None,
+            _ => {
+                let full = app.keys_hint(&[(&["menu.complete"], "completes"), (&["menu.run"], "to choose"), (&["menu.close"], "to close")]);
+                if text_width(&full) <= width {
+                    full
+                } else {
+                    let short = app.keys_hint(&[(&["menu.run"], "choose"), (&["menu.close"], "close")]);
+                    fits(short, &app.keys_hint(&[(&["menu.complete"], "fills")]))
+                }
+            }
+        })
+    }
+
     /// The chip for what `@` names at `index`.
     fn chip(count: usize, rows: &[kumi_agent::core::references::Candidate], index: usize) -> Insert {
         let row = &rows[index];
@@ -74,13 +130,13 @@ impl Menu {
     pub(super) fn fill(&self, index: usize) -> Insert {
         match self {
             Menu::Commands(found) => Insert::Text(found[index].command.name.into()),
-            Menu::Words { completing, offered } => {
+            Menu::Words { completing, offered, .. } => {
                 let line = format!("{}{}", completing.before, offered[index].candidate.word);
                 // (a name runs to the line's end: nothing follows it)
                 let next = format!("{line} ");
                 Insert::Text(if !completing.arg.to_end && commands::completing(&next, |_| true).is_some() { next } else { line })
             }
-            Menu::References { count, rows } => Menu::chip(*count, rows, index),
+            Menu::References { count, rows, .. } => Menu::chip(*count, rows, index),
         }
     }
 
@@ -89,14 +145,14 @@ impl Menu {
     /// Enter puts it in, as tab does, unless they chose it. A word not begun yet leaves the line to run as it stands.
     pub(super) fn enter(&self, index: usize, line: &str, chosen: bool) -> (Insert, bool) {
         match self {
-            Menu::Commands(found) => (Insert::Text(found[index].command.name.into()), found[index].named() || chosen),
+            Menu::Commands(found) => (Insert::Text(found[index].command.name.into()), chosen || (line != "/" && found[index].named())),
             Menu::Words { completing, .. } if completing.typed.is_empty() && !chosen => (Insert::Text(line.into()), true),
-            Menu::Words { completing, offered } => {
+            Menu::Words { completing, offered, .. } => {
                 let offered = &offered[index];
                 (Insert::Text(format!("{}{}", completing.before, offered.candidate.word)), chosen || offered.by == By::Typed)
             }
             // What's named goes in; the message is sent with the next Enter.
-            Menu::References { count, rows } => (Menu::chip(*count, rows, index), false),
+            Menu::References { count, rows, .. } => (Menu::chip(*count, rows, index), false),
         }
     }
 }
@@ -137,7 +193,58 @@ pub(super) struct Offers {
     words: Option<Rc<Vec<Candidate>>>,
 }
 
+impl State {
+    pub(super) fn retire_menu(&mut self) {
+        self.menu_index = 0;
+        self.menu_chosen = None;
+        self.menu_list = None;
+        self.menu_window = None;
+        self.menu_press = None;
+    }
+}
+
 impl TuiApp {
+    /// A changed query immediately retires the previous list. Never let a fast Enter or Tab pick
+    /// an old match or send a half-typed reference while a new ranking is in flight.
+    pub(super) fn menu_key(&self, chord: &Chord) -> bool {
+        let menu = self.menu();
+        if !menu.is_empty() {
+            return self.act_in(Scope::Menu, chord);
+        }
+        let pending = match menu {
+            Menu::References { pending, .. } => pending,
+            Menu::Words { pending: true, .. } => true,
+            _ => return false,
+        };
+        for id in self.0.keymap.actions(Scope::Menu, chord) {
+            match id {
+                "menu.close" => {
+                    let mut state = self.0.state.borrow_mut();
+                    state.retire_menu();
+                    state.menu_dismissed = true;
+                    return true;
+                }
+                "menu.complete" | "menu.up" | "menu.down" | "list.page-up" | "list.page-down" if pending => return true,
+                "menu.run" if pending && matches!(menu, Menu::References { .. }) => return true,
+                _ => {}
+            }
+        }
+        matches!(menu, Menu::References { pending: true, .. })
+            && self.0.keymap.actions(Scope::Box, chord).iter().any(|id| matches!(*id, "composer.send" | "composer.send-after"))
+    }
+
+    pub(super) fn move_in_menu(&self, rows: isize) {
+        let menu = self.menu();
+        if !menu.is_empty() {
+            let mut state = self.0.state.borrow_mut();
+            let next = state.menu_index.saturating_add_signed(rows).min(menu.len() - 1);
+            if next != state.menu_index {
+                state.menu_index = next;
+                state.menu_chosen = Some(state.editor.text());
+            }
+        }
+    }
+
     /// What the `/` menu shows for the line in the box: nothing once it's closed, while a search runs, or for a message.
     pub(super) fn menu(&self) -> Menu {
         if let Some(menu) = self.references_menu() {
@@ -152,6 +259,7 @@ impl TuiApp {
                 state.offers = Offers::default();
             }
             if state.menu_dismissed || state.search.is_some() || !text.starts_with('/') {
+                state.retire_menu();
                 return Menu::Commands(vec![]);
             }
             text
@@ -166,25 +274,20 @@ impl TuiApp {
             Menu::Commands(commands::matching(&text, &recent, |command| has.offers(command)))
         };
         let mut state = self.0.state.borrow_mut();
-        // Another list (a command's words after its name, the next word's after one) starts at its first row, nothing
-        // chosen in it: what was chosen in the last is none of its.
+        // Once the query changes, a previous highlight no longer names the same item.
         let list = match &menu {
             Menu::Commands(_) => None,
             Menu::Words { completing, .. } => Some(completing.before.clone()),
             // (`@`'s list isn't made here: references_menu makes it, and keys it)
             Menu::References { .. } => None,
         };
-        if state.menu_list != list {
+        if state.menu_list != list || state.menu_chosen.as_deref().is_some_and(|chosen| chosen != text) {
             state.menu_list = list;
             state.menu_index = 0;
             state.menu_chosen = None;
         }
         if state.menu_index >= menu.len() {
             state.menu_index = 0;
-        }
-        // A choice made with ↑↓ holds for the words it was made for.
-        if state.menu_chosen.as_deref().is_some_and(|chosen| chosen != text) {
-            state.menu_chosen = None;
         }
         menu
     }
@@ -196,9 +299,11 @@ impl TuiApp {
             return None;
         }
         let (count, query) = state.editor.at_query()?;
-        let rows = state.references.as_ref().filter(|named| named.query == query && !named.rows.is_empty())?.rows.clone();
-        // Each `@` is a list of its own, by where it is in the box: it starts at its first row, as the menu's others do.
-        let list = Some(format!("@{}", state.editor.cursor() - count));
+        let named = state.references.as_ref().filter(|named| named.query == query)?;
+        let pending = named.rows.is_none();
+        let rows = named.rows.clone().unwrap_or_default();
+        // Both the location and the query matter. Each new ranking starts at its best match.
+        let list = Some(format!("@{}:{}", state.editor.cursor() - count, named.asked));
         if state.menu_list != list {
             state.menu_list = list;
             state.menu_index = 0;
@@ -207,7 +312,7 @@ impl TuiApp {
         if state.menu_index >= rows.len() {
             state.menu_index = 0;
         }
-        Some(Menu::References { count, rows })
+        Some(Menu::References { count, rows, pending })
     }
 
     /// The words the line's command takes for the word being typed, where it offers any; what was read for another
@@ -217,9 +322,11 @@ impl TuiApp {
             self.0.state.borrow_mut().offers = Offers::default();
             return Menu::Commands(vec![]);
         };
-        let Some(words) = self.offers_for(&completing) else { return Menu::Commands(vec![]) };
-        let offered = offering(&words, &completing.typed);
-        Menu::Words { completing, offered }
+        let words = self.offers_for(&completing);
+        let offered = words.as_ref().map(|words| offering(words, &completing.typed)).unwrap_or_default();
+        let pending =
+            words.is_none() && matches!(completing.arg.completes, Completes::Models | Completes::Conversations | Completes::Palettes);
+        Menu::Words { completing, offered, pending }
     }
 
     /// The candidates for a word: fixed ones at once; the session's once read, which starts the first time they're asked

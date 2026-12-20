@@ -52,6 +52,9 @@ impl TuiApp {
         if matches!(event, InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::Paste { .. } | InputEvent::Mouse { .. }) {
             self.stop_answer_countdown();
         }
+        if !matches!(event, InputEvent::Mouse { action: MouseAction::Move | MouseAction::Release, .. }) {
+            self.0.state.borrow_mut().menu_press = None;
+        }
         if !self.map_shown() && self.selection_input(&event) {
             self.0.scheduler.request();
             return;
@@ -86,9 +89,7 @@ impl TuiApp {
         if let Some(voice) = &self.0.voice {
             match &event {
                 InputEvent::Key { repeat, .. } if !busy_panel && self.talks(&event) => {
-                    if panel.is_some() {
-                        self.close_panel();
-                    }
+                    self.close_to_editor();
                     self.0.state.borrow_mut().tree_cursor = None;
                     self.0.tabs.leave();
                     voice.press(*repeat);
@@ -141,6 +142,8 @@ impl TuiApp {
                 let up = direction == Some(WheelDirection::Up);
                 if area.is_some_and(|a| x >= a.x - 2 && x < a.x + a.width + 2 && y >= a.y && y < a.y + a.height) {
                     self.0.tabs.scroll_by(if up { -3 } else { 3 });
+                } else if self.menu_row(x, y).is_some() {
+                    self.move_in_menu(if up { -3 } else { 3 });
                 } else if !self.scroll_overlay(if up { -3 } else { 3 }) {
                     self.scroll_by(if up { 3 } else { -3 });
                 }
@@ -173,6 +176,7 @@ impl TuiApp {
             .or_else(|| is(Scope::Aside, top.downcast_ref::<AsidePanel>().is_some()))
             .or_else(|| is(Scope::Job, top.downcast_ref::<super::jobs::JobPanel>().is_some()))
             .or_else(|| is(Scope::List, top.downcast_ref::<super::panels::PickPanel>().is_some()))
+            .or_else(|| is(Scope::List, top.downcast_ref::<super::settings::SettingsPanel>().is_some()))
             .or_else(|| is(Scope::KeyBox, top.downcast_ref::<super::panels::KeyPanel>().is_some()))
             .or_else(|| is(Scope::ChatGpt, top.downcast_ref::<super::panels::ChatGptPanel>().is_some()))
             .or_else(|| top.downcast_ref::<super::details::DetailsPanel>().map(|details| details.scope()))
@@ -216,14 +220,17 @@ impl TuiApp {
             }
             state.reference_asks += 1;
             let asked = state.reference_asks;
-            let rows = state.references.take().map(|named| named.rows).unwrap_or_default();
-            state.references = Some(Naming { query: query.clone(), asked, rows });
+            state.references = Some(Naming { query: query.clone(), asked, rows: None });
             asked
         };
         self.task(move |app| async move {
+            // A single terminal read can contain several keystrokes. Ask for only the last query still visible.
+            if !app.0.state.borrow().references.as_ref().is_some_and(|named| named.asked == asked) {
+                return Ok(());
+            }
             let rows = app.session().op(op::References { query, limit: REFERENCE_ROWS }).await.unwrap_or_default();
             if let Some(named) = app.0.state.borrow_mut().references.as_mut().filter(|named| named.asked == asked) {
-                named.rows = rows;
+                named.rows = Some(rows.into());
             }
             app.0.scheduler.request();
             Ok(())
@@ -314,8 +321,10 @@ impl TuiApp {
                     selection.dragging = false;
                     if !selection.moved {
                         state.selection = None;
-                        None
-                    } else if self.0.options.copy_on_select {
+                        drop(state);
+                        self.complete_at(*x, *y);
+                        return true;
+                    } else if self.0.preferences.get().copy_on_select {
                         // Copied as the button comes up; the view goes on at once.
                         state.selection.take().map(|s| s.text())
                     } else {
@@ -382,9 +391,44 @@ impl TuiApp {
         }
         let selection = self.select(x, y, Unit::Cell);
         let started = selection.is_some();
-        self.0.state.borrow_mut().selection = selection;
+        let mut state = self.0.state.borrow_mut();
+        state.menu_press = state.menu_window.as_ref().and_then(|window| window.at(x, y).map(|index| (x, y, window.menu.fill(index))));
+        state.selection = selection;
         started
     }
+    fn menu_row(&self, x: i32, y: i32) -> Option<usize> {
+        let state = self.0.state.borrow();
+        if !state.overlays.is_empty() || state.map.is_some() || state.setup.is_some() {
+            return None;
+        }
+        let window = state.menu_window.as_ref()?;
+        if state.menu_dismissed || window.cursor != state.editor.cursor() || window.line != state.editor.text() {
+            return None;
+        }
+        window.at(x, y)
+    }
+
+    /// A click completes like Tab. A drag over the same row still copies, and a changed list ignores a stale click.
+    fn complete_at(&self, x: i32, y: i32) {
+        let Some((from_x, from_y, pressed)) = self.0.state.borrow_mut().menu_press.take() else { return };
+        if (from_x, from_y) != (x, y) {
+            return;
+        }
+        let Some(index) = self.menu_row(x, y) else { return };
+        let menu = self.menu();
+        if index >= menu.len() {
+            return;
+        }
+        let insert = menu.fill(index);
+        let mut state = self.0.state.borrow_mut();
+        if pressed == insert && state.menu_window.as_ref().is_some_and(|shown| shown.menu.fill(index) == insert) {
+            put_in(&mut state.editor, insert);
+            state.clicks = None;
+            drop(state);
+            self.follow_references();
+        }
+    }
+
     /// A selection from a press at (x, y) on the frame on screen, with what it says of its cells.
     fn select(&self, x: i32, y: i32, unit: Unit) -> Option<Selection> {
         let screen = self.0.screen.borrow();
@@ -422,7 +466,7 @@ impl TuiApp {
                 return;
             }
         }
-        if !self.menu().is_empty() && self.act_in(Scope::Menu, &chord) {
+        if self.menu_key(&chord) {
             return;
         }
         if self.0.voice.as_ref().is_some_and(|voice| voice.active()) && self.act_in(Scope::Voice, &chord) {
@@ -432,9 +476,14 @@ impl TuiApp {
             if self.act_in(Scope::Search, &chord) {
                 return;
             }
+            // A visit to settings leaves the draft and the search exactly where they were.
+            if self.0.keymap.actions(Scope::Box, &chord).first() == Some(&"app.settings") {
+                self.open_settings("");
+                return;
+            }
             self.search_end(true);
             // The box's words may make a command now: the menu has the key first, as it did.
-            if !self.menu().is_empty() && self.act_in(Scope::Menu, &chord) {
+            if self.menu_key(&chord) {
                 return;
             }
         }
@@ -457,7 +506,7 @@ impl TuiApp {
         }
     }
     /// The first of `chord`'s actions in `scope` that applies now does what it does: true when one did.
-    fn act_in(&self, scope: Scope, chord: &Chord) -> bool {
+    pub(super) fn act_in(&self, scope: Scope, chord: &Chord) -> bool {
         self.0.keymap.actions(scope, chord).into_iter().any(|id| self.act(id))
     }
     /// A key in the tabs: the tabs' own (moving, opening a row, leaving), then the row's (space opens a change's
@@ -472,7 +521,15 @@ impl TuiApp {
     fn act(&self, id: &str) -> bool {
         match id {
             // The / menu.
-            "menu.close" => self.0.state.borrow_mut().menu_dismissed = true,
+            "menu.close" => {
+                let mut state = self.0.state.borrow_mut();
+                state.retire_menu();
+                state.menu_dismissed = true;
+            }
+            "list.page-up" | "list.page-down" => {
+                let page = self.0.state.borrow().menu_window.as_ref().map_or(1, |shown| shown.area.height as isize);
+                self.move_in_menu(if id == "list.page-up" { -page } else { page });
+            }
             "menu.up" | "menu.down" => {
                 let menu = self.menu();
                 let mut state = self.0.state.borrow_mut();
@@ -530,6 +587,7 @@ impl TuiApp {
                 match id {
                     "composer.history-search" => self.search_back(),
                     "composer.editor" => self.edit_draft(),
+                    _ if self.picture_pending() => {}
                     _ => self.stash(),
                 }
             }
@@ -581,7 +639,7 @@ impl TuiApp {
                     return false;
                 }
                 // Past what the session takes at once, it stays in the box, said so.
-                if self.too_long(&raw) {
+                if self.picture_pending() || self.too_long(&raw) {
                     return true;
                 }
                 let (shown, words) = {
@@ -659,10 +717,9 @@ impl TuiApp {
             // With nothing waiting, alt+↑ is ↑.
             "composer.take-back-waiting" => {
                 let mut state = self.0.state.borrow_mut();
-                let Some(at) = state.held.iter().rposition(|h| !h.taken) else { return false };
+                let Some(at) = state.held.iter().rposition(|h| h.delivery.get() == Delivery::Waiting) else { return false };
                 let item = state.held.remove(at);
-                state.editor.put_back(&[item.words]);
-                state.recall = None;
+                state.put_back([item.message]);
             }
             "composer.up" | "composer.down" => {
                 let width = self.input_width();
@@ -704,6 +761,9 @@ impl TuiApp {
             }
             "app.redraw" => self.0.renderer.borrow_mut().invalidate(),
             "app.help" => self.open_help(),
+            "app.settings" => {
+                self.open_settings("");
+            }
             // Keys pressed one after another, in an empty box where requests can be taken back. While esc has something
             // to stop or unpin (a turn begun between the two), that comes first.
             "app.take-back"
@@ -796,8 +856,6 @@ impl TuiApp {
             return Ok(());
         }
         let session = self.session();
-        self.remember_sent(&raw, &words);
-        self.0.state.borrow_mut().recall = None;
         let goal_running = {
             let state = self.0.state.borrow();
             state.goal.is_some() || state.objective.is_some()
@@ -809,10 +867,22 @@ impl TuiApp {
             state.turns_asked > 0 || state.starting
         };
         let now = Now { busy, goal_running, can: self.can(), fronts: self.has().fronts };
-        match commands::run(command, &now) {
+        let effect = commands::run(command, &now);
+        if matches!(effect, Effect::Message | Effect::Loop | Effect::Inspect) && self.picture_pending() {
+            return Ok(());
+        }
+        self.remember_sent(&raw, &words);
+        self.0.state.borrow_mut().recall = None;
+        match effect {
             Effect::Quit => {
                 self.clear_editor();
                 self.finish(0, None).await;
+                return Ok(());
+            }
+            Effect::Settings { filter } => {
+                if self.open_settings(&filter) {
+                    self.clear_editor();
+                }
                 return Ok(());
             }
             Effect::Help => {
@@ -1206,13 +1276,12 @@ impl TuiApp {
             Effect::Message if now.busy => {
                 let when = {
                     let mut state = self.0.state.borrow_mut();
+                    let separate = state.needs_own_turn();
                     state.editor.clear();
                     if state.current.is_none() && !state.pending_turn {
                         state.activity = "getting ready".into();
                     }
-                    // A message naming something with @ waits for the answer: steering takes words alone, and what it
-                    // names would be lost.
-                    if (state.current.is_some() || state.pending_turn) && words.references().is_empty() {
+                    if (state.current.is_some() || state.pending_turn) && !separate {
                         "now"
                     } else {
                         "after"
@@ -1277,6 +1346,7 @@ impl TuiApp {
                         state.transcript.add(Entry::User { text: clean });
                     }
                     state.activity = if !text.is_empty() { "setting up the goal" } else { "picking the goal up" }.into();
+                    state.last_sent = None;
                     state.pending_turn = true;
                     state.turns_asked += 1;
                 }
@@ -1293,9 +1363,23 @@ impl TuiApp {
                 self.0.scheduler.request();
                 return Ok(());
             }
-            Effect::Loop => {
+            Effect::KeepStudy => {
                 self.clear_editor();
-                self.send(&raw).await;
+                session.op(op::KeepStudy {}).await?;
+                return Ok(());
+            }
+            Effect::ShowStudy { id } => {
+                self.clear_editor();
+                let text = session.op(op::ReadStudy { id }).await?;
+                self.resumed_words(vec![TranscriptLine { role: TranscriptRole::Assistant, text, tools: None }]);
+                self.0.state.borrow_mut().view.follow();
+                self.0.scheduler.request();
+                return Ok(());
+            }
+            Effect::Loop | Effect::Inspect => {
+                self.clear_editor();
+                let message = self.0.state.borrow_mut().take_message(raw, words);
+                self.send_message(message, None);
                 return Ok(());
             }
             Effect::Undo => {
@@ -1406,16 +1490,15 @@ impl TuiApp {
             Effect::Message => {
                 self.ready_for_more();
                 let text = string::trim(&self.clean(&shown, usize::MAX)).to_string();
-                {
+                let (message, entry) = {
                     let mut state = self.0.state.borrow_mut();
-                    state.transcript.add(Entry::User { text });
-                    state.last_sent = Some(raw.clone());
-                    state.last_words = Some(words.clone());
-                }
-                if self.instant(&raw).await {
+                    let entry = state.transcript.add(Entry::User { text });
+                    (state.take_message(raw, words), entry)
+                };
+                if message.attachments.is_empty() && message.words.references().is_empty() && self.instant(&message.text).await {
                     return Ok(());
                 }
-                self.send_naming(&raw, words.references()).await;
+                self.send_message(message, Some(entry));
                 return Ok(());
             }
         }
@@ -1472,6 +1555,14 @@ impl TuiApp {
         drop(state);
         self.0.scheduler.request();
     }
+    /// Clipboard capture is asynchronous. Don't send a message without the picture just requested.
+    fn picture_pending(&self) -> bool {
+        if !self.0.state.borrow().pasting {
+            return false;
+        }
+        self.toast("Still reading the picture. Send once it appears.", NoticeTone::Info);
+        true
+    }
     /// ctrl+v: a picture on the clipboard, such as a screenshot, goes with the next message.
     fn paste_picture(&self) {
         // One read at a time: PowerShell takes a couple of seconds to start.
@@ -1496,23 +1587,25 @@ impl TuiApp {
     /// answer says what changed, marked instant, and the change is in HISTORY with its undo. Anything else, or a phrase
     /// Kumi can't run as asked (a track it can't tell for sure), goes to the model as written.
     async fn instant(&self, raw: &str) -> bool {
-        if !self.0.options.instant
-            || !self.can().instant
-            || !self.0.state.borrow().attachments.is_empty()
-            || kumi_agent::core::phrases::parse(raw).is_none()
-        {
+        if !self.0.preferences.get().instant || !self.can().instant || kumi_agent::core::phrases::parse(raw).is_none() {
             return false;
         }
         let started = perf_now();
         {
             let mut state = self.0.state.borrow_mut();
             state.instant_running = true;
+            state.last_sent = None;
+            // The DAW can go idle before we know whether the model needs to handle this phrase.
+            state.turns_asked += 1;
             state.activity = "changing".into();
         }
         self.0.scheduler.request();
         let outcome = self.session().op(op::Instant { text: raw.into() }).await;
         self.0.state.borrow_mut().instant_running = false;
-        let Ok(Some(outcome)) = outcome else { return false };
+        let Ok(Some(outcome)) = outcome else {
+            self.turn_answered(false);
+            return false;
+        };
         let text = string::trim(&self.clean(&outcome.text, 2000)).to_string();
         let mut state = self.0.state.borrow_mut();
         state.transcript.add(Entry::Assistant {
@@ -1526,42 +1619,46 @@ impl TuiApp {
         });
         state.view.follow();
         drop(state);
+        self.turn_answered(true);
         self.0.scheduler.request();
         true
     }
-    pub(super) async fn send(&self, raw: &str) -> bool {
-        self.send_naming(raw, vec![]).await
-    }
-    /// `send`, with what the message names with `@`.
-    pub(super) async fn send_naming(&self, raw: &str, references: Vec<Reference>) -> bool {
-        let (pinned, attachments) = {
+    /// Reserve the turn before yielding to input or jobs. The composer can already hold a different draft
+    /// by the time the session finishes reading this request's files.
+    pub(super) fn send_message(&self, message: Outgoing, entry: Option<EntryRef>) {
+        let request = op::Submit {
+            input: message.text.clone(),
+            pinned: message.pinned.as_ref().map(|p| p.pin.clone()),
+            attachments: message.attachments.clone(),
+            references: message.words.references(),
+        };
+        {
             let mut state = self.0.state.borrow_mut();
             if state.closing {
-                return false;
+                return;
             }
             state.activity = "thinking".into();
             state.pending_turn = true;
             state.turns_asked += 1;
-            (state.pinned.as_ref().map(|p| p.pin.clone()), std::mem::take(&mut state.attachments))
-        };
-        self.0.scheduler.request();
-        let sent = self.session().op(op::Submit { input: raw.into(), pinned, attachments: attachments.clone(), references }).await;
-        self.turn_answered(sent.is_ok());
-        if let Err(error) = sent {
-            // Files that didn't go stay, to change or send again.
-            let mut state = self.0.state.borrow_mut();
-            let added = std::mem::replace(&mut state.attachments, attachments);
-            state.attachments.extend(added);
-            drop(state);
-            self.0.state.borrow_mut().pending_turn = false;
-            if !self.0.state.borrow().closing {
-                self.error(&error);
-            }
-            self.0.scheduler.request();
-            return false;
+            state.last_sent = Some(message);
         }
         self.0.scheduler.request();
-        true
+        self.when_answered(request, move |app, sent| {
+            if let Err(error) = &sent {
+                let mut state = app.0.state.borrow_mut();
+                state.pending_turn = false;
+                if !state.closing {
+                    if let Some(entry) = entry {
+                        state.transcript.remove(&entry);
+                    }
+                    state.return_last();
+                    drop(state);
+                    app.error(error);
+                }
+            }
+            app.turn_answered(sent.is_ok());
+            app.0.scheduler.request();
+        });
     }
     fn ask(&self, question: &str) {
         let id = {
@@ -1624,7 +1721,7 @@ impl TuiApp {
     fn copy_last_answer(&self) {
         let answer = self.0.state.borrow().transcript.entries.iter().rev().find_map(|e| {
             if let Entry::Assistant { text, .. } = &*e.borrow() {
-                (!string::trim(text).is_empty()).then(|| text.clone())
+                (!string::trim(text).is_empty()).then(|| e.last_reply(text).to_owned())
             } else {
                 None
             }

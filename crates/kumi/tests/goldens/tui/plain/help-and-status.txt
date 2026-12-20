@@ -16,6 +16,8 @@ Each Set's conversations are kept: its latest continues next time, and /resume g
 [help] /fast: The model's faster tier, when its provider offers one
 [help] /login: Sign in to a provider, from a shell: cargo run -p kumi -- login <provider>
 [help] /loop: Listen, judge and adjust in rounds until the goal is met: /loop <what>, then stop
+[help] /readonly: Inspect without changing the project or capturing audio
+[help] /study: Study the project read-only. /study keep saves this conversation and /study show reads the report
 [help] /memory: What Kumi remembers
 [help] /recipes: Your saved ways of working
 [help] /logout: Sign out of a provider: /logout <provider>
@@ -23,7 +25,7 @@ Each Set's conversations are kept: its latest continues next time, and /resume g
 [help] /changelog: What's new in Kumi
 [help] /help: Keys and commands
 [help] /quit: Close Kumi
-[help] Only in the full-screen app: /copy
+[help] Only in the full-screen app: /copy, /settings
 [help] Ctrl-C: cancel work; idle: exit. EOF exits. Sign in with: cargo run -p kumi -- login <provider>.
 [status] idle; MCP/Live: connected; turns 0/30; No current Live observation; Your library: 1,020 sounds · 40 presets · 3 Sets
 [status] Conversation: Bass ideas · now001

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ableton-mcp-server"
-version = "1.0.109"
+version = "1.0.110"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2523,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "kumi"
-version = "1.24.85"
+version = "1.24.86"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

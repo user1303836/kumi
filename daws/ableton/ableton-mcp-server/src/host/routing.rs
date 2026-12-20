@@ -40,6 +40,18 @@ fn routing_revision(track: &Value) -> Result<String, LiveError> {
     }
     Ok(hex::encode(Sha256::digest(canonical_mutation_identity(&state)?)))
 }
+// Older Remote Scripts can supply a translated name for the main track. Check it
+// again at apply and restoration, when the track could have been renamed. Live's
+// Remote Script also checks the chosen input's category and attached track.
+fn input_from_main(snapshot: &Value, proposed: &Value) -> bool {
+    let Some(input) = proposed.get("inputType").and_then(Value::as_str).map(str::trim) else { return false };
+    ["Main", "Master"].contains(&input)
+        || !input.is_empty() && tracks(snapshot).any(|t| t["kind"] == "main" && t["name"].as_str().is_some_and(|name| name.trim() == input))
+}
+// A failed channel selection can assign the prior type again during rollback.
+fn unsafe_input_change(snapshot: &Value, proposed: &Value, prior: &Value) -> bool {
+    proposed["inputType"].is_string() && (input_from_main(snapshot, proposed) || input_from_main(snapshot, prior))
+}
 fn routing_cycle(snapshot: &Value, target: &str, proposed: &Value) -> bool {
     use std::collections::HashMap;
     let rows: Vec<_> = tracks(snapshot).filter(|t| t["ref"].is_string() && t["name"].is_string() && t["routing"].is_object()).collect();
@@ -177,8 +189,10 @@ impl McpHost {
         if proposed.as_object().unwrap().is_empty() {
             return Ok(error(id, -32602, "at least one routing field is required", None));
         }
-        if proposed.get("inputType").and_then(Value::as_str).is_some_and(|input| ["Main", "Master"].contains(&input.trim())) {
-            return Ok(adapter_tool_error(id, &LiveError::error(INPUT_FROM_MAIN), "Record the mix with inputType \"Resampling\" instead."));
+        let refuse_main =
+            || adapter_tool_error(id, &LiveError::error(INPUT_FROM_MAIN), "Record the mix with inputType \"Resampling\" instead.");
+        if input_from_main(&Value::Null, &proposed) {
+            return Ok(refuse_main());
         }
         let result = async {
             let status = self.fresh_status(Some(&LiveOperationContext::with_deadline(self.deadline(AUDITION_DEADLINE_MS)))).await?;
@@ -194,6 +208,7 @@ impl McpHost {
                 .find(|t| t["ref"] == params["trackRef"])
                 .filter(|t| t["routing"].is_object() && is_non_empty_string(&t["objectIdentity"], 256))
                 .ok_or_else(|| LiveError::error("track with exact authoritative routing identity is required"))?;
+            if unsafe_input_change(&snapshot, &proposed, &track["routing"]) { return Ok(refuse_main()); }
             if routing_cycle(&snapshot, params["trackRef"].as_str().unwrap(), &proposed) {
                 return Err(LiveError::error("routing would create a direct or transitive feedback loop"));
             }
@@ -258,6 +273,9 @@ impl McpHost {
                 let track = tracks(&snapshot).find(|v| v["ref"] == t["clipRef"]);
                 if track.is_none_or(|track| routing_fence(track, &t["clipRef"]) != t["fence"]) {
                     return Ok(transaction_error(id, "routing target or state changed since preview; preview again"));
+                }
+                if unsafe_input_change(&snapshot, &t["payload"], &t["prior"]) {
+                    return Ok(transaction_error(id, INPUT_FROM_MAIN));
                 }
                 if routing_cycle(&snapshot, t["clipRef"].as_str().unwrap(), &t["payload"]) {
                     return Ok(transaction_error(id, "routing would create a direct or transitive feedback loop"));
@@ -366,6 +384,9 @@ impl McpHost {
                 }
                 restore["expectedObjectIdentity"] = t["payload"]["expectedObjectIdentity"].clone();
                 restore["expectedStateRevision"] = json!(routing_revision(track)?);
+                if unsafe_input_change(&snapshot, &restore, &track["routing"]) {
+                    return Ok(transaction_error(id, INPUT_FROM_MAIN));
+                }
                 if routing_cycle(&snapshot, reference.as_str().unwrap(), &restore) {
                     return Ok(transaction_error(id, "routing restoration would create a feedback loop"));
                 }

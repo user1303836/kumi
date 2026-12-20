@@ -438,6 +438,7 @@ pub const ACTIONS: &[Action] = &[
     act("app.redraw", &[InBox], &["ctrl+alt?+shift?+l"], "Draw the screen again"),
     // `?` on an empty box opens the help as a character typed, which no key takes: keys.json can add keys (f1).
     act("app.help", &[InBox], &[], "Open the help"),
+    act("app.settings", &[InBox], &["f2"], "Open settings"),
     // The help.
     act("help.close", &[Help], &["any+escape", "any+enter", "ctrl+alt?+shift?+c", "?"], "Close the help"),
     act("help.up", &[Help], &["any+up"], "Scroll up a row"),
@@ -469,6 +470,13 @@ pub const ACTIONS: &[Action] = &[
     act("list.up", &[List], &["any+up"], "The item above"),
     act("list.next-tab", &[List], &["any+tab"], "The list's next tab"),
     act("list.down", &[List], &["any+down", "any+tab"], "The item below"),
+    act("list.first", &[List], &["home"], "The first item"),
+    act("list.last", &[List], &["end"], "The last item"),
+    act("list.page-up", &[List, Menu], &["pageup"], "A page up"),
+    act("list.page-down", &[List, Menu], &["pagedown"], "A page down"),
+    act("list.clear", &[List], &["ctrl+u"], "Clear the filter"),
+    act("settings.previous", &[List], &["left"], "The previous value in settings"),
+    act("settings.next", &[List], &["right"], "The next value in settings"),
     act("list.erase", &[List], &["any+backspace"], "Take back the last character typed to find an item"),
     act("list.choose", &[List], &["any+enter"], "Choose the item"),
     act("list.choose-other", &[List], &["ctrl+alt?+shift?+f"], "Choose it the other way, where the list has one (/model: the fallback)"),

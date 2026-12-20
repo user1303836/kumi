@@ -14,23 +14,23 @@
                          ▀▀  ▀▀   ▀▀▀▀▀  ▀▀  ▀▀  ▀▀  ▀▀                         │                                      │
                                                                                 │                                      │
                          ░▒▓████████████████████████▓▒░                         │                                      │
-                                                                                │                                      │
-                            Kumi can see Night Drive.                           │                                      │
 ╭─────────────────────────────────────────────────────────────────────────────╮ │                                      │
-│  + /new            Start a fresh conversation (the last one is kept); /ne…  │ ├─ HISTORY ────────────────────────────┤
-│  ⇄ /reconnect                                                               │ │ Nothing changed yet                  │
-│  ↶ /undo                                                                    │ │                                      │
-│  ↻ /refresh                                                                 │ │                                      │
+│  + /new            Start a fresh conversation (the last one is kept); /ne…  │ │                                      │
+│  ⇄ /reconnect                                                               │ │                                      │
+│  ↶ /undo                                                                    │ ├─ HISTORY ────────────────────────────┤
+│  ↻ /refresh                                                                 │ │ Nothing changed yet                  │
 │  ❐ /copy                                                                    │ │                                      │
 │  ↧ /export                                                                  │ │                                      │
 │  ↗ /share                                                                   │ │                                      │
 │  ∞ /loop                                                                    │ │                                      │
+│  ◌ /readonly                                                                │ │                                      │
 │  ⊙ /status                                                                  │ │                                      │
+│  ⚙ /settings                                                                │ │                                      │
 │  ¶ /changelog                                                               │ │                                      │
 │  ? /help                                                                    │ │                                      │
 │  ⊗ /quit                                                                    │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
                                                                                 │                                      │
-╭──────────────────────────────────────────── enter to choose · esc to close ─╮ │                                      │
+╭──────────────────────────── tab completes · enter to choose · esc to close ─╮ │                                      │
 ╰─ /                                                                         ─╯ ╰──────────────────────────────────────╯
 

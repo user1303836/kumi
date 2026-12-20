@@ -262,17 +262,16 @@ pub async fn auth_status(config: &AppConfig, io: AuthIo) -> Result<(), RuntimeEr
             format!("not configured ({} login mirelo); /audio also configures self-hosted audio models", *KUMI)
         }
     ));
-    let model = io
-        .env
-        .get("KUMI_MODEL")
-        .filter(|s| !s.is_empty())
+    let pinned = io.env.get("KUMI_MODEL").filter(|s| !s.is_empty());
+    let effort = settings.effort.filter(|_| pinned.is_none() || settings.model.is_none() || pinned == settings.model.as_ref());
+    let model = pinned
         .map(|model| format!("{model} (from KUMI_MODEL)"))
         .or(settings.model)
         .unwrap_or("not chosen yet (Kumi starts with a signed-in provider's first model)".into());
     io.out.write(&format!(
         "{}\nModel: {model}{}\nCredential file: {auth_file}\n",
         lines.join("\n"),
-        settings.effort.map(|e| format!(", effort {}", e.as_str())).unwrap_or_default()
+        effort.map(|e| format!(", effort {}", e.as_str())).unwrap_or_default()
     ));
     Ok(())
 }

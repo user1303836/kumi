@@ -54,6 +54,7 @@ pub mod project;
 pub mod samples;
 pub mod set_model;
 pub mod snapshots;
+mod study;
 pub mod track_ids;
 pub mod undo_guard;
 pub mod variations;

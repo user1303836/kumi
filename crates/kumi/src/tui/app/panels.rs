@@ -249,6 +249,16 @@ impl TuiApp {
         } else {
             items.extend(notes(&memory.memory.set));
         }
+        if !memory.studies.is_empty() {
+            items.push(PickerItem::heading("Project studies"));
+            for report in &memory.studies {
+                items.push(noted(
+                    PickerItem::new(&report.text, format!("study:{}", report.id)),
+                    since(report.at as f64, now),
+                    NoteTone::Faint,
+                ));
+            }
+        }
         if self.can().techniques {
             items.push(PickerItem::heading("Techniques"));
             if techniques.is_empty() {
@@ -343,6 +353,7 @@ impl TuiApp {
                         return Ok(());
                     }
                     let title = match kind {
+                        "study" => "Forget this project study?".to_string(),
                         "technique" => "Forget this technique?".to_string(),
                         "lesson" => "Forget this lesson?".to_string(),
                         "taste" => format!("Forget this, from your {}?", crate::text::learned_sets(true)),
@@ -832,7 +843,7 @@ impl TuiApp {
             app.0.state.borrow_mut().sign_ins.remove(&id);
             match result {
                 Ok(()) => {
-                    if app.0.state.borrow_mut().overlays.remove(&panel) {
+                    if app.0.state.borrow().overlays.is_top(&panel) {
                         app.notice("Signed in to ChatGPT.", NoticeTone::Info);
                         let then = panel.borrow().then.clone();
                         if let Some(then) = then {
@@ -849,6 +860,8 @@ impl TuiApp {
                             }
                         }
                     }
+                    // Let the continuation replace this panel, keeping the settings beneath it.
+                    app.0.state.borrow_mut().overlays.remove(&panel);
                 }
                 Err(error) => {
                     app.0.state.borrow_mut().overlays.remove(&panel);
@@ -906,7 +919,6 @@ impl TuiApp {
             state.stream.add_secret(key);
         }
         as_key(&panel, |key| key.secret.clear());
-        self.0.state.borrow_mut().overlays.remove(&panel);
         self.notice(
             &if verdict == ApiKeyCheck::Ok {
                 format!("Signed in to {name}.")
@@ -915,20 +927,29 @@ impl TuiApp {
             },
             NoticeTone::Info,
         );
-        if let Some(then) = then {
+        if let Some(then) = then.filter(|_| self.0.state.borrow().overlays.is_top(&panel)) {
             if let Err(error) = then().await {
-                self.panel_failed(&error);
+                self.error(&error);
             }
         }
+        self.0.state.borrow_mut().overlays.remove(&panel);
         self.0.scheduler.request();
     }
     pub(super) fn offer_fix(&self, kind: FailureKind, provider: Option<&str>) {
         let Some(models) = self.models() else {
             return;
         };
-        if !self.0.state.borrow().overlays.is_empty() {
-            return;
-        }
+        let retry = {
+            let mut state = self.0.state.borrow_mut();
+            if !self.free_for_prompt(&state) {
+                return;
+            }
+            // A sign-in or fallback can retry only the request this error interrupted.
+            if state.current.is_none() && !state.pending_turn {
+                state.last_sent = None;
+            }
+            state.last_sent.is_some()
+        };
         if kind == FailureKind::Config && models.current().model.is_none() {
             self.task(|app| async move {
                 if let Err(error) = app.open_models().await {
@@ -938,7 +959,7 @@ impl TuiApp {
             });
             return;
         }
-        if kind == FailureKind::Network && provider.is_some_and(|p| models.cloud_provider(p).is_none()) {
+        if retry && kind == FailureKind::Network && provider.is_some_and(|p| models.cloud_provider(p).is_none()) {
             let name = models.provider_name(provider.unwrap());
             self.pick(
                 Picker::new(
@@ -969,7 +990,7 @@ impl TuiApp {
             let mut items = Vec::new();
             if limited {
                 items.push(item("Choose a fallback model", "fallback", "it carries on whenever this plan's limit is reached"));
-            } else {
+            } else if retry {
                 items.push(item("Send it again", "again", format!("once {name} answers again")));
             }
             items.push(PickerItem::new("Choose another model", "model"));
@@ -1037,17 +1058,14 @@ impl TuiApp {
         );
     }
     fn resend(&self) {
-        let Some(raw) = self.0.state.borrow().last_sent.clone().filter(|s| !s.is_empty()) else {
+        let Some(message) = self.0.state.borrow().last_sent.clone().filter(|m| !m.text.is_empty()) else {
             return;
         };
         if self.busy() {
             return;
         }
         self.notice("Sending your message again.", NoticeTone::Info);
-        self.task(move |app| async move {
-            app.send(&raw).await;
-            Ok(())
-        });
+        self.send_message(message, None);
     }
     /// Says which model Kumi chose by itself: the provider's own first choice, or a model on this computer.
     pub(super) fn told_default(&self, chosen: crate::models::DefaultModel) {
@@ -1120,7 +1138,7 @@ impl TuiApp {
             self.notice(&format!("{said}; choose another model."), NoticeTone::Warn);
             let free = {
                 let state = self.0.state.borrow();
-                state.overlays.is_empty() && state.editor.is_empty()
+                self.free_for_prompt(&state)
             };
             if free && !self.busy() {
                 self.open_models().await?;
@@ -1198,7 +1216,7 @@ impl TuiApp {
     /// for two minutes): Kumi takes its recommended option after `answerAfter` seconds, counting down in the list. Any
     /// key stops the count; the producer picks as ever.
     fn answer_for_producer(&self, picker: Rc<RefCell<Picker>>, at: usize, value: String) {
-        let seconds = self.0.options.away.answer_after;
+        let seconds = self.0.preferences.get().away.answer_after;
         let unattended = {
             let state = self.0.state.borrow();
             state.run_active || state.unfocused_since.is_some_and(|since| perf_now() - since >= UNATTENDED_MS)
@@ -1284,7 +1302,7 @@ impl TuiApp {
                     _ => None,
                 })
                 .unwrap_or(false);
-            !asked && state.held.is_empty() && state.editor.is_empty() && state.overlays.is_empty()
+            !asked && self.free_for_prompt(&state)
         };
         if !free || !self.can().answer_technique {
             return false;
@@ -1362,6 +1380,21 @@ impl TuiApp {
         let top = self.0.state.borrow().overlays.top();
         top.is_some_and(|top| top.borrow_mut().scroll(self, rows))
     }
+    /// Going directly to the composer (dictation, or typing a new command) leaves the whole panel stack.
+    pub(super) fn close_to_editor(&self) {
+        let open = self.0.state.borrow_mut().overlays.drain();
+        for panel in open.into_iter().rev() {
+            panel.borrow_mut().closed(self);
+        }
+        self.0.scheduler.request();
+    }
+
+    /// An asynchronous picker may finish after Esc or after the producer opened something else.
+    pub(super) fn still_here(&self, origin: &Option<Shared<TuiApp>>) -> bool {
+        let state = self.0.state.borrow();
+        !state.closing && origin.as_ref().map_or_else(|| state.overlays.is_empty(), |panel| state.overlays.is_top(panel))
+    }
+
     /// Closes the top overlay.
     pub(super) fn close_panel(&self) {
         let top = self.0.state.borrow().overlays.top();
@@ -1393,7 +1426,7 @@ impl TuiApp {
             Handled::Kept => {}
             Handled::Close => self.close_overlay(&top),
             Handled::Pass(event) => {
-                self.close_overlay(&top);
+                self.close_to_editor();
                 self.on_input(event);
             }
         }
@@ -1439,11 +1472,20 @@ impl TuiApp {
                         if let Some(item) = item {
                             choosing.set(true);
                             let (choose, choosing) = (choose.clone(), choosing.clone());
+                            let origin = self.0.state.borrow().overlays.top();
                             self.task(move |app| async move {
+                                if !app.still_here(&origin) {
+                                    choosing.set(false);
+                                    return Ok(());
+                                }
                                 let chosen = choose(item).await;
                                 choosing.set(false);
                                 if let Err(error) = chosen {
-                                    app.panel_failed(&error);
+                                    if app.still_here(&origin) {
+                                        app.panel_failed(&error);
+                                    } else {
+                                        app.error(&error);
+                                    }
                                 }
                                 Ok(())
                             });
@@ -1613,7 +1655,17 @@ impl TuiApp {
         );
         let m = models.clone();
         let servers = tokio::task::spawn_local(async move { m.local().await });
-        let statuses = Rc::new(models.providers().await?);
+        let statuses = match models.providers().await {
+            Ok(statuses) => Rc::new(statuses),
+            Err(error) => {
+                if self.same_picker(&picker) {
+                    let message = safe_error_message(Some(&error.message()), &self.0.state.borrow().secrets);
+                    picker.borrow_mut().set_items(vec![inert("Couldn't read sign-ins"), inert(message)]);
+                    self.0.scheduler.request();
+                }
+                return Ok(());
+            }
+        };
         let chosen = models.fallback();
         let current = if fallback { chosen.clone() } else { models.current().model };
         let lists = Rc::new(RefCell::new(HashMap::<String, Listed>::new()));
@@ -1677,8 +1729,12 @@ impl TuiApp {
         let model = value.strip_prefix("fallback:").unwrap_or(&value);
         let toggled_off = !resend && models.fallback().as_deref() == Some(model);
         let next = (!model.is_empty() && !toggled_off).then_some(model);
+        let origin = self.0.state.borrow().overlays.top();
         models.set_fallback(next).await?;
-        self.close_panel();
+        let here = self.still_here(&origin);
+        if here {
+            self.close_panel();
+        }
         let name = |id: &str| id.split_once('/').map_or(id, |(_, name)| name).to_string();
         let current = models.current().model.map(|id| name(&id)).unwrap_or_else(|| "your model".into());
         match next {
@@ -1691,7 +1747,7 @@ impl TuiApp {
             ),
             None => self.notice("No fallback: when the plan's limit is reached, Kumi waits for it to reset.", NoticeTone::Info),
         }
-        if resend && next.is_some() {
+        if resend && next.is_some() && here {
             self.resend();
         }
         Ok(())
@@ -1709,7 +1765,9 @@ impl TuiApp {
         if value.starts_with("fallback:") {
             return self.choose_fallback(item, false).await;
         }
+        let origin = self.0.state.borrow().overlays.top();
         let note = match models.choose(value).await {
+            Err(error) if !self.still_here(&origin) => return Err(error),
             Ok(note) => note,
             Err(error) => {
                 if let Some(provider) = error
@@ -1730,7 +1788,9 @@ impl TuiApp {
                 return Err(error);
             }
         };
-        self.close_panel();
+        if self.still_here(&origin) {
+            self.close_panel();
+        }
         let current = models.current();
         let effort = if let Some(e) = current.effort {
             format!(", at {} effort", e.as_str())
@@ -1758,12 +1818,12 @@ impl TuiApp {
             return self.open_models().await;
         }
         if let Some(provider) = &current.provider {
-            let _ = models.models(provider, false).await;
+            models.models(provider, true).await?;
         }
         current = models.current();
         let name = current.name.unwrap_or_else(|| current.model.unwrap());
         if current.efforts.is_empty() {
-            self.notice(&format!("{name} has no effort setting to choose."), NoticeTone::Info);
+            self.notice(&format!("No effort levels listed for {name}. It uses its default."), NoticeTone::Info);
             return Ok(());
         }
         let mut items = vec![item(
@@ -1800,8 +1860,11 @@ impl TuiApp {
             let name = name.clone();
             async move {
                 let effort = item.value.as_deref().and_then(Effort::parse);
+                let origin = app.0.state.borrow().overlays.top();
                 app.models().unwrap().set_effort(effort).await?;
-                app.close_panel();
+                if app.still_here(&origin) {
+                    app.close_panel();
+                }
                 app.notice(
                     &if let Some(e) = effort {
                         format!("{name} thinks at {} effort from your next message.", e.as_str())
@@ -1816,7 +1879,11 @@ impl TuiApp {
         Ok(())
     }
     pub(super) async fn open_login(&self) -> Result<(), RuntimeError> {
+        let origin = self.0.state.borrow().overlays.top();
         let statuses = self.models().unwrap().providers().await?;
+        if !self.still_here(&origin) {
+            return Ok(());
+        }
         let items = statuses
             .iter()
             .map(|p| {
@@ -2029,7 +2096,7 @@ impl TuiApp {
         self.pick(picker, |app, item| async move {
             match item.value.as_deref() {
                 Some("listen") => {
-                    app.close_panel();
+                    app.close_to_editor();
                     let voice = app.0.voice.as_ref().unwrap();
                     if voice.listening() {
                         voice.stop(false, None);

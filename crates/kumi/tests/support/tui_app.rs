@@ -96,6 +96,9 @@ impl TtyOutput for Out {
 pub struct Control {
     pub extra: RefCell<Value>,
     pub aside_gate: RefCell<Option<kumi_common::abort::Signal>>,
+    pub instant_gate: RefCell<Option<kumi_common::abort::Signal>>,
+    pub reference_gate: RefCell<Option<kumi_common::abort::Signal>>,
+    pub palettes_gate: RefCell<Option<kumi_common::abort::Signal>>,
     pub calls: RefCell<Vec<String>>,
     called: tokio::sync::Notify,
     pub state: Cell<TurnState>,
@@ -105,6 +108,7 @@ pub struct Control {
     pub pins: RefCell<Vec<Option<PinnedNode>>>,
     pub steer_enabled: Cell<bool>,
     pub steer_result: Cell<bool>,
+    pub steer_echo: Cell<bool>,
     pub memory: RefCell<Option<MemoryView>>,
     pub conversations: RefCell<Vec<ConversationSummary>>,
     pub library: RefCell<Option<LibraryStatus>>,
@@ -142,6 +146,9 @@ impl Default for Control {
         Self {
             extra: RefCell::new(serde_json::json!({})),
             aside_gate: RefCell::default(),
+            instant_gate: RefCell::default(),
+            reference_gate: RefCell::default(),
+            palettes_gate: RefCell::default(),
             calls: RefCell::default(),
             called: tokio::sync::Notify::new(),
             state: Cell::new(TurnState::Idle),
@@ -151,6 +158,7 @@ impl Default for Control {
             pins: RefCell::default(),
             steer_enabled: Cell::new(false),
             steer_result: Cell::new(true),
+            steer_echo: Cell::new(false),
             memory: RefCell::default(),
             conversations: RefCell::default(),
             library: RefCell::default(),
@@ -233,17 +241,16 @@ impl Control {
     }
     async fn references(&self, query: &str, _: u32) -> Result<Vec<kumi_agent::core::references::Candidate>, RuntimeError> {
         self.call(format!("references:{query}"));
-        Ok(self.get("references").unwrap_or_default())
+        let rows = self.get("references").unwrap_or_default();
+        let gate = self.reference_gate.borrow_mut().take();
+        if let Some(gate) = gate {
+            gate.cancelled().await;
+            self.call(format!("returned-references:{query}"));
+        }
+        Ok(rows)
     }
     async fn submit(&self, s: &str, pin: Option<PinnedNode>) -> Result<(), RuntimeError> {
         if let Some(error) = self.get::<String>("submit-error") {
-            // As the session hands back a message it can't take (one too long): the words go back in the box.
-            if self.get::<bool>("submit-resend") == Some(true) {
-                let emit = self.emit.borrow().clone();
-                if let Some(emit) = emit {
-                    emit(SessionEvent::Resend { text: s.into() });
-                }
-            }
             return Err(RuntimeError::plain(error));
         }
         self.call(format!("submit:{s}"));
@@ -251,6 +258,12 @@ impl Control {
         Ok(())
     }
     async fn submit_with(&self, s: &str, pin: Option<PinnedNode>, attachments: Vec<Attachment>) -> Result<(), RuntimeError> {
+        // The session can hand back the input before either a refused submit or a turn ending normally.
+        if self.get::<bool>("submit-resend") == Some(true) {
+            if let Some(emit) = self.emit.borrow().clone() {
+                emit(SessionEvent::Resend { text: s.into() });
+            }
+        }
         if attachments.is_empty() {
             return self.submit(s, pin).await;
         }
@@ -350,6 +363,10 @@ impl Control {
     }
     async fn instant(&self, text: &str) -> Result<Option<InstantOutcome>, RuntimeError> {
         self.call(format!("instant:{text}"));
+        let gate = self.instant_gate.borrow().clone();
+        if let Some(gate) = gate {
+            gate.cancelled().await;
+        }
         // A phrase the fake can run lands as Kumi's would: its change, then what it said. Without one, the model takes it.
         let Some(change) = self.get::<ChangeRecord>("instant-change") else { return Ok(None) };
         self.emit(SessionEvent::Change { change: change.clone() });
@@ -465,6 +482,10 @@ impl Control {
     }
     async fn palette_names(&self) -> Result<Vec<kumi_agent::core::palette::PaletteListed>, RuntimeError> {
         self.call("palette-names");
+        let gate = self.palettes_gate.borrow_mut().take();
+        if let Some(gate) = gate {
+            gate.cancelled().await;
+        }
         Ok(self.get::<Vec<kumi_agent::core::palette::PaletteListed>>("palettes").unwrap_or_default())
     }
     fn stop_job(&self, id: u32) -> bool {
@@ -495,6 +516,10 @@ impl Control {
     }
     fn steer(&self, text: &str) -> bool {
         self.call(format!("steer:{text}"));
+        if self.steer_echo.get() && self.steer_result.get() {
+            let text = kumi_agent::core::hidden::unhidden(text);
+            self.emit(serde_json::from_value(serde_json::json!({"type":"steer","text":text})).unwrap());
+        }
         self.steer_result.get()
     }
     async fn memory(&self) -> Result<Option<MemoryView>, RuntimeError> {
@@ -615,11 +640,18 @@ impl Control {
         }
         Ok(match op {
             Op::Start(op::Start {}) => Reply::Start(self.start().await?),
+            Op::AudioStatus(op::AudioStatus {}) if self.enabled("audioModels") => Reply::AudioStatus(kumi_ai::audio::Status {
+                config: self.get("audioModels").unwrap(),
+                mirelo_configured: false,
+                key_source: None,
+            }),
+            Op::ConfigureAudio(op::ConfigureAudio { config }) if self.enabled("audioModels") => {
+                self.set("audioModels", serde_json::json!(config));
+                Reply::ConfigureAudio(())
+            }
             // Only a message with references takes the way for them, as a session's.
             Op::Submit(op::Submit { input, pinned, attachments, references }) => Reply::Submit(if !references.is_empty() {
                 self.submit_with_references(&input, pinned, attachments, references).await?
-            } else if attachments.is_empty() {
-                self.submit(&input, pinned).await?
             } else {
                 self.submit_with(&input, pinned, attachments).await?
             }),
@@ -751,6 +783,7 @@ impl SessionHandle for Control {
             map: self.map.borrow().is_some(),
             slots: self.slots.borrow().is_some(),
             models: self.models.borrow().is_some(),
+            audio_models: self.enabled("audioModels"),
             take_back: self.enabled("take-back"),
             reads_only: self.enabled("reads-only"),
             // Watching, the goal's numbers, lessons and reconfiguring: none.

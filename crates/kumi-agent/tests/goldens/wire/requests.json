@@ -206,6 +206,16 @@
     "type": "memory"
   },
   {
+    "type": "keep-study"
+  },
+  {
+    "type": "read-study"
+  },
+  {
+    "type": "read-study",
+    "id": "r01HZ3AB4RTYSZ7QH9EZB6J6MPR"
+  },
+  {
     "type": "remembered"
   },
   {

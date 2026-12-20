@@ -98,8 +98,29 @@ pub struct Room {
     pub words: String,
 }
 
+/// A read of a take can show edits outside the material Kumi knows how
+/// to write back, such as an extra muted note that never plays.
+pub struct ReadTake<M> {
+    pub material: M,
+    pub other_edits: bool,
+}
+
 /// A rewrite made: its change, and what the take holds instead of what was asked when only part went in (and why).
 pub type Rewritten<M> = (String, Option<(M, String)>);
+
+/// The take before a rewrite. Tie it to the DAW's actual change ids, so even a
+/// hand edit back to the same notes cannot be mistaken for a confirmed undo.
+pub struct RestoreTake(pub(super) Box<dyn Fn(&str, bool)>);
+
+impl RestoreTake {
+    pub fn watch<H: crate::core::history::ChangeHost>(self, history: &crate::core::history::History<H>, ids: &[&str], label: &str)
+    where
+        H::Material: 'static,
+    {
+        let label = label.to_owned();
+        history.watch_undo(ids, move |undone| self.0(&label, undone));
+    }
+}
 
 /// What each take sounded like (or why it wasn't rendered), and the source when it was asked for.
 pub type Rendered = (Option<Heard>, BTreeMap<usize, Result<Heard, String>>);
@@ -185,7 +206,7 @@ pub trait VariationsBackend: Sized {
     async fn find(&self, set: &mut Set<Self>, numbers: &[usize], signal: &Signal) -> Result<Vec<Value>, String>;
 
     /// What a found take holds now.
-    async fn current(&self, set: &Set<Self>, row: &Value, signal: &Signal) -> Result<Self::Material, String>;
+    async fn current(&self, set: &Set<Self>, row: &Value, signal: &Signal) -> Result<ReadTake<Self::Material>, String>;
 
     /// The take `db` quieter, the rest of it as it is (REAPER's take volume, Renoise's volume column): how core turns down a
     /// take whose render clipped where the source's didn't, written with `rewrite` (#407). Why not when the DAW can't: core
@@ -202,6 +223,7 @@ pub trait VariationsBackend: Sized {
         row: &Value,
         before: &Self::Material,
         after: &Self::Material,
+        restore: RestoreTake,
         signal: &Signal,
     ) -> Result<Rewritten<Self::Material>, (String, bool)>;
 
@@ -222,7 +244,8 @@ pub trait VariationsBackend: Sized {
     async fn undroppable(&self, set: &Set<Self>, number: usize, row: &Value, signal: &Signal) -> Option<Undroppable>;
 
     /// Drops found takes in one change: its id and what the DAW said.
-    async fn drop(&self, set: &Set<Self>, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), String>;
+    /// On failure, include how many of the first rows were already deleted.
+    async fn drop(&self, set: &Set<Self>, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), (String, usize)>;
 
     /// Why the DAW can't render for Kumi now, or None.
     fn cant_render(&self) -> Option<String>;

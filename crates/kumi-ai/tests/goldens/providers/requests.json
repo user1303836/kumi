@@ -387,7 +387,14 @@
           ],
           "store": false,
           "instructions": "fixture instructions",
+          "include": [
+            "reasoning.encrypted_content"
+          ],
           "prompt_cache_key": "session-1",
+          "reasoning": {
+            "effort": "high",
+            "summary": "detailed"
+          },
           "tools": [
             {
               "type": "function",
@@ -457,7 +464,14 @@
           ],
           "store": false,
           "instructions": "fixture instructions",
+          "include": [
+            "reasoning.encrypted_content"
+          ],
           "prompt_cache_key": "session-1",
+          "reasoning": {
+            "effort": "high",
+            "summary": "detailed"
+          },
           "tools": [
             {
               "type": "function",
@@ -1194,7 +1208,14 @@
           ],
           "store": false,
           "instructions": "fixture instructions",
+          "include": [
+            "reasoning.encrypted_content"
+          ],
           "prompt_cache_key": "session-1",
+          "reasoning": {
+            "effort": "high",
+            "summary": "detailed"
+          },
           "tools": [
             {
               "type": "function",

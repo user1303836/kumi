@@ -22,7 +22,7 @@
 │                                                                              │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-   ↳ make it darker                                          at the next step
+   ↳ make it darker                · Verse riff  at the next step  alt+↑ edit
    ▬  Bass › Verse riff  ×
 
 ╭──────────────────────────────────────────────────────────────── esc to stop ─╮

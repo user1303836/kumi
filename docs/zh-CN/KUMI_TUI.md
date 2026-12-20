@@ -10,6 +10,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 
 - **顶栏：** Kumi、工程名称、模型及其推理强度、正在运行的后台任务数（◐ 2 jobs），以及与 Live 的连接状态。Live 播放时，速度旁边有一盏黄灯随节拍闪烁（每小节第一拍最亮）。备用模型回答期间，顶栏显示它的名字并加上“· fallback”；接近套餐上限时（某个窗口已用 80%），模型旁边会显示“plan 84% · resets 14:20”。模型的上下文用到一半以上后，模型旁边会有一个计量条显示用了多少（“context ▰▰▰▰▰▰▱▱▱▱ 62%”，从 80% 起显示为警告色）；在 settings.json 中设 `"contextMeter": "always"` 从一开始就显示，`"off"` 则不显示。
 - **对话**（左侧）：你的消息、Kumi 的回答及其步骤，用平常的话描述（“looked at your Set”），每条都附有耗时。正在进行的步骤按类型显示动画（搜索、阅读、构建设备、修改、聆听、播放）；同一步骤做了多次会折叠成一行（“read a page ×3”）。Kumi 听过的文件显示为频谱：十个频段按实际宽度排在频率轴上，高度是每个倍频程的能量（比最响的频段低多少 dB），下面是整体平衡的倾斜（粉红噪声为 0，低于 0 越暗）；与参考曲目对比时，显示每个频段的差值。它记住的内容单独占一行：✎ 笔记，◆ 技巧，↻ 配方，✦ 从匹配中得到的经验。模型在步骤之间思考时，它推理的标题会像进行中的步骤一样单独占一行。每个完成的回答最后都有一行不显眼的文字：耗时、修改数，以及使用 API 密钥时的 token 数或使用订阅时占套餐的比例（“6.2s · 2 changes · 18.4k in · 1.2k out”）。
+- **长任务**中，Kumi 可以在步骤之间简短汇报进展。经过 15 秒或达到 5 步后，进度行会显示耗时、步数、修改次数和当前操作或等待的内容。回答开始显示时，进度行会收起。`/copy` 只复制最后的回复，不含此前的进度说明。
 - **FOCUS**（右上）：你在 Live 中所处的位置，随你的选择变化而更新：轨道的设备树（含机架链）、以小型钢琴卷帘显示的片段音符，或 Session 视图、编曲视图的条带。你指向的设备（点击它，或在 Live 中使用 **Ask Kumi about this**）会被固定，用于你接下来的消息。
 - **NOW**（右侧中部）：Kumi 正在做的事，随进行实时绘出：某个值修改前后的样子、EQ 或压缩器的曲线、自动化包络线、新片段的音符、色块、落入设备链的设备、Set 轨道中的新轨道、时间线上的新定位器、“▶ Playing from the start marker”。Kumi 等待模型时，会说明原因和要等到何时：“retrying in 5s · ChatGPT is busy”、“carrying on at 14:20 (in 2h 13m) · ChatGPT's plan limit”、“offline · trying again in 20s”（都可用 Esc 停止）。模型思考时，NOW 会显示已思考多久（“thinking · 31s”）和它推理的标题：只有一行，从不显示推理本身，推理也不会进入回答或 `/copy`。
 - **标签页**（右下）：**HISTORY** 先列出 Kumi 最近记住的三项内容（各带 **forget**），然后是每项修改，最新的在前，各带 **undo**；无法撤销时则显示 **kept** / **no undo** / **check Live**。展开一项修改即可看到它的图示：EQ 曲线、压缩器曲线、音符（新增的为彩色，删除的为淡色）、自动化包络线（标出参数名，并按参数的范围绘制）、路由（发送到同一总线的多条轨道画成在那里汇合）、走带设置、定位器、片段的变速标记（warp marker）、WAV 或 AIFF 音频片段的波形（播放的部分为彩色），或每个值修改前后的对比；当 Live 设置的值与所要求的不同时，也会标出所要求的值（“asked -2 dB”）。计划跨多条轨道所做的修改（“把鼓、贝斯和键盘静音”）是一个条目：它的图示列出每条轨道的值，undo 会从最新的开始逐一撤销，若有无法撤销的，会说明保留了哪一项。**GOAL** 显示 `/goal`（设定之前显示“No goal yet”）：目标、已完成的回合数和用时与预算的对比（状态栏计的是进行中的回合）、最后一次检查以及下一步；匹配声音的 `/loop` 则显示最佳得分及其趋势、领先的候选方案，以及用时。第一个后台任务开始后会多出 **JOBS**：按最新在前列出每个任务的进度、用时和 token，各带 **stop**；按 Enter 打开它的步骤和报告。
@@ -88,7 +89,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 
 ## Kumi 内的命令
 
-输入 `/` 打开这些命令的菜单：↑↓ 选择，Tab 补全，Enter 运行，Esc 关闭。每个命令的名称旁都有一个图标（在这里和帮助中都有），按命令所关于的内容着色：对话、Live 和你的声音、模型、Kumi 的工作和记忆，或 Kumi 本身。输入命令和空格后，菜单会列出它接受的词：`/palette use` 列出你的调色板，`/resume` 列出保存的对话，`/slots listening` 列出这个槽位可用的模型，`/model` 列出你能用的模型，`/export` 列出格式。Tab 填入所选的一项；Enter 只运行你完整输入的内容，所以只输入了一部分的词会先填进输入框。以路径开头的消息（拖进终端的文件）是一条消息，而不是命令。
+输入 `/` 浏览命令，输入 `@` 选择工程中的对象。用 ↑↓、Page Up/Down 或在菜单上滚动鼠标滚轮移动选项。单击候选项或按 Tab 即可填入输入框。Enter 运行命令或插入 `@` 引用。Esc 关闭菜单并保留已输入的文字。每个命令的名称旁都有一个图标（在这里和帮助中都有），按命令所关于的内容着色：对话、Live 和你的声音、模型、Kumi 的工作和记忆，或 Kumi 本身。输入命令和空格后，菜单会列出它接受的词：`/palette use` 列出你的调色板，`/resume` 列出保存的对话，`/slots listening` 列出这个槽位可用的模型，`/model` 列出你能用的模型，`/export` 列出格式。Tab 填入所选的一项；Enter 只运行你完整输入的内容，所以只输入了一部分的词会先填进输入框。以路径开头的消息（拖进终端的文件）是一条消息，而不是命令。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -118,6 +119,10 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | `/map` | 以两张全屏地图显示你的声音和歌曲（Tab 切换）：声音按类型着色，歌曲按风格着色。方向键移到该方向最近的点，Shift 加方向键平移，+ 和 − 缩放，点击选中一个点，`/` 按类型、文件夹、音色包或流派标签筛选，Space 播放该点，鼠标一移到某个点上就会播放（最多两秒；`h` 开关此功能，Kumi 会记住）。拖出一个框、按住 Ctrl 点击、`x`、`a`（筛选保留的全部）或 `g`（各点最近的点）可以选取多个点，Enter 把它们（或当前选中的点）放进你的调色板（palette）；Esc 会先放开已选取的点。地图会旋转，让长边横跨屏幕。大型素材库缩小时，越密集的地方越亮；放大后点会变大（典型的声音稍大一些），点聚集的地方会微微发光，并显示名称。在盲文点阵中，缩放和移动会平滑过渡。能显示图像的终端（kitty、Ghostty）用图像，其他终端用盲文点阵，基础控制台则显示列表。Esc 关闭。选好声音后，按 `d` 再按做法的键即可用它们做出新声音（`b` blend、`a` attack、`r` resonate、`m` modulate、`t` texture、`l` loop、`s` smear、`k` stack）：做好即播放，配方显示在地图下方；`r` 做另一个变体，`k` 放进调色板，`p` 再播一次。 按住 Shift 或 Ctrl 拖动，会把另一个框里的点加进已选取的点（有些终端把 Shift 加拖动留给选择文字，那里用 Ctrl）。Esc，或点击没有点的地方，会放开已选取的点，地图下方的按键提示会显示数量。中键拖动可移动地图。拖动一个点可以挪动它：Kumi 按文件记住你放的位置（在 `~/.kumi/map-moves.json`，`KUMI_MAP_MOVES_FILE`），Shift+R 把挪过的点放回原处（已选取的，或全部）。`l` 换一种方式排列声音，点会平滑移过去：按相似度、性格（暗 ↔ 亮、有冲击 ↔ 柔和）、质感（音调 ↔ 噪声、高 ↔ 低）、调（五度圈）、速度、家族、长度或文件夹；Shift+L 往回换。`n` 按听感选取更多像已选取的声音（标记 ✦）。制作会用上所有已选取的声音。做出的声音列在地图下方：`1`–`9`（或点击）把它们选为下一次制作的素材，可以和地图上的点一起，也可以单独用。`e` 打开制作选项：每种做法都有的调向（暗 ↔ 亮、厚度、滤波、共振、噪声、冲击、长度、驱动、碎化、宽度、空间，以及每个声音的音高、反向、起点、延迟、声像和电平），Resonate 的配对、共鸣和衰减，Modulate 的载波、种类、级数和重触发，以及 Loop 的速度（不设置时用 DAW 的速度）、小节数、风格和每项节拍与旋律设置。↑ ↓ 选择，← → 调整（Shift：幅度更大），Backspace 把一行交回给种子，`0` 重置，`r` 随机，Tab 换到下一种做法，Enter 制作；Kumi 运行期间每种做法各自保留。`v` 把已选取的声音朝当前选中的点“生长”（选了两个时从第一个到第二个）：沿途的七个声音逐个做出，并在地图上画成一条路径；`[` 和 `]` 播放它们，`k` 保留一个，`1`–`9` 用它们制作，`r` 长出另一条路径。 |
 | `/map open` | 在浏览器中显示地图：指针移到点上显示名称，滚轮缩放，按住 Shift 拖动（或用 Lasso）选取多个点，筛选保留含有所输入文字的点，可显示或隐藏分组，点击播放一个点。它的操作会把文字放进输入框，Add to palette 把选取的点放进调色板。只从这台电脑提供，链接带随机密钥；通过 SSH 使用时，Kumi 会告诉你要转发哪个端口。`/map close` 关闭它，退出 Kumi 时也会关闭。 中键拖动移动地图，按住 Shift 拖动会加入已选取的点，从一个点开始拖动可以挪动它（在该页面关闭前有效）。布局按钮按相似度、性格、质感、调、速度、家族、长度或文件夹排列声音。选取了点后，“More like these”（取前 16 个）会把消息放进输入框，“Clear”（或 Esc、点击没有点的地方）放开它们。 |
 | `/palette` | 你的调色板：在 `/map` 或浏览器地图中收集、准备使用的声音。`/palette` 列出它们；`/palette new <名称>`、`use <名称>`、`rename <名称>`、`forget <名称>`。调色板在会话之间保留，每个会话使用其中一个。Kumi 每次请求都会读取它：`/palette strict` 只使用其中的声音，`/palette loose [k]` 让每个声音带上素材库中与它最接近的 k 个（默认 5 个，你自己的项目用过的优先）。这些会在 `/map` 上淡淡标出，Kumi 用到其中一个时会说明，并问你是否把它加入调色板。右侧面板的 PALETTE 列出其中的声音：Space 播放，`x` 移除，最后一行请 Kumi 把它们作为套件载入。其下的 MAKE 用其中的声音（不限个数）做出一个新声音（Blend、Attack、Resonate、Modulate、Texture、Loop、Smear 或 Stack；见指南中的“用你的声音做出新声音”）：做好后立即播放，并列在 MADE 下；Space 播放，`r` 做另一个变体，`k` 放进调色板，`x` 从列表中移除。做出的声音保存在 `~/.kumi/audio/design` |
+| `/readonly <问题>` | 仅在本次请求中禁用编辑、播放和录音，检查工程 |
+| `/study [问题]` | 以只读方式分析已保存的工程并保存报告 |
+| `/study keep` | 将当前工程的对话保存为分析报告 |
+| `/study show [id]` | 查看最新报告或指定 `/memory` 中的 ID |
 | `/memory` | Kumi 记住的一切：关于你和本工程的笔记、从你的工程中学到的东西、技巧、配方和经验；选择一项即可让它忘掉（笔记还可以修改文字或置顶，配方可以运行或忘掉） |
 | `/note <id> <new words>` | 不经模型修改一条笔记的文字；在 `/memory` 中选择笔记的 “Change the words” 会替你开头 |
 | `/recipes` | 你的配方：运行或忘掉一个。有空位的配方会写好一行 `/recipe`，填上已固定的对象，由你补完 |
@@ -127,10 +132,18 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | `/voice` | 说话功能：开始或停止、“停止后直接发送”、你说的语言和麦克风 |
 | `/update` | 获取最新的 Kumi：它会先询问，然后关闭、更新，再以同一段对话重新打开 |
 | `/changelog` | Kumi 的新功能：自你更新前的版本以来的全部条目（没有则显示最近三个版本），以及完整历史所在的位置 |
+| `/settings [filter]` | 更改主题、进度提示、通知等。按 F2 打开设置可保留草稿。试试 `/settings theme` |
 | `/help` | 按键和命令，分节显示在可滚动的面板中；在空输入框中按 `?` 也能打开 |
 | `/quit` | 关闭 Kumi |
 
 `/new`、`/reconnect`、`/refresh`、`/undo` 和 `/takeback` 只在 Kumi 没有在回答时有效；在回答过程中使用时，Kumi 会说明这一点，并保持原状。
+
+### 更改设置
+
+- 输入文字可筛选，用 ↑ ↓ 或滚轮移动。按 ← → 切换选项。按 Enter 或单击可更改设置或打开选择列表。
+- 更改会立即保存到 `~/.kumi/settings.json`。**On next start** 中的设置在下次启动 Kumi 时生效。
+- 按 Esc 可清除筛选、从选择列表返回或关闭设置。Ctrl+U 只清除筛选。
+- 关闭 **Progress line** 可隐藏长任务的实时进度摘要（`"progressLine": false`）。步骤之间的回复仍会显示。
 
 ## 即时短语
 
@@ -158,9 +171,9 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 
 | 按键 | 操作 |
 | --- | --- |
-| Enter | 发送。Kumi 工作时，它会在当前步骤之后读到这条消息；用 `@` 指代了某样东西的消息会等到回答结束 |
-| Tab（Kumi 工作时） | 改为在回答结束后发送这条消息；它会在输入框上方等待 |
-| Alt-↑ | 把最后一条等待中的消息取回输入框 |
+| Enter | 发送。Kumi 工作时会在下一步读取纯文本消息。如果附有文件、使用了 `@` 引用或更改了固定对象，消息会等到回答结束再发送 |
+| Tab（Kumi 工作时） | 把消息排在本次回答之后。即使开始写新草稿，排队的消息也会保留自己的附件和固定对象 |
+| Alt-↑ | 把最后一条等待中的消息及其附件取回输入框。也可以单击任一等待中的消息进行编辑 |
 | Ctrl-J、Alt-Enter、Shift-Enter | 换行（Shift-Enter 仅在能报告它的终端中有效） |
 | ↑ 和 ↓ | 在输入框的各行间移动，然后在之前发送过的内容中移动（跨 `/new` 和重启保留，不含机密信息） |
 | Ctrl-A / Ctrl-E、Home / End | 行首 / 行尾 |
@@ -219,15 +232,16 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | 位置 | 动作与 Kumi 自己的按键 |
 | --- | --- |
 | 输入框 | `composer.send`（enter）、`composer.send-after`（Kumi 工作时的 tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.take-back-file`（输入框为空时的 backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
-| Kumi | `app.stop`（esc）、`app.take-back`（输入框为空时的 esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.help`（没有自己的按键：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
+| Kumi | `app.stop`（esc）、`app.take-back`（输入框为空时的 esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（没有自己的按键：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | 窗格 | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）；标签页里有 `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）；设备树里有 `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
-| `/` 和 `@` 菜单 | `menu.up`、`menu.down`、`menu.complete`（tab）、`menu.run`（enter；在 `@` 中与 tab 一样放入选中的那一项）、`menu.close`（esc） |
+| `/` 和 `@` 菜单 | `menu.up`、`menu.down`、`list.page-up`、`list.page-down`、`menu.complete`（tab）、`menu.run`（enter；在 `@` 中与 tab 一样放入选中的那一项）、`menu.close`（esc） |
 | 回看（ctrl+r） | `search.back`（ctrl+r）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
 | 聆听时 | `voice.send`（enter）、`voice.drop`（esc、ctrl+c） |
 | 选中的文字 | `selection.copy`（ctrl+c）、`selection.clear`（esc） |
 | 帮助 | `help.up`、`help.down`、`help.page-up`、`help.page-down`、`help.top`（home）、`help.end`（end）、`help.close`（esc、enter、ctrl+c、`?`） |
 | 旁问回答（`/btw`） | `aside.up`、`aside.down`、`aside.page-up`、`aside.page-down`、`aside.earlier`（←）、`aside.later`（→）、`aside.copy`（c）、`aside.close`（esc、enter、space、ctrl+c） |
 | 任务详情 | `job.up`、`job.down`、`job.page-up`、`job.page-down`、`job.stop`（x）、`job.again`（r）、`job.copy`（c）、`job.close`（esc、enter、space、ctrl+c） |
+| 设置 | `settings.previous`（←）、`settings.next`（→）、`list.first`（home）、`list.last`（end）、`list.page-up`、`list.page-down`、`list.clear`（ctrl+u） |
 | 列表 | `list.up`、`list.down`（↓、tab）、`list.next-tab`（有标签页的列表里的 tab）、`list.erase`（backspace）、`list.choose`（enter）、`list.choose-other`（ctrl+f）、`list.close`（esc、ctrl+c） |
 | 密钥输入框 | `key.check`（enter）、`key.erase`（backspace）、`key.clear`（ctrl+u）、`key.cancel`（esc、ctrl+c） |
 | ChatGPT 登录 | `chatgpt.copy`（c）、`chatgpt.by-code`（d）、`chatgpt.by-browser`（b）、`chatgpt.cancel`（esc、ctrl+c） |
@@ -244,7 +258,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 - `/model [provider/model]`、`/effort [level|default]` 和 `/logout <provider>` 在全屏应用中会打开面板，在这里则直接跟上参数。
 - `/export [md|html|json]` 和 `/share` 都会保存文件并告诉你位置。
 - `/pin <id>`、`/unpin <id>` 和 `/forget <id>` 用来保留或忘记 `/memory` 中的笔记。
-- `/audio`、`/voice`、`/map`、`/palette`、`/copy`、`/recipe` 和 `/takeback` 只在全屏应用中可用，纯文本模式会这样告诉你。
+- `/settings`、`/audio`、`/voice`、`/map`、`/palette`、`/copy`、`/recipe` 和 `/takeback` 只在全屏应用中可用，纯文本模式会这样告诉你。
 - `/resume` 先为本工程的对话编号，再为其他工程的对话编号；Kumi 关于其他工程对话的提问用 1、2 或 3 回答（等待回答时命令照常可用，输入其他内容会再问一次）。
 - 后台任务开始和结束时会告诉你，你的请求所需要的任务会在 Kumi 空闲时接着进行。
 - 请在 shell 中用 `kumi login` 登录。Ctrl-C 停止回答，空闲时则退出。

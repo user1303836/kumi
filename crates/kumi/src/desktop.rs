@@ -102,6 +102,7 @@ fn open_session(target: Target, env: Env, device: Option<Arc<dyn DeviceHost>>) -
                     taken_up: None,
                     learn: studio,
                     full_screen: true,
+                    progress_updates: false,
                     absent_words: None,
                     bridge: Arc::new(Mutex::new(bridge)),
                 };

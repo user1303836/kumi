@@ -45,7 +45,20 @@ pub(super) fn panel_width(most: i32, boxed: i32) -> i32 {
         most
     }
 }
+/// The top of the panel and its optional breathing room below the title.
+fn position(box_top: i32, lines: usize) -> (i32, i32) {
+    let gap = i32::from(lines as i32 + 2 <= box_top - 2);
+    ((box_top - 2 - lines as i32 - gap).max(1), gap)
+}
 impl TuiApp {
+    /// A click target inside a panel, aligned with draw_lines even when the window is very short.
+    pub(super) fn panel_hit(&self, box_top: i32, width: i32, lines: usize, index: usize, activate: impl Fn(TuiApp) + 'static) {
+        let (top, gap) = position(box_top, lines);
+        let y = top + gap + index as i32;
+        if y < box_top - 2 {
+            self.hit(1, y, width, activate);
+        }
+    }
     /// A list to choose from, in its box: its title (with its tabs, or what's typed to filter it), then the rows that
     /// fit around the one chosen.
     pub(super) fn draw_pick(&self, screen: &mut Screen, area: Area, picker: &Picker) -> Option<Cursor> {
@@ -151,9 +164,8 @@ impl TuiApp {
     ) -> Option<Cursor> {
         let x = frame::INSET;
         let inner = width - 4;
-        let gap = i32::from(lines.len() as i32 + 2 <= box_top - 2);
+        let (top, gap) = position(box_top, lines.len());
         let height = lines.len() as i32 + gap + 1;
-        let top = (box_top - 1 - height).max(1);
         let area = Rect::new(0, top, width + 2, height.min(box_top - 1 - top));
         let bottom = area.y + area.height - 1;
         frame::border(screen, area, &self.frame_line(true), self.corners());

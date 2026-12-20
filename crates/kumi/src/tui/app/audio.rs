@@ -9,7 +9,11 @@ use kumi_ai::audio::{Endpoint, LocalProtocol, Task};
 
 impl TuiApp {
     pub(super) async fn open_audio(&self) -> Result<(), RuntimeError> {
+        let origin = self.0.state.borrow().overlays.top();
         let status = self.session().op(op::AudioStatus {}).await?;
+        if !self.still_here(&origin) {
+            return Ok(());
+        }
         let mut items = vec![
             inert("Powered by Mirelo · separate from conversation models"),
             inert("Each create spends credits and uploads supplied media."),
@@ -58,10 +62,12 @@ impl TuiApp {
                 Some("key") => app.open_audio_field(AudioField::MireloKey, String::new()),
                 Some("enable-existing") => app.confirm_mirelo_onboarding(),
                 Some("remove") => {
+                    let origin = app.0.state.borrow().overlays.top();
                     app.session().op(op::RemoveMireloKey {}).await?;
                     app.notice("Saved key removed; Mirelo disabled until onboarding again. Task switches are unchanged.", NoticeTone::Info);
-                    app.close_panel();
-                    app.open_audio().await?;
+                    if app.still_here(&origin) {
+                        app.open_audio().await?;
+                    }
                 }
                 Some(value) => {
                     if let Some(task) = Task::parse(value) {
@@ -88,11 +94,12 @@ impl TuiApp {
         ];
         self.pick(Picker::new("Enable paid Mirelo use?", items), |app, picked| async move {
             if picked.value.as_deref() == Some("confirm") {
+                let origin = app.0.state.borrow().overlays.top();
                 app.session().op(op::AcknowledgeMirelo {}).await?;
                 app.notice("Mirelo onboarding acknowledged. Off tasks remain off.", NoticeTone::Info);
-                app.close_panel();
-                app.close_panel();
-                app.open_audio().await?;
+                if app.still_here(&origin) {
+                    app.open_audio().await?;
+                }
             } else {
                 app.close_panel();
             }
@@ -101,7 +108,11 @@ impl TuiApp {
     }
 
     async fn open_audio_task(&self, task: Task) -> Result<(), RuntimeError> {
+        let origin = self.0.state.borrow().overlays.top();
         let config = self.session().op(op::AudioStatus {}).await?.config.task(task);
+        if !self.still_here(&origin) {
+            return Ok(());
+        }
         let endpoint = config.local.as_ref();
         let mut items = vec![
             item(
@@ -143,7 +154,11 @@ impl TuiApp {
         }
         items.push(inert("Settings apply now. Endpoint availability is checked when used, not when opening this panel."));
         self.pick(Picker::new(format!("Audio · {}", task.label()), items), move |app, picked| async move {
+            let origin = app.0.state.borrow().overlays.top();
             let mut config = app.session().op(op::AudioStatus {}).await?.config;
+            if !app.still_here(&origin) {
+                return Ok(());
+            }
             let mut next = config.task(task);
             match picked.value.as_deref() {
                 Some("auto") => next.auto_mirelo = !next.auto_mirelo,
@@ -196,7 +211,9 @@ impl TuiApp {
             }
             config.tasks.insert(task, next);
             app.session().op(op::ConfigureAudio { config }).await?;
-            app.close_panel();
+            if !app.still_here(&origin) {
+                return Ok(());
+            }
             app.open_audio_task(task).await
         });
         Ok(())
@@ -212,15 +229,20 @@ impl TuiApp {
             items.insert(0, item("MuScriptor", "muscriptor", "Native /transcribe endpoint; audio-to-MIDI only"));
         }
         self.pick(Picker::new("Alternative protocol", items), move |app, picked| async move {
+            let origin = app.0.state.borrow().overlays.top();
             let mut config = app.session().op(op::AudioStatus {}).await?.config;
+            if !app.still_here(&origin) {
+                return Ok(());
+            }
             let mut next = config.task(task);
             let endpoint = next.local.as_mut().ok_or_else(|| RuntimeError::plain("Enter an endpoint URL first."))?;
             endpoint.protocol =
                 if picked.value.as_deref() == Some("muscriptor") { LocalProtocol::Muscriptor } else { LocalProtocol::Mirelo };
             config.tasks.insert(task, next);
             app.session().op(op::ConfigureAudio { config }).await?;
-            app.close_panel();
-            app.close_panel();
+            if !app.still_here(&origin) {
+                return Ok(());
+            }
             app.open_audio_task(task).await
         });
     }
@@ -343,15 +365,19 @@ impl Overlay<TuiApp> for AudioFieldPanel {
                                         state.secrets.push(value.clone());
                                         state.stream.add_secret(value);
                                     }
-                                    let was_open = app.0.state.borrow_mut().overlays.remove(&panel);
+                                    let was_open = app.0.state.borrow().overlays.is_top(&panel);
                                     if let Some(editor) = panel.borrow_mut().downcast_mut::<AudioFieldPanel>() {
                                         editor.value.clear();
                                     }
                                     if was_open {
-                                        match field.task() {
-                                            Some(task) => app.open_audio_task(task).await?,
-                                            None => app.open_audio().await?,
+                                        let result = match field.task() {
+                                            Some(task) => app.open_audio_task(task).await,
+                                            None => app.open_audio().await,
+                                        };
+                                        if result.is_err() {
+                                            app.0.state.borrow_mut().overlays.remove(&panel);
                                         }
+                                        result?;
                                     }
                                     Ok(())
                                 });

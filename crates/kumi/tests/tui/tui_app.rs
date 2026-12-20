@@ -347,12 +347,12 @@ case!(quitting_prints_the_conversation_into_the_scrollback_before_the_goodbye, a
     h.wait_for("EQ Eight").await;
     h.type_text("\x03").await;
     assert_eq!(done.await, 0);
-    // On the main screen, after the full screen is given back: the request, the answer and its steps, then the goodbye.
+    // After the full screen is given back, the request, its steps and the answer stay in order.
     let written = h.output.text.borrow().clone();
     let after = written.rsplit(kumi::tui::tty::RESTORE).next().unwrap();
     assert_eq!(
         after,
-        "\x1b[1m› what's on the bass?\x1b[22m\n\n**Bass** has an EQ Eight, [redacted].\n\x1b[2m  ✓ looked at your Set ×2\x1b[22m\n\n\
+        "\x1b[1m› what's on the bass?\x1b[22m\n\n\x1b[2m  ✓ looked at your Set ×2\x1b[22m\n**Bass** has an EQ Eight, [redacted].\n\n\
          Kumi closed. Each Set's conversation continues next time.\n"
     );
     h.close().await;
@@ -573,14 +573,99 @@ case!(dragged_files_go_with_the_next_message, async {
     h.has("Screen Shot.png is too big.");
     h.has("with Screen Shot.png");
     h.control.extra.borrow_mut().as_object_mut().unwrap().remove("submit-error");
-    h.type_text("make this\r").await;
+    h.type_text("\r").await;
     assert!(h.calls().contains(&"submit-with:make this [Screen Shot.png image/png 1500]".into()));
     assert!(!has(&h.screen(), "with Screen Shot.png"));
+    // A narrower window still has room for the file and its remove button.
+    h.resize(30, 15);
+    h.type_text(&dragged).await;
+    let lines = h.screen();
+    let row = lines.iter().position(|s| s.contains("with Screen")).unwrap();
+    h.type_text(&click(&lines, row, "×")).await;
+    assert!(!has(&h.screen(), "with Screen"));
+    h.resize(120, 30);
     // Words that aren't a file paste as words.
     h.type_text("\x1b[200~/no/such/file.png\x1b[201~").await;
     h.has("/no/such/file.png");
     h.close().await;
 });
+case!(queued_messages_take_only_their_own_files_and_leave_the_next_draft_alone, async {
+    let dir = tempfile::tempdir().unwrap();
+    let drag = |name: &str| {
+        let file = dir.path().join(name);
+        std::fs::write(&file, [7u8; 200]).unwrap();
+        format!("\x1b[200~'{}'\x1b[201~", file.display())
+    };
+    let (a, b) = (drag("kick.png"), drag("snare.png"));
+    let h = Harness::new(120, 36);
+    h.start().await;
+    h.connect();
+    h.type_text("start\r").await;
+    h.wait_for_call("submit:start").await;
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text(&format!("{a}shape the kick")).await;
+    h.has("enter sends after the answer");
+    h.type_text("\r").await;
+    assert!(!h.calls().iter().any(|s| s.starts_with("steer:")));
+    assert!(h.screen().iter().any(|s| s.contains("shape the kick") && s.contains("kick.png") && s.contains("after this answer")));
+    h.type_text(&format!("{b}shape the snare")).await;
+    h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":900}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for_call("submit-with:shape the kick [kick.png image/png 200]").await;
+    h.has("with snare.png");
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text("\t").await;
+    assert!(!has(&h.screen(), "with snare.png"));
+    h.type_text("\x1b[1;3A").await;
+    h.has("with snare.png");
+    h.type_text("\t").await;
+    h.emit(json!({"type":"turn-complete","result":{"stopReason":"cancelled"},"elapsedMs":900}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.has("with snare.png");
+    h.has("shape the snare");
+    // A rejected follow-up also comes back once with its files, even if the new draft has a file too.
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text("\t").await;
+    h.type_text(&a).await;
+    h.control.set("submit-error", json!("Can't open that picture."));
+    h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":900}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for("Can't open that picture.").await;
+    let files = h.screen().into_iter().find(|line| line.contains("with snare.png")).unwrap();
+    assert!(files.contains("kick.png"), "{files}");
+    assert_eq!(files.matches("snare.png").count(), 1);
+    h.control.extra.borrow_mut().as_object_mut().unwrap().remove("submit-error");
+    // No room left in the conversation: the session hands the request back even though Submit itself succeeds.
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text("\tnew draft").await;
+    h.control.set("submit-resend", json!(true));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for_call("submit-with:shape the snare [snare.png image/png 200, kick.png image/png 200]").await;
+    h.has("with snare.png");
+    h.control.set("submit-resend", json!(false));
+    h.type_text("\r").await;
+    h.wait_for_call("submit-with:shape the snare\nnew draft [snare.png image/png 200, kick.png image/png 200]").await;
+    h.close().await;
+});
+
+case!(clicking_a_queued_message_takes_back_just_that_one, async {
+    let h = Harness::new(120, 30);
+    h.start().await;
+    h.connect();
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text("shape the kick\tand the bass\t").await;
+    let lines = h.screen();
+    let row = lines.iter().position(|s| s.contains("↳ shape the kick")).unwrap();
+    h.type_text(&click(&lines, row, "shape the kick")).await;
+    h.has("↳ and the bass");
+    assert!(!has(&h.screen(), "↳ shape the kick"));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for_call("submit:and the bass").await;
+    h.type_text("\r").await;
+    h.wait_for_call("submit:shape the kick").await;
+    h.close().await;
+});
+
 case!(a_late_answer_from_the_terminal_is_never_typed_and_its_bel_is_no_ctrl_g, async {
     let h = Harness::new(120, 36);
     h.start().await;
@@ -709,9 +794,19 @@ case!(a_phrase_kumi_cant_run_as_asked_goes_to_the_model, async {
     h.control.set("instant", json!(true));
     h.start().await;
     h.connect();
+    let result = kumi_common::abort::Signal::new();
+    *h.control.instant_gate.borrow_mut() = Some(result.clone());
     h.type_text("mute guitar\r").await;
+    h.wait_for_call("instant:mute guitar").await;
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text("check the bass\t").await;
+    h.emit(json!({"type":"state","state":"idle"}));
+    result.cancel();
     h.wait_for_call("submit:mute guitar").await;
-    assert!(h.calls().contains(&"instant:mute guitar".into()));
+    assert!(!h.calls().contains(&"submit:check the bass".into()));
+    h.emit(json!({"type":"state","state":"running"}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for_call("submit:check the bass").await;
     h.close().await;
 });
 case!(undo_history_and_clipboard, async {
@@ -854,6 +949,28 @@ case!(held_now_after_take_back_and_stop, async {
     assert!(h.calls().contains(&"submit:what's the tempo?".into()));
     h.close().await;
 });
+case!(a_steer_too_late_for_this_answer_never_steers_the_next_request, async {
+    let c = Rc::new(Control::default());
+    c.steer_enabled.set(true);
+    c.steer_result.set(false);
+    let h = Harness::with(120, 36, c.clone(), |_| {});
+    h.start().await;
+    h.connect();
+    h.type_text("work on the verse\r").await;
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text("then the chorus\tquieter verse\r").await;
+    h.wait_for_call("steer:quieter verse").await;
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for_call("submit:then the chorus").await;
+    c.steer_result.set(true);
+    h.emit(json!({"type":"state","state":"running"}));
+    h.emit(json!({"type":"text","text":"Working on the chorus."}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for_call("submit:quieter verse").await;
+    assert_eq!(h.calls().iter().filter(|call| *call == "steer:quieter verse").count(), 1);
+    h.close().await;
+});
+
 case!(welcome_catch_up_resumed_and_resend, async {
     use kumi::tui::logo::{LOGO_LETTERS, LOGO_RULE};
     let h = Harness::new(120, 36);
@@ -1163,8 +1280,20 @@ case!(device_tree_reads_mouse_keyboard_and_selection_colors, async {
     assert_eq!(c.pins.borrow().last().unwrap().as_ref().unwrap().name, "EQ Eight");
     let lines = h.screen();
     let clear = lines.iter().position(|s| s.contains("EQ Eight  ×")).unwrap();
+    // An unpin after queueing changes the next draft, not the target of the queued edit.
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text("roll off the highs\t").await;
+    assert!(h.screen().iter().any(|line| line.contains("roll off the highs") && line.contains("EQ Eight")));
     h.type_text(&click(&lines, clear, "×")).await;
     assert!(!has(&h.screen(), "EQ Eight  ×"));
+    h.type_text("\x1b[1;3A").await;
+    h.has("Chain 1 › EQ Eight  ×");
+    h.type_text("\t").await;
+    h.type_text(&click(&lines, clear, "×")).await;
+    h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":900}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    h.wait_for_call("submit:roll off the highs").await;
+    assert_eq!(c.pins.borrow().last().unwrap().as_ref().unwrap().name, "EQ Eight");
     h.close().await;
 });
 case!(clip_session_arrangement_and_fractional_scene_forwarding, async {
@@ -1532,6 +1661,17 @@ case!(a_question_with_numbered_options_answers_by_number_and_free_text_still_wor
     h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":900}));
     h.emit(json!({"type":"state","state":"idle"}));
     assert!(!has(&h.screen(), "Your answer"), "a list that isn't a question offers nothing");
+    // Enter belongs to the next draft even if it contains just a file so far.
+    let dir = tempfile::tempdir().unwrap();
+    let picture = dir.path().join("bus.png");
+    std::fs::write(&picture, [0; 15]).unwrap();
+    h.type_text("ask again\r").await;
+    h.type_text(&format!("\x1b[200~'{}'\x1b[201~", picture.display())).await;
+    ask(&h);
+    assert!(!has(&h.screen(), "Your answer"));
+    h.has("with bus.png");
+    h.type_text("the return\r").await;
+    h.wait_for_call("submit-with:the return [bus.png image/png 15]").await;
     h.close().await;
 });
 case!(a_double_enter_on_the_answers_sends_the_answer_once, async {

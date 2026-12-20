@@ -18,23 +18,23 @@
                                           ░▒▓████████████████████████▓▒░                                          │                                            │
                                                                                                                   │                                            │
                                              Kumi can see Night Drive.                                            │                                            │
-                                                                                                                  │                                            │
-                                                        Try                                                       ├─ HISTORY ──────────────────────────────────┤
-╭────────────────────────────────────────────────────────────────────────╮                                        │ Nothing changed yet                        │
-│  + /new            Start a fresh conversation (the last one is kept)…  │                                        │                                            │
-│  ⇄ /reconnect                                                          │”                                       │                                            │
+╭────────────────────────────────────────────────────────────────────────╮                                        │                                            │
+│  + /new            Start a fresh conversation (the last one is kept)…  │                                        ├─ HISTORY ──────────────────────────────────┤
+│  ⇄ /reconnect                                                          │                                        │ Nothing changed yet                        │
 │  ↶ /undo                                                               │                                        │                                            │
-│  ↻ /refresh                                                            │ goes back to one.                      │                                            │
+│  ↻ /refresh                                                            │”                                       │                                            │
 │  ❐ /copy                                                               │                                        │                                            │
-│  ↧ /export                                                             │                                        │                                            │
+│  ↧ /export                                                             │ goes back to one.                      │                                            │
 │  ↗ /share                                                              │                                        │                                            │
 │  ∞ /loop                                                               │                                        │                                            │
+│  ◌ /readonly                                                           │                                        │                                            │
 │  ⊙ /status                                                             │                                        │                                            │
+│  ⚙ /settings                                                           │                                        │                                            │
 │  ¶ /changelog                                                          │                                        │                                            │
 │  ? /help                                                               │                                        │                                            │
 │  ⊗ /quit                                                               │                                        │                                            │
 ╰────────────────────────────────────────────────────────────────────────╯                                        │                                            │
                                                                                                                   │                                            │
-╭────────────────────────────────────────────────────────────────────────────── enter to choose · esc to close ─╮ │                                            │
+╭────────────────────────────────────────────────────────────── tab completes · enter to choose · esc to close ─╮ │                                            │
 ╰─ /                                                                                                           ─╯ ╰────────────────────────────────────────────╯
 

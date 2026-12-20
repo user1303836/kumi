@@ -32,18 +32,34 @@ fn sse_preserves_utf8_crlf_multiline_data_comments_and_optional_fields_at_every_
     }
 }
 #[test]
+fn sse_also_delivers_the_last_complete_event_on_cr_only_streams() {
+    let expected = vec![Event { data: "final".into(), event: None, id: None }];
+    for ending in ["\r", "\n", "\r\n"] {
+        let message = format!("data: final{ending}{ending}");
+        let mut parser = SseParser::default();
+        let events = message.as_bytes().chunks(1).flat_map(|b| parser.push(b)).collect::<Vec<_>>();
+        assert_eq!(events, expected);
+    }
+}
+#[test]
 fn sse_does_not_flush_an_unterminated_event_and_blank_events_reset_the_id() {
     let mut parser = SseParser::default();
     assert!(parser.push(b"id: discarded\n\n").is_empty());
     assert_eq!(parser.push(b"data: yes\n\n"), [Event { data: "yes".into(), event: None, id: None }]);
     assert!(parser.push(b"data: unfinished\n").is_empty());
     let mut parser = SseParser::default();
-    assert!(parser.push(b"data: unfinished\r\r").is_empty());
-    assert_eq!(parser.push(b"\n").len(), 1);
+    assert!(parser.push(b"data: unfinished\r").is_empty());
+    assert_eq!(parser.push(b"\r").len(), 1);
+    assert!(parser.push(b"\n").is_empty());
 }
 #[tokio::test]
 async fn sse_json_discards_done_and_unterminated_events_without_losing_finished_ones() {
     let source = futures::stream::iter([Ok(b"data: {\"a\":1}\n\ndata: [DONE]\n\ndata: {\"a\":2}".to_vec())]);
+    let values: Vec<_> = json_stream(Box::pin(source)).collect().await;
+    assert_eq!(values, [Ok(json!({"a":1}))]);
+    // A local server can close the connection after the terminator, or keep it open indefinitely.
+    let source =
+        futures::stream::iter([Ok(b"data: {\"a\":1}\n\ndata: [DONE]\n\n".to_vec()), Err(LanguageModelError::other("late disconnect"))]);
     let values: Vec<_> = json_stream(Box::pin(source)).collect().await;
     assert_eq!(values, [Ok(json!({"a":1}))]);
 }
@@ -137,11 +153,16 @@ async fn an_anthropic_answer_whose_body_breaks_before_its_first_event_keeps_its_
     let error = error.api_call().expect("the failed call as it came, not a bare message");
     assert_eq!((error.status_code, error.is_retryable, error.cause.as_deref()), (Some(200), true, Some("terminated")));
 }
-struct Events(String);
+struct Events(String, bool);
 #[async_trait(?Send)]
 impl Fetch for Events {
     async fn fetch(&self, _: &str, _: FetchInit) -> Result<Response, LanguageModelError> {
-        Ok(Response::text_response(200, self.0.clone()))
+        let mut response = Response::text_response(200, self.0.clone());
+        if self.1 {
+            response.body =
+                Some(Box::pin(futures::stream::iter([Ok(self.0.as_bytes().to_vec()), Err(LanguageModelError::other("late disconnect"))])));
+        }
+        Ok(response)
     }
 }
 #[tokio::test]
@@ -155,23 +176,48 @@ async fn a_responses_stream_that_closes_before_it_says_it_is_done_broke_off() {
         events.extend(last);
         events.iter().map(|event| format!("data: {event}\n\n")).collect::<String>() + "data: [DONE]\n\n"
     };
-    let parts = |events: String| async move {
+    let parts = |events: String, closed| async move {
         let model = openai_responses(ResponsesSettings {
             model: "gpt-6-sol".into(),
             base_url: "http://fixture/v1".into(),
             api_key: "fixture-key".into(),
             headers: Default::default(),
-            fetch: Rc::new(Events(events)),
+            fetch: Rc::new(Events(events, closed)),
         });
         model.do_stream(CallOptions::default()).await.unwrap().collect::<Vec<_>>().await
     };
     // No response.completed: the text is cut short, so the answer broke off and can be tried again.
-    let cut = parts(events(None)).await;
+    let cut = parts(events(None), false).await;
     let errors: Vec<_> =
         cut.iter().filter_map(|part| if let StreamPart::Error { error } = part { error.api_call() } else { None }).collect();
     assert_eq!(errors.iter().map(|e| (e.status_code, e.is_retryable)).collect::<Vec<_>>(), [(Some(200), true)], "{cut:?}");
     assert!(matches!(cut.last(), Some(StreamPart::Finish { .. })));
     // Done, it finishes as before.
-    let done = parts(events(Some(json!({"type":"response.completed","response":{"usage":{"input_tokens":2,"output_tokens":3}}})))).await;
+    let done = events(Some(json!({"type":"response.completed","response":{"usage":{"input_tokens":2,"output_tokens":3}}})));
+    let done = parts(done.trim_end_matches("data: [DONE]\n\n").to_owned(), true).await;
+    assert!(matches!(done.last(), Some(StreamPart::Finish { .. })));
     assert!(!done.iter().any(|part| matches!(part, StreamPart::Error { .. })), "{done:?}");
+}
+
+#[tokio::test]
+async fn a_disconnect_after_message_stop_doesnt_quash_a_complete_answer() {
+    let events = [
+        json!({"type":"message_start","message":{"id":"m","model":"claude-haiku-4-5","usage":{"input_tokens":5,"output_tokens":0}}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}),
+        json!({"type":"message_stop"}),
+    ]
+    .into_iter()
+    .map(|v| format!("data: {v}\n\n"))
+    .collect();
+    let model = anthropic(AnthropicSettings {
+        model: "claude-haiku-4-5".into(),
+        base_url: "http://fixture/v1".into(),
+        api_key: Some("fixture-key".into()),
+        auth_token: None,
+        headers: Default::default(),
+        fetch: Rc::new(Events(events, true)),
+    });
+    let parts = model.do_stream(CallOptions::default()).await.unwrap().collect::<Vec<_>>().await;
+    assert!(!parts.iter().any(|part| matches!(part, StreamPart::Error { .. })), "{parts:?}");
+    assert!(matches!(parts.last(), Some(StreamPart::Finish { .. })));
 }
