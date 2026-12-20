@@ -60,6 +60,9 @@ async fn a_large_tool_result_cant_make_a_successful_save_lose_the_latest_answer(
     next.saved_at = 3;
     next.checkpoint.messages[3]["content"][0]["text"] = json!("y".repeat(1_100_000));
     assert!(reopened.save(A, id, &next).await.is_err());
+    let copy = "copyfailed01";
+    assert!(reopened.create(A, copy, &next, Some("Another take"), Some(id)).await.is_err());
+    assert!(!dir.path().join(A).join("conversations").join(format!("{copy}.meta")).exists());
     assert_eq!(reopened.current(A).await.unwrap().unwrap().conversation.saved_at, 2);
 }
 

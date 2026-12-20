@@ -1266,18 +1266,26 @@ fn without_pictures(message: &Value) -> Cow<'_, Value> {
         .collect();
     Cow::Owned(kept)
 }
+// A reconnect prompt belongs to the same request. Starting there would lose
+// the producer's words and the first part of the answer on reopening.
+fn begins(message: &Value) -> bool {
+    if message["role"] != "user" {
+        return false;
+    }
+    let content = &message["content"];
+    let words = content.as_str().or_else(|| content[0]["text"].as_str()).unwrap_or_default();
+    !trim(words).ends_with(CARRY_ON_NOTE)
+}
+
+/// A live session can recover the latest answer without oversized tool results.
+/// Import promises to keep the last exchange with its steps or refuse the file.
+pub(super) fn last_exchange_fits(messages: &[Value]) -> bool {
+    let last = messages.iter().rposition(begins).unwrap_or(0);
+    messages[last..].iter().map(|m| json_bytes(m) + 1).sum::<usize>() + 1 <= 4 * MAX_CONVERSATION_BYTES
+}
+
 // Disk checkpoints also contain older string-form messages; keep those forms intact.
 fn bounded_messages(all: &[Value]) -> Result<Vec<Value>, RuntimeError> {
-    // A reconnect prompt belongs to the same request. Starting there would lose
-    // the producer's words and the first part of the answer on reopening.
-    let begins = |message: &Value| {
-        if message["role"] != "user" {
-            return false;
-        }
-        let content = &message["content"];
-        let words = content.as_str().or_else(|| content[0]["text"].as_str()).unwrap_or_default();
-        !trim(words).ends_with(CARRY_ON_NOTE)
-    };
     let sizes: Vec<_> = all.iter().map(|m| json_bytes(m) + 1).collect();
     let mut total = sizes.iter().sum::<usize>() + 1;
     let mut start = 0;
@@ -1648,12 +1656,12 @@ impl ConversationStore for FileConversationStore {
         // Beside it before it's there: a look at the folder never finds it without them.
         let meta = Meta { name: name.and_then(clean_name), forked_from: from.map(str::to_owned), imported, ..Meta::default() };
         self.write_meta(place, id, &meta).await?;
-        self.save(place, id, conversation).await?;
-        // Nothing kept of it (its last exchange alone runs longer than Kumi keeps): nothing beside it either.
-        if !self.file(place, id)?.exists() {
+        let saved = self.save(place, id, conversation).await;
+        // Nothing kept of it, including after a refused write, means no metadata either.
+        if !self.file(place, id)?.try_exists().map_err(error)? {
             remove(self.kept(place)?.join(format!("{id}.meta"))).await?;
         }
-        Ok(())
+        saved
     }
     /// Where the file system can lock, the system's lock on `<id>.lock` decides: one Kumi gets it however many ask at
     /// once, and a Kumi that's gone holds nothing. Where it can't (some network drives), the file names the Kumi that has

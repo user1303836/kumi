@@ -16,7 +16,7 @@ use kumi_agent::core::context::IntegrationContext;
 use kumi_agent::core::contracts::*;
 use kumi_agent::kernel::agent::{create_agent_kernel, AgentKernel, AgentKernelOptions};
 use kumi_agent::mcp::client::McpEndpoint;
-use kumi_agent::{create_conversation_store, create_recipe_store, create_session, SessionOptions};
+use kumi_agent::{create_recipe_store, create_session, SessionOptions};
 use kumi_ai::binding::{LanguageModel, ModelBinding, ModelRequest};
 use kumi_ai::error::LanguageModelError;
 use kumi_ai::types::{CallOptions, FinishReason, FinishReasonUnified, InputTokens, OutputTokens, StreamPart, StreamParts, ToolCall, Usage};
@@ -162,7 +162,7 @@ async fn session_with(daw: Daw, home: &Path, steps: Vec<Step>, question: &str, l
     options.profile = profile;
     options.timeout_ms = Some(20_000);
     options.close_timeout_ms = Some(5_000);
-    options.conversations = Some(create_conversation_store(home));
+    options.conversations = Some(kumi_agent::core::conversations::create_conversation_store_in(home, None, kumi::daw::registry::places()));
     options.recipes = Some(create_recipe_store(home.join("recipes")));
     options.listen = listen;
     let session = create_session(options).unwrap();

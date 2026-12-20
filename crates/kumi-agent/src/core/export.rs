@@ -1547,6 +1547,9 @@ pub fn import(text: &str, now: i64, command: &str) -> Result<Imported, String> {
         messages.insert(0, json!({"role": "user", "content": [{"type": "text", "text": PARTWAY}]}));
     }
     let messages = pair(messages);
+    if !super::conversations::last_exchange_fits(&messages) {
+        return Err("Kumi can't keep that conversation: its last exchange runs longer than Kumi keeps of one (about 1 MB).".into());
+    }
     let producer: Vec<String> = messages
         .iter()
         .filter(|message| message.get("role").and_then(Value::as_str) == Some("user"))
