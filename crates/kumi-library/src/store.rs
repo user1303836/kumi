@@ -265,10 +265,21 @@ async fn open_log(file: &Path, kind: &str, version: u32, for_update: bool) -> io
         }
         filled += count;
     }
-    let text = String::from_utf8_lossy(&buffer[..filled]).into_owned();
-    let line = text.split('\n').next().unwrap_or_default();
-    let Some(header) = parse_header(line) else { return Ok(None) };
-    if for_update && header.kumi_library == kind && header.version > version {
+    let line = buffer[..filled].split(|&b| b == b'\n').next().unwrap_or_default();
+    let header = std::str::from_utf8(line).ok().and_then(parse_header);
+    // An unreadable catalog is not an empty catalog. Only an explicit rebuild
+    // may replace an unknown format. Reads can still report it as unavailable.
+    if for_update
+        && filled != 0
+        && (line.len() == buffer.len() || header.as_ref().is_none_or(|h| h.kumi_library != kind || h.generation.is_empty()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Kumi couldn't recognize this library's header. The library was left in place.",
+        ));
+    }
+    let Some(header) = header else { return Ok(None) };
+    if for_update && header.version > version {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "This library was written by a newer version of Kumi."));
     }
     Ok((header.kumi_library == kind && header.version == version).then_some((header, handle)))
@@ -764,6 +775,23 @@ mod tests {
         assert_eq!(newer.load().await.keys().collect::<Vec<_>>(), ["/c.wav"]);
         assert_eq!(reader.refresh().await.unwrap(), Refreshed { changed: true, reloaded: true });
         assert!(reader.entries.is_empty());
+        use serde_json::json;
+        // A future or damaged header can be longer than this reader knows or have a different shape.
+        for header in [
+            json!({"kumiLibrary":"sounds","version":3}),
+            json!({"kumiLibrary":"sounds","version":3,"generation":"long".repeat(200)}),
+            json!({"kumiLibrary":"sets","version":1,"generation":"saved"}),
+            json!({"kumiLibrary":"sounds","version":1,"generation":""}),
+        ] {
+            let original = format!("{header}\n{}\n", json!({"path":"/keep.wav"}));
+            tokio::fs::write(&file, &original).await.unwrap();
+            assert!(log.try_load().await.is_err(), "{header}");
+            assert!(log.append(&[sound("/d.wav", "snare")]).await.is_err(), "{header}");
+            assert_eq!(tokio::fs::read_to_string(&file).await.unwrap(), original);
+        }
+        tokio::fs::write(&file, "").await.unwrap();
+        log.append(&[sound("/first.wav", "snare")]).await.unwrap();
+        assert!(log.try_load().await.unwrap().contains_key("/first.wav"));
     }
 
     /// JavaScript's truthiness, for a line's `gone`.
