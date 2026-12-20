@@ -626,6 +626,9 @@ struct State {
     running_again: std::collections::BTreeSet<u32>,
     /// Ctrl-b's move is asked and not answered yet: a second ctrl-b meanwhile isn't sent.
     backgrounding: bool,
+    /// Foreground calls issued before a handoff can finish by returning a job number.
+    /// Remember the answer, its step count at that point and the job while showing progress.
+    handoff: Option<(u64, usize, u32)>,
     /// Each job's record last written to the terminal's status (OSC 7501 `id=job-N`).
     job_status_sent: std::collections::BTreeMap<u32, super::alerts::StatusReport>,
     /// The session's palette as it last stood: PALETTE, and its sounds marked on the map; and PALETTE's rows for it, at
@@ -875,6 +878,7 @@ impl State {
             carry: vec![],
             running_again: std::collections::BTreeSet::new(),
             backgrounding: false,
+            handoff: None,
             job_status_sent: std::collections::BTreeMap::new(),
             palette: None,
             palette_rows: None,

@@ -34,9 +34,11 @@ set into the frame's top edge; the frame the keyboard is in has the brighter lin
   time, its changes, and its tokens on an API key or its share of the plan on a
   subscription ("6.2s · 2 changes · 18.4k in · 1.2k out").
 - **Long tasks**. Kumi can give brief updates between steps. After 15 seconds
-  or five steps, a progress line shows the time, steps, changes and what Kumi
-  is doing or waiting for. It gives way to the reply as it arrives. `/copy`
-  takes the last reply without earlier updates.
+  or five steps without a reply, the progress line shows elapsed time, steps,
+  changes and what Kumi is doing or waiting for. When space allows, the last
+  step’s outcome appears beside the current one. Ctrl-O opens live details.
+  If the task can run in the background, Ctrl-B moves it there. The progress
+  line gives way to the reply. `/copy` takes only the last reply.
 - **FOCUS** (top right): where you are in Live, following your selection as it
   changes: a track's device tree with rack chains, a clip's notes as a small
   piano roll, or a Session or Arrangement strip. A device you point at (click
