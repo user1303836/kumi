@@ -1053,6 +1053,11 @@ impl TuiApp {
     pub fn transcript_layout_count(&self) -> usize {
         self.0.state.borrow().transcript.laid_out
     }
+    /// Whether commands that need an idle session still have to wait for Start.
+    #[doc(hidden)]
+    pub fn starting_session(&self) -> bool {
+        self.0.state.borrow().starting
+    }
     /// Whether typed bytes wait to be read as a key, for the tests: an Escape typed alone is a key once its delay passes,
     /// and the next key typed before then would be read with it, as that key with alt.
     #[doc(hidden)]

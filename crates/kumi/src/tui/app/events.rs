@@ -1156,7 +1156,7 @@ impl TuiApp {
         }
     }
     fn steer_held(&self) {
-        if !self.can().steer {
+        if self.0.state.borrow().starting || !self.can().steer {
             return;
         }
         let pending: Vec<_> = self
@@ -1178,7 +1178,9 @@ impl TuiApp {
         }
     }
     pub(super) fn after_busy(&self) {
-        if self.replaying() {
+        // The first Idle can arrive before Start returns. Let the Start reply
+        // release the queue when the session really can accept a request.
+        if self.replaying() || self.0.state.borrow().starting {
             return;
         }
         let next = {

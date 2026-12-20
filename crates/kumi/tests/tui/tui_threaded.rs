@@ -428,6 +428,8 @@ async fn an_answer_shows_whole_when_an_earlier_operations_end_reaches_the_screen
                     Box::new(|emit| async move { Ok(Built::new(Rc::new(Late { emit, status: RefCell::new(idle()) }))) }.boxed_local());
                 let h = Harness::on(120, 36, Threaded::spawn(build).await.unwrap(), |_| {});
                 h.start().await;
+                // /goal needs an idle session. Wait for Start's reply on the UI side.
+                until("session ready for a command", || !h.app.starting_session()).await;
                 h.input.write(asked);
                 until("the answer", || has(&h.screen(), "Lowered the bass by 3 dB.")).await;
                 assert!(!has(&h.screen(), "stopped"), "{asked}:\n{}", h.screen().join("\n"));
@@ -641,6 +643,8 @@ struct Starting {
     status: RefCell<SessionStatus>,
     starting: Cell<bool>,
     started: Cell<bool>,
+    show_idle: Arc<tokio::sync::Notify>,
+    finish_start: Arc<tokio::sync::Notify>,
     submits: Arc<AtomicUsize>,
 }
 
@@ -648,10 +652,12 @@ struct Starting {
 impl Starting {
     async fn start(&self) -> Result<(), RuntimeError> {
         self.starting.set(true);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        self.started.set(true);
+        self.show_idle.notified().await;
         (self.emit)(SessionEvent::State { state: TurnState::Running });
         (self.emit)(SessionEvent::State { state: TurnState::Idle });
+        (self.emit)(SessionEvent::Notice { message: "Initial Idle delivered".into() });
+        self.finish_start.notified().await;
+        self.started.set(true);
         self.starting.set(false);
         Ok(())
     }
@@ -720,6 +726,9 @@ async fn a_message_sent_while_the_session_starts_waits_for_it() {
             for ahead in [false, true] {
                 let submits = Arc::new(AtomicUsize::new(0));
                 let answered = submits.clone();
+                let ready = Arc::new(tokio::sync::Notify::new());
+                let finish = Arc::new(tokio::sync::Notify::new());
+                let (show_idle, finish_start) = (ready.clone(), finish.clone());
                 let build: Build = Box::new(move |emit| {
                     async move {
                         Ok(Built::new(Rc::new(Starting {
@@ -727,6 +736,8 @@ async fn a_message_sent_while_the_session_starts_waits_for_it() {
                             status: RefCell::new(idle()),
                             starting: Cell::new(false),
                             started: Cell::new(false),
+                            show_idle,
+                            finish_start,
                             submits: answered,
                         })))
                     }
@@ -741,6 +752,11 @@ async fn a_message_sent_while_the_session_starts_waits_for_it() {
                 if !ahead {
                     h.input.write("make the bass darker\r");
                 }
+                until("message held for Start", || has(&h.screen(), "after this answer")).await;
+                ready.notify_one();
+                until("initial idle", || has(&h.screen(), "Initial Idle delivered")).await;
+                assert!(has(&h.screen(), "after this answer"), "the request left the queue before Start finished");
+                finish.notify_one();
                 until("the answer", || has(&h.screen(), "Lowered the bass by 3 dB.")).await;
                 assert_eq!(submits.load(Ordering::SeqCst), 1, "typed ahead: {ahead}");
                 assert!(!has(&h.screen(), "Session is"), "typed ahead: {ahead}\n{}", h.screen().join("\n"));
