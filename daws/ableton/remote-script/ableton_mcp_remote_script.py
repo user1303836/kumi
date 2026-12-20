@@ -12270,7 +12270,10 @@ class LiveObjectMapper:
         main = self._read_attr(self.song, "master_track", "main_track")
         if owner is not None and main is not None:
             return self._capture_same_object(owner, main, self._capture_object_identity(main))
-        return category is None and (self._capture_route_label(choice) or "").strip() in _CRASHING_INPUTS
+        if category is not None: return False
+        label = (self._capture_route_label(choice) or "").strip()
+        name = self._read_attr(main, "name")
+        return label in _CRASHING_INPUTS or bool(label and isinstance(name, str) and label == name.strip())
 
     def _names_main_input(self, labels: set[str]) -> bool:
         # Only for a script that assigns an input. A read should not walk every track.
@@ -12280,17 +12283,16 @@ class LiveObjectMapper:
                     return True
         return False
 
+    def _resampling_input(self, candidate: Any) -> bool:
+        category = self._routing_category(candidate)
+        if category is not None: return category == "resampling"
+        owner = candidate.get("attached_object") if isinstance(candidate, dict) else self._read_attr(candidate, "attached_object")
+        labels = [self._capture_route_label(candidate), getattr(candidate, "name", None), getattr(candidate, "display_name", None)]
+        return owner is None and any(isinstance(label, str) and label.casefold() == "resampling" for label in labels)
+
     def _capture_resampling_choice(self, track: Any) -> Any:
-        matches = []
-        for candidate in self._items(self._read_attr(track, "available_input_routing_types") or []):
-            labels = [self._capture_route_label(candidate), str(getattr(candidate, "name", "")), str(getattr(candidate, "display_name", ""))]
-            category = self._routing_category(candidate)
-            if category == "resampling":
-                matches.append(candidate)
-            elif category is None:
-                owner = candidate.get("attached_object") if isinstance(candidate, dict) else self._read_attr(candidate, "attached_object")
-                if owner is None and any(isinstance(label, str) and label.casefold() == "resampling" for label in labels):
-                    matches.append(candidate)
+        matches = [choice for choice in self._items(self._read_attr(track, "available_input_routing_types") or [])
+                   if self._resampling_input(choice)]
         if len(matches) != 1: raise ValueError("the destination track does not expose one exact unambiguous Resampling input")
         return matches[0]
 
@@ -12797,8 +12799,12 @@ class LiveObjectMapper:
             candidate_label = candidate.get("display_name") or candidate.get("name") if isinstance(candidate, dict) else getattr(candidate, "display_name", None) or getattr(candidate, "name", "")
             if str(candidate_label) == label: matches.append(candidate)
         if len(matches) != 1: raise ValueError(f"routing choice is unavailable or ambiguous: {label}")
-        if available_name == "available_input_routing_types" and self._input_is_main(matches[0]):
-            raise ValueError(INPUT_FROM_MAIN)
+        if available_name == "available_input_routing_types":
+            if self._input_is_main(matches[0]): raise ValueError(INPUT_FROM_MAIN)
+            # Kumi's mix recorder asks for Resampling by label. Don't record an
+            # ordinary track that happens to have that name in a translated Live.
+            if label == "Resampling" and not self._resampling_input(matches[0]):
+                raise ValueError("Resampling names a different input on this track")
         return matches[0]
 
     def _routing_would_cycle(self, target: Any, args: dict[str, Any]) -> bool:

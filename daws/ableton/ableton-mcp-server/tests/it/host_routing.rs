@@ -429,13 +429,20 @@ async fn an_input_from_main_is_refused_since_it_crashes_live() {
     perform(&host, "apply", "apply-renamed", tx, &mut results, &mut states, &record).await;
     assert!(results[0].to_string().contains("Live crashes"), "{results:?}");
     assert!(!adapter.after_invoke.get());
+    // If the prior input now names Main, even a failed apply could write it on rollback.
+    rename(body["prior"]["inputType"].as_str().unwrap());
+    let unsafe_before = host.live_routing_preview_async(&json!(1), &target).await.unwrap();
+    assert!(unsafe_before.to_string().contains("Live crashes"), "{unsafe_before}");
+    perform(&host, "apply", "unsafe-rollback", tx, &mut results, &mut states, &record).await;
+    assert!(results[1].to_string().contains("Live crashes"), "{results:?}");
+    assert!(!adapter.after_invoke.get());
     rename("メイン");
     perform(&host, "apply", "apply-ok", tx, &mut results, &mut states, &record).await;
     assert!(adapter.after_invoke.get(), "{results:?}");
     adapter.after_invoke.set(false);
     rename(body["prior"]["inputType"].as_str().unwrap());
     perform(&host, "undo", "undo-renamed", tx, &mut results, &mut states, &record).await;
-    assert!(results[2].to_string().contains("Live crashes"), "{results:?}");
+    assert!(results[3].to_string().contains("Live crashes"), "{results:?}");
     assert!(!adapter.after_invoke.get());
 
     // An output to Main is a track's usual output, and fine.

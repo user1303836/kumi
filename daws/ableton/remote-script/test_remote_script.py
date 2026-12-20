@@ -8088,6 +8088,20 @@ class DeferredLiveWriteTests(unittest.TestCase):
         self.assertIs(track.input_routing_type, mix)
         self.assertIs(track.output_routing_type, master)
         self.assertIs(mapper._capture_resampling_choice(track), mix)
+        # A scratch track asking for the mix must never take a producer track of that name.
+        with self.assertRaisesRegex(ValueError, "Resampling"):
+            mapper.invoke("routing.set", self.routing_request(mapper, inputType="Resampling"))
+        self.assertIs(track.input_routing_type, mix)
+
+        # An old proxy may expose only the displayed label. A bad channel
+        # would force an assignment of the prior type during rollback.
+        legacy = FakeRouteChoice(song.master_track.name)
+        track.available_input_routing_types = [legacy, external]
+        track.input_routing_type = legacy
+        track.writes.clear()
+        with self.assertRaisesRegex(ValueError, "Live crashes"):
+            mapper.invoke("routing.set", self.routing_request(mapper, inputType="Ext. In", inputSubRouting="gone"))
+        self.assertEqual(track.writes, [])
 
     def test_a_monitoring_state_live_did_not_take_still_refuses_and_rolls_back(self):
         class StubbornTrack(FakeTrack):
@@ -9626,8 +9640,10 @@ class PythonRunTests(unittest.TestCase):
     def test_a_script_that_routes_an_input_from_main_is_refused_before_it_runs(self):
         # #195: Live 12.4 crashed (EXCEPTION_ACCESS_VIOLATION, unsaved work lost) on this line from the model.
         main = FakeRouteChoice("メイン"); main.category = "master"
-        self.song.tracks[0].available_input_routing_types = [main, FakeRouteChoice("Resampling")]
+        self.song.master_track = FakeTrack(); self.song.master_track.name = "主控"
+        self.song.tracks[0].available_input_routing_types = [main, FakeRouteChoice("主控"), FakeRouteChoice("Resampling")]
         crashing = [
+            "song.tempo = 126\nt = song.tracks[0]\nt.input_routing_type = next(r for r in t.available_input_routing_types if r.display_name == '主控')",
             "song.tempo = 126\nt = song.tracks[0]\nt.input_routing_type = next(r for r in t.available_input_routing_types if r.display_name == 'メイン')",
             "song.tempo = 126\nt = song.tracks[0]\nt.input_routing_type = next(r for r in t.available_input_routing_types if r.display_name == 'Main')",
             "song.tempo = 126\ndef route(t, name):\n    t.input_routing_type = [r for r in t.available_input_routing_types if r.display_name == name][0]\nroute(song.tracks[0], 'Master')",
