@@ -271,6 +271,9 @@ impl Remember {
     /// whatever id its template gave it. Read once for a Set. Without the bridge's Set data it's the id the
     /// path gives, as before.
     pub async fn project_of(&self, identity: &str, path: &str, signal: Signal) -> String {
+        self.project_for_look(identity, path, signal, false).await
+    }
+    pub(crate) async fn project_for_look(&self, identity: &str, path: &str, signal: Signal, read_only: bool) -> String {
         let first_save = self.current().is_some_and(|set| set.identity == identity && set.unsaved);
         let connection = &self.connection;
         if connection.ensure_catalog(signal.clone()).await.is_err() || !connection.has("live_data_read") {
@@ -294,7 +297,7 @@ impl Remember {
         let (id, keep) = project::decide_project(kept.as_deref(), path, last.as_deref(), first_save || seen_here);
         // Not kept when the host keeps nothing in the Set: the id decided is returned all the same, as when keeping
         // it fails, so a Set that holds no id is the project its path gives.
-        if keep && self.persist_identity.get() && connection.has("live_data_preview") && connection.has("live_data_apply") {
+        if keep && !read_only && self.persist_identity.get() && connection.has("live_data_preview") && connection.has("live_data_apply") {
             let kept: Result<(), RuntimeError> = async {
                 let preview = payload(
                     &connection

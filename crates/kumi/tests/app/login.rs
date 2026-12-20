@@ -363,6 +363,11 @@ async fn logout_shared_opencode_preserves_environment_notice_and_status_model_ef
     let output = f.out.0.borrow();
     assert!(output.contains("Model: openai/gpt-fixture (from KUMI_MODEL), effort low\n"));
     assert!(!output.contains("private-env-fixture"));
+    drop(output);
+    write_settings(&f.env["KUMI_SETTINGS_FILE"], &json!({"model":"anthropic/other","effort":"max"})).unwrap();
+    f.out.0.borrow_mut().clear();
+    auth_status(&f.config(&["auth"]), f.auth()).await.unwrap();
+    assert!(f.out.0.borrow().contains("Model: openai/gpt-fixture (from KUMI_MODEL)\n"));
 }
 /// The sign-in's host answering one way: an HTTP status, or a failure as Kumi's own HTTP reports it.
 struct Reach(Result<u16, LanguageModelError>);

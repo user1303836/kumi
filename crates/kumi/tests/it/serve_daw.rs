@@ -44,9 +44,12 @@ impl McpEndpoint for InProcess {
     async fn list(&self, _: Option<&str>, _: Signal) -> Result<ListToolsResult, RuntimeError> {
         Ok(serde_json::from_value(json!({"tools": daw_mcp_server::mcp::tools(&self.host)})).unwrap())
     }
-    async fn call(&self, name: &str, args: JsonObject, _: Signal) -> Result<CallToolResult, RuntimeError> {
+    async fn call(&self, name: &str, args: JsonObject, signal: Signal) -> Result<CallToolResult, RuntimeError> {
+        self.call_with_meta(name, args, JsonObject::new(), signal).await
+    }
+    async fn call_with_meta(&self, name: &str, args: JsonObject, meta: JsonObject, _: Signal) -> Result<CallToolResult, RuntimeError> {
         self.id.set(self.id.get() + 1);
-        let message = json!({"jsonrpc": "2.0", "id": self.id.get(), "method": "tools/call", "params": {"name": name, "arguments": args}});
+        let message = json!({"jsonrpc": "2.0", "id": self.id.get(), "method": "tools/call", "params": {"name": name, "arguments": args,"_meta":meta}});
         let answer = daw_mcp_server::mcp::handle(&self.host, &message).await.expect("an answer");
         Ok(serde_json::from_value(answer["result"].clone()).unwrap())
     }
@@ -377,11 +380,17 @@ case!(serve_daw_standalone_kumi_asks_reaper_to_keep_the_projects_id_and_it_is_wr
     assert!(context.policy.persist_identity, "standalone Kumi's policy");
     let reaper = kumi_daw_reaper::create_reaper_integration(OwnOptions { context, kumi_home: home.path().into(), connect: Some(connect) });
     reaper.start(Signal::new()).await.unwrap();
+    let passive = || Some(kumi_agent::core::contracts::ObserveHints { read_only: true, ..Default::default() });
+    reaper.observe(Signal::new(), passive()).await.unwrap();
+    assert!(!simulator.keeps_identity());
+    assert!(script.ids_written().is_empty(), "connecting, then inspecting, must not stamp the project");
     reaper.observe(Signal::new(), None).await.unwrap();
     let asks = identity_asks(&simulator);
-    assert!(!asks.is_empty() && asks.iter().all(|ask| *ask == Some(json!(true))), "{asks:?}");
+    assert!(asks.len() >= 2 && asks.last() == Some(&Some(json!(true))), "{asks:?}");
     assert!(simulator.keeps_identity());
     assert_eq!(script.ids_written(), ["/lab/Song.rpp"], "the project's id written into it");
+    reaper.observe(Signal::new(), passive()).await.unwrap();
+    assert!(!simulator.keeps_identity(), "switching back to read only suspends identity writes");
     reaper.close().await.unwrap();
 });
 

@@ -313,6 +313,7 @@ struct Facts {
     tools: Option<bool>,
     thinks: Option<bool>,
     levels: Vec<Effort>,
+    effort_listed: bool,
     think_default: Option<Value>,
     vision: Option<bool>,
     most: Option<f64>,
@@ -331,6 +332,7 @@ impl Facts {
             tools: None,
             thinks: None,
             levels: vec![],
+            effort_listed: false,
             think_default: None,
             vision: None,
             most: None,
@@ -356,6 +358,7 @@ fn ollama_facts(name: &str, details: &Value, show: &Value, in_memory: bool) -> O
     let shown = &show["details"];
     let mut facts = Facts::new(name.into());
     facts.levels = levels(&thinking["values"]);
+    facts.effort_listed = thinking["values"].is_array();
     if let Some(capabilities) = capabilities {
         facts.described = true;
         facts.tools = Some(capabilities.contains(&json!("tools")));
@@ -418,6 +421,17 @@ async fn compatible_list(server: &LocalServer, options: &Transport) -> Result<Ve
         .into_iter()
         .map(|r| {
             let mut f = Facts::new(r["id"].as_str().unwrap().into());
+            let supplied = if server.format == Some(Format::Messages) {
+                super::models::anthropic_efforts(r).map(|levels| (levels, None))
+            } else {
+                super::models::reasoning_levels(r)
+            };
+            if let Some((levels, default)) = supplied {
+                f.effort_listed = true;
+                f.described = true;
+                f.levels = levels.into_iter().map(|level| level.effort).collect();
+                f.think_default = default.map(|level| json!(level));
+            }
             f.served = started
                 .or_else(|| count(&r["max_model_len"]))
                 .or_else(|| count(&r["context_length"]))
@@ -447,6 +461,7 @@ async fn lm_studio_list(server: &LocalServer, options: &Transport) -> Result<(Ve
                     let capabilities = &r["capabilities"];
                     let reasoning = &capabilities["reasoning"];
                     f.levels = levels(&reasoning["allowed_options"]);
+                    f.effort_listed = reasoning["allowed_options"].is_array();
                     f.tools = capabilities["trained_for_tool_use"].as_bool();
                     f.think_default = reasoning.get("default").filter(|v| v.is_string()).cloned();
                     f.vision = (capabilities["vision"] == true).then_some(true);
@@ -504,12 +519,13 @@ fn info_of(server: &LocalServer, facts: Facts, place: &str) -> ModelInfo {
         description.push(format!("can't change the {place}"));
     }
     let description = description.join(" · ");
-    ModelInfo {
+    let mut info = ModelInfo {
         id: format!("{}/{}", server.id, facts.model),
         provider: server.id.clone(),
         model: facts.model,
         name: facts.name,
         description: (!description.is_empty()).then_some(description),
+        effort_listed: facts.effort_listed,
         efforts: facts.levels.into_iter().map(|effort| EffortInfo { effort, description: None }).collect(),
         default_effort: facts.think_default.as_ref().and_then(Value::as_str).and_then(Effort::parse),
         tools: facts.tools,
@@ -521,7 +537,9 @@ fn info_of(server: &LocalServer, facts: Facts, place: &str) -> ModelInfo {
         // What the server said of the model, or only its name: unverified.
         facts_from: Some(if facts.described { FactsFrom::Provider } else { FactsFrom::Guess }),
         ..Default::default()
-    }
+    };
+    info.normalize_efforts();
+    info
 }
 pub async fn list_local_models(server: &LocalServer, options: Transport) -> Result<Vec<ModelInfo>, RuntimeError> {
     list_local_models_in(server, options, &DawProfile::ABLETON).await
@@ -611,7 +629,9 @@ pub fn resolve_server_model(server: &LocalServer, model: String, options: LocalM
         id,
         model,
         prepare: Box::new(move |request| {
-            let extra = effort.map(|effort| Map::from_iter([("reasoningEffort".into(), json!(effort))])).unwrap_or_default();
+            let extra = effort
+                .map(|effort| Map::from_iter([("reasoningEffort".into(), json!(effort)), ("forceReasoning".into(), json!(true))]))
+                .unwrap_or_default();
             super::responses_request(request, extra)
         }),
         budget: None,

@@ -442,10 +442,12 @@ impl TuiApp {
                     MemoryScope::Set if pending => format!("about {set}, kept once it's saved"),
                     MemoryScope::Set => format!("about {set}"),
                 };
-                self.memory_line(
-                    MemoryKind::Note,
-                    &format!("{} {about}: {}", if replaced.is_some() { "Updated a note" } else { "Noted" }, note.text),
-                );
+                let line = if kumi_agent::core::study::is_study(&note.id) {
+                    format!("Saved and verified for {set} · {} · /study show {}", note.text, note.id)
+                } else {
+                    format!("{} {about}: {}", if replaced.is_some() { "Updated a note" } else { "Noted" }, note.text)
+                };
+                self.memory_line(MemoryKind::Note, &line);
                 let key = format!("note:{}:{}{}", scope_key(scope), if pending { "pending:" } else { "" }, note.id);
                 self.keep(key, MemoryKind::Note, &note.text, Forget::Note(note.id));
             }
@@ -988,7 +990,7 @@ impl TuiApp {
     }
     /// A kept conversation's words, as a conversation without a log comes back: what the producer asked, and each
     /// answer with the steps its tools took.
-    fn resumed_words(&self, lines: Vec<TranscriptLine>) {
+    pub(super) fn resumed_words(&self, lines: Vec<TranscriptLine>) {
         let mut answer: Option<EntryRef> = None;
         for line in lines {
             let text = self.clean(&line.text, usize::MAX);

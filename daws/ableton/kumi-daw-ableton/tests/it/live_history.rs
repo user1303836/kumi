@@ -42,13 +42,25 @@ impl McpEndpoint for Fixture {
         signal.check()?;
         let index = self.calls.borrow().len();
         self.calls.borrow_mut().push(json!({"name":name,"args":args}));
-        let response =
+        let mut response =
             self.config["responses"].as_array().and_then(|a| a.get(index)).cloned().unwrap_or(json!({"value":{"state":"undone"}}));
         if response["cancel"] == true {
             self.original.borrow().cancel();
         }
         if let Some(error) = response["throw"].as_str() {
             return Err(RuntimeError::plain(error));
+        }
+        // The recorded fake sent only true flags and a state string. The bridge
+        // confirms every playback flag and the stop result explicitly now. Missing
+        // data from a real read cannot be treated as a confirmed stop.
+        if name == "live_discover" {
+            if let Some(flags) = response.pointer_mut("/value/items/0/transport").and_then(Value::as_object_mut) {
+                for key in ["playing", "sessionRecord", "arrangementRecord"] {
+                    flags.entry(key).or_insert(Value::Bool(false));
+                }
+            }
+        } else if name == "live_session_emergency_stop" && response["value"]["state"] == "stopped" {
+            response["value"]["stopped"] = Value::Bool(true);
         }
         let body = &response["value"];
         serde_json::from_value(response.get("reply").cloned().unwrap_or_else(|| {

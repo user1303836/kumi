@@ -612,8 +612,7 @@ impl Goal {
             .iter()
             .find(|id| r.history.entries.borrow().get(*id).is_some_and(|entry| entry.borrow().record.family == ChangeFamily::Structure));
         let Some(id) = creation else { return false };
-        r.history.quietly(None, r.take_back(id, r.cleanup(), verified)).await;
-        let gone = !r.history.entries.borrow().contains_key(id);
+        let gone = r.history.quietly(None, r.take_back(id, r.cleanup(), verified)).await.is_none();
         if gone {
             r.history.forget(steps);
         }
@@ -826,6 +825,9 @@ impl GoalRig for Goal {
         let mut render_from = set_from;
         let mut generation = Generation { screened, ..Default::default() };
         let mut rig = self.rig.lock().await;
+        if rig.stop_uncertain {
+            return Err(observation("Stop playback and recording in Live before another trial."));
+        }
         let result: Result<IndexMap<String, Render>, RuntimeError> = async {
             let mut plans = vec![];
             for trial in trials {
@@ -907,6 +909,7 @@ impl GoalRig for Goal {
         Ok(generation.into_inner())
     }
     async fn settle(&self, slot: &str, knobs: &[Knob], values: &[f64], given: Signal) -> Result<Option<String>, RuntimeError> {
+        self.check_stopped().await?;
         let signal = self.signal(given);
         let result = async {
             let fresh = self.set_slot(slot, knobs, values, signal.clone()).await?;
@@ -932,6 +935,7 @@ impl GoalRig for Goal {
         self.finishing.set(true);
     }
     async fn keep_best(&self, slot: &str, knobs: &[Knob], values: &[f64], given: Signal) -> Result<String, RuntimeError> {
+        self.check_stopped().await?;
         let signal = self.signal(given);
         let r = &self.render;
         let result: Result<String, RuntimeError> = async {
@@ -1124,6 +1128,7 @@ impl GoalRig for Goal {
         }
     }
     async fn tidy(&self, top: &[String], given: Signal) -> Result<Vec<String>, RuntimeError> {
+        self.check_stopped().await?;
         self.will_tidy();
         let tidy = LiveTidy { render: &self.render, signal: self.signal(given), tracks: RefCell::new(vec![]) };
         let slots = self.slots.borrow().iter().map(|slot| slot.name.clone()).collect();
@@ -1134,11 +1139,21 @@ impl GoalRig for Goal {
         self.render.close_rig(&mut rig).await;
         Ok(rig.notes.clone())
     }
+    async fn check_stopped(&self) -> Result<(), RuntimeError> {
+        let rig = self.rig.lock().await;
+        if rig.stop_uncertain {
+            return Err(observation(rig.notes.join(" ")));
+        }
+        Ok(())
+    }
     /// Live's search moves the candidates' own tracks, so each goes back as the goal first found it, without Kumi's limiter: a
     /// resumed goal, or a later one, puts on a fresh one turned down, and hears as it did. (REAPER's and Renoise's limiters are
     /// never turned down, and stay.) A settled winner keeps its limiter, at unity. What can't be put back now is kept for a later
     /// goal on the track to finish.
     async fn put_back(&self, given: Signal) -> Vec<String> {
+        if let Err(error) = self.check_stopped().await {
+            return vec![error.message()];
+        }
         let signal = self.signal(given);
         let r = &self.render;
         let candidates: IndexMap<String, Candidate> =

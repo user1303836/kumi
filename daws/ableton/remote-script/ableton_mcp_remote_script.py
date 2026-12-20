@@ -3304,12 +3304,15 @@ class LiveObjectMapper:
                 if deadline is not None and not deadline.room(): break
                 built.append(build(item))
             return built
-        if light and requested_fields is not None and "mixer" in requested_fields and set(requested_fields) <= self._LIGHT_TRACK_FIELDS | {"mixer"}:
-            # The page's tracks with their mixers, as whole rows have them, and nothing else they hold.
-            def with_mixer(item: dict[str, Any]) -> dict[str, Any]:
+        if light and requested_fields is not None and {"mixer", "routing"}.intersection(requested_fields) and set(requested_fields) <= self._LIGHT_TRACK_FIELDS | {"mixer", "routing"}:
+            # Read track-level signals without walking the clips, devices or take lanes they route.
+            def with_signals(item: dict[str, Any]) -> dict[str, Any]:
                 index = self._ref_track_index(item["ref"]); entry = self._track_entry(index) if index is not None else None
-                return {**item, "mixer": self._mixer_row(entry[0], index)} if entry is not None else item
-            page = whole(with_mixer)
+                if entry is not None:
+                    if "mixer" in requested_fields: item["mixer"] = self._mixer_row(entry[0], index)
+                    if "routing" in requested_fields: item["routing"] = self._routing_row(entry[0])
+                return item
+            page = whole(with_signals)
         elif light and (requested_fields is None or not set(requested_fields) <= self._LIGHT_TRACK_FIELDS):
             # The page's tracks whole, and only the page's.
             page = whole(lambda item: self._whole_track_row(self._ref_track_index(item["ref"])) or item)
@@ -3357,6 +3360,7 @@ class LiveObjectMapper:
         entries = self._track_entries(kinds=False)
         whole_filter = bool(filters) and any(key not in self._LIGHT_DEVICE_FIELDS for key in filters)
         whole_rows = whole_filter or requested_fields is None or not set(requested_fields) <= self._LIGHT_DEVICE_FIELDS
+        with_parameters = not whole_filter and requested_fields is not None and "parameters" in requested_fields and set(requested_fields) <= self._LIGHT_DEVICE_FIELDS | {"parameters"}
         basis = {"tracks": [self._capture_object_identity(track) for track, _ in entries], "filters": filters or {}}
         revision = f"{self.refs.epoch}:device:tracks:{len(entries)}:{hashlib.sha256(json.dumps(basis, sort_keys=True, default=str, separators=(',', ':')).encode('utf-8')).hexdigest()[:16]}"
         track_index, offset, emitted = self._walk_position(cursor, revision, 3) if cursor is not None else (0, 0, 0)
@@ -3368,8 +3372,14 @@ class LiveObjectMapper:
                 if len(page) >= limit or emitted >= traversal_budget or (deadline is not None and not deadline.room()):
                     full = True; break
                 device, path, depth, row = walked[offset]; offset += 1
-                candidate = self._whole_device_row(device, path, depth, row) if whole_rows else row
-                if not filters or all(candidate.get(key) == value for key, value in filters.items()):
+                # Filter on light fields before walking anything under a device. Reading
+                # a plug-in's exposed parameters needs no nested device or pad snapshots.
+                if filters and not whole_filter and not all(row.get(key) == value for key, value in filters.items()): continue
+                if with_parameters:
+                    candidate = {**row, "parameters": self._parameter_rows(device, row["ref"])}
+                else:
+                    candidate = self._whole_device_row(device, path, depth, row) if whole_rows else row
+                if not whole_filter or all(candidate.get(key) == value for key, value in filters.items()):
                     page.append(candidate); emitted += 1
             if not full: track_index += 1; offset = 0
         more = track_index < len(entries) and emitted < traversal_budget

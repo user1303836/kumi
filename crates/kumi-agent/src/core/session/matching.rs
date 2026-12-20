@@ -128,12 +128,31 @@ impl Session {
         let held = self.0.state.borrow().kernel.clone().ok_or_else(|| RuntimeError::plain("Operation cancelled"))?;
         let current = self.clone();
         let progress = op.clone();
+        // Hold only this step's words. At a tool call they're progress, so show them then.
+        // At the end they're the report, so save and verify it before showing it.
+        let report = (op.request == Request::Study && held.study_project.is_some()).then(|| Rc::new(RefCell::new(String::new())));
+        let pending = report.clone();
         let emit = Rc::new(move |event: KernelEvent| {
             if current.current(&progress) {
                 if let (Some(said), KernelEvent::Text { text }) = (&said, &event) {
                     said.borrow_mut().push_str(text);
                 }
                 progress.progress(Some(&event));
+                if let Some(pending) = &pending {
+                    match &event {
+                        KernelEvent::Text { text } => {
+                            pending.borrow_mut().push_str(text);
+                            return Ok(());
+                        }
+                        KernelEvent::ToolInput { .. } | KernelEvent::ToolStart { .. } | KernelEvent::Steer { .. } => {
+                            let text = pending.take();
+                            if !text.is_empty() {
+                                current.emit(KernelEvent::Text { text }.into());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 current.emit(event.into());
             }
             Ok(())
@@ -153,6 +172,30 @@ impl Session {
         if let Some(log) = &self.0.options.log {
             log.messages(&held.value.last_turn());
         }
+        if let Some(report) = report.filter(|_| self.current(op)) {
+            // The prompt may include Kumi's own attachment metadata, paths and instructions.
+            let producer = op.study_words.take();
+            let text = report.take();
+            if producer.is_none() {
+                self.notice("Kumi didn't save a study because you asked it not to.");
+            } else if matches!(&result, Ok(turn) if turn.stop_reason == StopReason::Completed)
+                && !held.value.last_answer_truncated()
+                && !op.signal.is_cancelled()
+            {
+                if let (Some(store), Some(project), Some(producer)) =
+                    (&self.0.options.studies, held.study_project.as_deref(), producer.as_deref())
+                {
+                    if let Err(why) = self.keep_study(store, project, producer, &text, false).await {
+                        self.notice(format!("Kumi couldn't save the project study. {why}"));
+                    }
+                }
+            } else {
+                self.notice("Kumi didn't save a study because the answer didn't finish.");
+            }
+            if !text.is_empty() {
+                self.emit(KernelEvent::Text { text }.into());
+            }
+        }
         // A turn that didn't settle may not have kept them: the next one hears them again.
         if !matches!(&result, Ok(turn) if turn.stop_reason != StopReason::Cancelled) {
             self.return_job_reports(&taken);
@@ -169,8 +212,13 @@ impl Session {
     ) -> Result<Option<TurnResult>, RuntimeError> {
         // A /loop that matches a sound to a reference is the knob search: candidates built once, then knob settings
         // tried by the hundred, the model coming back for structural leaps. /loop on its own picks a paused one up.
+        let inspecting = op.request.read_only();
+        if inspecting {
+            self.notice("Read-only request. Kumi won’t change the project, play it or capture audio.");
+        }
         let searching = self.0.state.borrow().integration.as_ref().is_some_and(|i| i.has_goal());
-        if let Some(request) = text.strip_prefix("/loop").filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).map(trim)
+        if let Some(request) =
+            text.strip_prefix("/loop").filter(|rest| !inspecting && (rest.is_empty() || rest.starts_with(char::is_whitespace))).map(trim)
         {
             // A DAW Kumi only reads has no loop, bare or with words: its rounds change the DAW between judgings.
             if self.reads_only() {
@@ -203,7 +251,7 @@ impl Session {
         // explicit one is there from the start, so /loop stop finds it even while Live is still being read.
         let explicit = text
             .strip_prefix("/loop")
-            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            .filter(|rest| !inspecting && (rest.is_empty() || rest.starts_with(char::is_whitespace)))
             .map(|rest| trim(rest).to_owned());
         let judged_loop = explicit.as_deref().is_some_and(wants_loop);
         let matched = self.0.options.matching && starts_match(&text) && !judged_loop;
@@ -232,6 +280,19 @@ impl Session {
             let named = self.library_references(&in_library).await;
             snapshot.context = with_references(&snapshot.context, named);
         }
+        // The report and reader share the same observations until this turn ends.
+        let _study_pass = self.study_pass(&op, &snapshot).await;
+        self.assert_current(&op)?;
+        let study_project = self.study_project(&snapshot);
+        let keep_report = op.request == Request::Study && study_project.is_some();
+        if let (Some(studies), Some(project)) = (&self.0.options.studies, study_project) {
+            match studies.brief(project, &text, snapshot.saved_at).await {
+                Ok(brief) => snapshot.context.push_str(&brief),
+                Err(why) => self.notice(format!("Kumi couldn't read the last study. {why}")),
+            }
+        } else if op.request == Request::Study {
+            self.notice("Kumi can only keep a study for a saved, open project. This answer won't be saved as a study.");
+        }
         self.assert_current(&op)?;
         let note = match &self.0.learned {
             Some(l) => {
@@ -248,7 +309,7 @@ impl Session {
             self.judge_lesson(&text);
         }
         // A DAW Kumi only reads gets no judged rounds: they change the DAW between judgings.
-        let reads_only = self.reads_only();
+        let reads_only = self.reads_only() || inspecting;
         let run = if !self.0.options.matching || reads_only {
             None
         } else if matched {
@@ -275,7 +336,17 @@ impl Session {
             None => String::new(),
         };
         self.assert_current(&op)?;
-        let note = format!("{note}{moved}{palette}");
+        let report = if op.request == Request::Study {
+            let storage = if keep_report {
+                "Kumi will save your complete final written report in project memory and tell the producer whether it succeeded. Do not claim it is already saved or split it into short notes."
+            } else {
+                "No persistent project study can be saved right now. Do not claim one was kept."
+            };
+            format!("\n[Kumi] Study the open project in the scope requested. Inspect read_study with source=open or saved when indicated in the observation. Give a self-contained report with a short overview first, then detailed sections with evidence. Trace routing independently of groups, including muted sources, sidechains and external paths. Inspect nested devices, exposed plug-in settings, control events and automation, including clips without notes. Distinguish saved state, current readings, producer intent and inference. Name what is unverified. {storage}")
+        } else {
+            String::new()
+        };
+        let note = format!("{note}{moved}{palette}{report}");
         {
             let mut s = self.0.state.borrow_mut();
             if run.is_none() {
@@ -521,10 +592,8 @@ impl Session {
             .await;
 
             self.searches_ended(&searches, kept.is_some());
-            let mut notes = rig
-                .close()
-                .await
-                .unwrap_or_else(|_| vec![self.0.options.profile.vocab.render_leftovers.into()]);
+            // Do not apply even the original settings if the DAW couldn't stop.
+            let mut notes = rig.close_for_writes(self.0.options.profile.vocab.render_leftovers).await?;
 
             let (final_knobs, final_values) = kept.as_ref().map(|(k, v)| (k.as_slice(), v.as_slice())).unwrap_or((&knobs, &start));
 

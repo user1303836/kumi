@@ -63,6 +63,14 @@ impl Integration for FallbackIntegration {
     async fn observe(&self, signal: Signal, hints: Option<ObserveHints>) -> Result<Observation, RuntimeError> {
         self.current().observe(signal, hints).await
     }
+    async fn study_facts(
+        &self,
+        observation: &Observation,
+        saved_revision: Option<&str>,
+        signal: Signal,
+    ) -> Vec<crate::core::study::Capture> {
+        self.current().study_facts(observation, saved_revision, signal).await
+    }
     async fn reference_candidates(&self, signal: Signal) -> Result<Vec<crate::core::references::Candidate>, RuntimeError> {
         self.current().reference_candidates(signal).await
     }

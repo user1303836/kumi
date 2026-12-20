@@ -46,6 +46,7 @@ impl Default for ListeningOptions {
     }
 }
 struct ListenTool {
+    files_only: bool,
     options: ListeningOptions,
     profile: DawProfile,
     description: String,
@@ -71,7 +72,18 @@ pub fn listening_tools(options: ListeningOptions) -> Vec<Rc<dyn KernelTool>> {
 
 /// `listening_tools`, saying the DAW's words.
 pub fn listening_tools_for(profile: DawProfile, options: ListeningOptions) -> Vec<Rc<dyn KernelTool>> {
-    vec![Rc::new(ListenTool { options, profile, description: description(&profile), references: RefCell::default() })]
+    vec![Rc::new(ListenTool { files_only: false, options, profile, description: description(&profile), references: RefCell::default() })]
+}
+
+/// A read-only pass can hear an existing bounce. It has no link to the DAW.
+pub fn file_listener(profile: DawProfile, on_event: OnHeard) -> Rc<dyn KernelTool> {
+    Rc::new(ListenTool {
+        files_only: true,
+        options: ListeningOptions { on_event, resolve: None, hear: None },
+        profile,
+        description: "Analyze an existing audio file by path, such as a bounce supplied by the producer. A track or mix in the open project would require capture, which is unavailable during a read-only request.".into(),
+        references: RefCell::default(),
+    })
 }
 
 /// What the listen schema's descriptions say in Live's words, and how many times.
@@ -257,7 +269,17 @@ impl KernelTool for ListenTool {
     fn input_schema(&self) -> JsonObject {
         let schema = serde_json::from_str(include_str!("listen-schema.json")).expect("listen schema");
         match asset_in_words(schema, &self.profile, LISTEN_PHRASES) {
-            Value::Object(schema) => schema,
+            Value::Object(mut schema) => {
+                if self.files_only {
+                    schema.insert("required".into(), json!(["file"]));
+                    let properties = schema.get_mut("properties").unwrap().as_object_mut().unwrap();
+                    for key in ["track", "tracks", "mix", "from_beat", "beats", "whole"] {
+                        properties.remove(key);
+                    }
+                    properties.get_mut("file").unwrap()["description"] = json!("An existing audio file by path");
+                }
+                schema
+            }
             _ => unreachable!("the listen schema is an object"),
         }
     }

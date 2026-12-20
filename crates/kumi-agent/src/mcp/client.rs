@@ -197,6 +197,17 @@ pub trait McpEndpoint {
     fn server_info(&self) -> Option<Implementation>;
     async fn list(&self, cursor: Option<&str>, signal: Signal) -> Result<ListToolsResult, RuntimeError>;
     async fn call(&self, name: &str, args: JsonObject, signal: Signal) -> Result<CallToolResult, RuntimeError>;
+    /// Host-supplied MCP metadata, separate from the tool's arguments. Endpoints without
+    /// out-of-band options (including the Live bridge) just call the tool.
+    async fn call_with_meta(
+        &self,
+        name: &str,
+        args: JsonObject,
+        _meta: JsonObject,
+        signal: Signal,
+    ) -> Result<CallToolResult, RuntimeError> {
+        self.call(name, args, signal).await
+    }
     /// The returned closure removes the listener.
     fn on_catalog_changed(&self, listener: Rc<dyn Fn()>) -> Box<dyn Fn()>;
     fn on_disconnect(&self, listener: Rc<dyn Fn()>) -> Box<dyn Fn()>;
@@ -1122,12 +1133,19 @@ impl McpEndpoint for Endpoint {
     }
 
     async fn call(&self, name: &str, args: JsonObject, signal: Signal) -> Result<CallToolResult, RuntimeError> {
+        self.call_with_meta(name, args, JsonObject::new(), signal).await
+    }
+
+    async fn call_with_meta(&self, name: &str, args: JsonObject, meta: JsonObject, signal: Signal) -> Result<CallToolResult, RuntimeError> {
         self.require_ready(&signal)?;
         if let Some(on_dispatch) = &self.on_dispatch {
             on_dispatch(name);
         }
         let called = async {
-            let params = json!({ "name": name, "arguments": args });
+            let mut params = json!({ "name": name, "arguments": args });
+            if !meta.is_empty() {
+                params["_meta"] = Value::Object(meta);
+            }
             let result = self.request("tools/call", Some(params), self.timeout, &signal).await?;
             CallToolResult::from_object(result.into_object())
                 .map(|mut result| {

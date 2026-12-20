@@ -796,6 +796,7 @@ async fn renoises_focus_is_its_middle_frame_with_the_panes_open_beside_it() {
 /// shown 200 as if they were all.
 #[tokio::test(flavor = "current_thread")]
 async fn a_project_bigger_than_the_snapshot_says_so() {
+    use kumi_agent::core::study::{Capture, Source};
     tokio::task::LocalSet::new()
         .run_until(async {
             let mut snapshot = reaper_snapshot();
@@ -811,7 +812,14 @@ async fn a_project_bigger_than_the_snapshot_says_so() {
             });
             let reaper = create_reaper_integration(options(host.clone(), Rc::new(RefCell::new(vec![]))));
             reaper.start(Signal::new()).await.unwrap();
-            let context: Value = serde_json::from_str(&reaper.observe(Signal::new(), None).await.unwrap().context).unwrap();
+            let observation = reaper.observe(Signal::new(), None).await.unwrap();
+            let context: Value = serde_json::from_str(&observation.context).unwrap();
+            // A short page cannot replace a complete inventory from an earlier study.
+            host.answers.borrow_mut().push(("read", json!({"epoch":"1","items":reaper_snapshot()["tracks"]}), false));
+            assert!(matches!(
+                reaper.study_facts(&observation, None, Signal::new()).await.as_slice(),
+                [Capture::Unavailable(Source::Open, _)]
+            ));
             assert_eq!(context["moreTracks"], "1,000 tracks in all, 2 listed here; reaper_read kind track pages through every one");
             assert_eq!(context["markers"].as_array().map(Vec::len), Some(30));
             assert_eq!(context["moreMarkers"], "1,220 more markers; reaper_read kind marker pages through every one");
@@ -828,7 +836,19 @@ async fn a_project_bigger_than_the_snapshot_says_so() {
             });
             let renoise = create_renoise_integration(options(host.clone(), Rc::new(RefCell::new(vec![]))));
             renoise.start(Signal::new()).await.unwrap();
-            let context: Value = serde_json::from_str(&renoise.observe(Signal::new(), None).await.unwrap().context).unwrap();
+            let observation = renoise.observe(Signal::new(), None).await.unwrap();
+            let context: Value = serde_json::from_str(&observation.context).unwrap();
+            let rows = json!([{"ref":"3:track:1","name":"Kick"},{"ref":"3:track:2","name":"Kick"}]);
+            host.answers.borrow_mut().push(("read", json!({"epoch":"3","items":rows}), false));
+            let facts = renoise.study_facts(&observation, None, Signal::new()).await;
+            let [Capture::Complete(list)] = facts.as_slice() else { panic!("missing paged track list") };
+            assert_eq!(list.facts.len(), 2);
+            assert_ne!(list.facts[0].key, list.facts[1].key);
+            host.answers.borrow_mut().push(("read", json!({"epoch":"4","items":rows}), false));
+            assert!(matches!(
+                renoise.study_facts(&observation, None, Signal::new()).await.as_slice(),
+                [Capture::Unavailable(Source::Open, _)]
+            ));
             assert_eq!(context["moreTracks"], "Not every track is listed here; renoise_read kind track pages through every one");
         })
         .await;

@@ -748,6 +748,12 @@ pub async fn handle(host: &Host, message: &Value) -> Option<Value> {
             if !listed(host.daw(), name) {
                 return Some(error(id, -32602, &format!("Unknown tool: {name}")));
             }
+            // Kumi alone supplies this MCP metadata. Tool arguments cannot change it.
+            if let Some(passive) = params.get("_meta").and_then(|meta| meta.get("kumi/readOnly")).and_then(Value::as_bool) {
+                if let Err(why) = host.set_passive(passive).await {
+                    return Some(result(id, tool_result(json!({"error":why}), true)));
+                }
+            }
             match name {
                 "status" => match Pick::from_arguments(&arguments) {
                     Ok(pick) => result(id, tool_result(host.status(&pick).await, false)),

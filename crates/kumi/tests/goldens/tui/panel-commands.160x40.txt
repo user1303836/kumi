@@ -19,16 +19,16 @@
                                                                                                                   │                                            │
                                              Kumi can see Night Drive.                                            │                                            │
                                                                                                                   │                                            │
-                                                        Try                                                       ├─ HISTORY ──────────────────────────────────┤
-╭────────────────────────────────────────────────────────────────────────╮                                        │ Nothing changed yet                        │
-│  + /new            Start a fresh conversation (the last one is kept)…  │                                        │                                            │
-│  ⇄ /reconnect                                                          │”                                       │                                            │
-│  ↶ /undo                                                               │                                        │                                            │
-│  ↻ /refresh                                                            │ goes back to one.                      │                                            │
-│  ❐ /copy                                                               │                                        │                                            │
+╭────────────────────────────────────────────────────────────────────────╮                                        ├─ HISTORY ──────────────────────────────────┤
+│  + /new            Start a fresh conversation (the last one is kept)…  │                                        │ Nothing changed yet                        │
+│  ⇄ /reconnect                                                          │                                        │                                            │
+│  ↶ /undo                                                               │”                                       │                                            │
+│  ↻ /refresh                                                            │                                        │                                            │
+│  ❐ /copy                                                               │ goes back to one.                      │                                            │
 │  ↧ /export                                                             │                                        │                                            │
 │  ↗ /share                                                              │                                        │                                            │
 │  ∞ /loop                                                               │                                        │                                            │
+│  ◌ /readonly                                                           │                                        │                                            │
 │  ⊙ /status                                                             │                                        │                                            │
 │  ¶ /changelog                                                          │                                        │                                            │
 │  ? /help                                                               │                                        │                                            │

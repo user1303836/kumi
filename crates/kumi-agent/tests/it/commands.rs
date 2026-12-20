@@ -131,6 +131,12 @@ fn each_command_reads_as_its_own_with_its_words() {
         ("/btw why the low shelf?", Effect::Btw),
         ("/goal", Effect::Goal),
         ("/goal a punchier kick", Effect::Goal),
+        ("/readonly inspect the routing", Effect::Inspect),
+        ("/study", Effect::Inspect),
+        ("/study keep", Effect::KeepStudy),
+        ("/study show", Effect::ShowStudy { id: None }),
+        ("/study show bad-id", Effect::ShowStudy { id: Some("bad-id".into()) }),
+        ("/study focus on the sidechains", Effect::Inspect),
         ("/loop", Effect::Loop),
         ("/loop match the reference", Effect::Loop),
         ("/undo", Effect::Undo),
@@ -286,7 +292,7 @@ fn names(found: Vec<Found>) -> Vec<&'static str> {
 fn the_menu_finds_a_command_by_its_name_then_by_the_words_of_what_it_does() {
     let all = |_: &kumi_agent::core::commands::Command| true;
     // A name first, from its first letter; the words of what one does from the third.
-    assert_eq!(names(matching("/s", &[], all)), ["/stop", "/share", "/slots", "/status"]);
+    assert_eq!(names(matching("/s", &[], all)), ["/stop", "/share", "/slots", "/study", "/status"]);
     assert_eq!(names(matching("/hist", &[], all)), ["/undo"]);
     assert_eq!(names(matching("/sign", &[], all)), ["/login", "/logout"]);
     // Names before words: /res names /resume, and "restart"-like words come after.

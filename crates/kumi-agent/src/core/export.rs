@@ -61,7 +61,7 @@ const MAX_DEPTH: usize = 64;
 const NEVER: [&str; 8] =
     [REMEMBER_TOOL, FORGET_TOOL, SAVE_RECIPE_TOOL, FORGET_RECIPE_TOOL, REACTION_TOOL, TECHNIQUE_TOOL, GAP_TOOL, FIND_TOOLS];
 /// Tools whose step shows, but not what they found: a search of earlier conversations finds other conversations' words.
-const STEP_ONLY: [&str; 1] = [SEARCH_CONVERSATIONS_TOOL];
+const STEP_ONLY: [&str; 2] = [SEARCH_CONVERSATIONS_TOOL, crate::core::study::READER];
 
 /// What a conversation is saved as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

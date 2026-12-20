@@ -11456,6 +11456,12 @@ class ReadBudgetTests(unittest.TestCase):
         items, pages = read_all(mapper, "device", fields=fields, limit=4)
         self.assertEqual((items, pages), (whole, 7))
         self.assertEqual(read_all(mapper, "device", fields=fields, filters={"className": "Operator"})[0], [item for item in whole if item["className"] == "Operator"])
+        # A project study reads configured parameters by class, in small batches.
+        # Other devices and the rest of each track stay light.
+        params = ["name", "className", "objectIdentity", "parameters"]
+        expected = mapper.discover("device", 100000, None, None, {"className": "Operator"}, params)["items"]
+        with patch.object(LiveObjectMapper, "_whole_device_row", side_effect=AssertionError("a parameter query needs no whole devices")):
+            self.assertEqual(read_all(mapper, "device", fields=params, filters={"className": "Operator"}, limit=3)[0], expected)
         # A cursor holds its place in the Set's tracks as they were: another track ends it.
         first = mapper.discover("device", 4, None, None, None, fields, budgeted=True)
         song.tracks.append(lean_track("Late"))
@@ -11772,6 +11778,10 @@ class OneObjectChangeTests(unittest.TestCase):
                 _, digesting = self.counted(lambda: _authority_state_digest(mapper, args, "mixer.set"))
                 _, changing = self.counted(lambda: mapper.invoke("mixer.set", args, "transaction-one-mixer"))
                 read, reading = self.counted(lambda: self.one(mapper, "track", track, ["ref", "objectIdentity", "name", "kind", "mixer"]))
+                for fields in (["routing"], ["mixer", "routing", "monitoringState", "groupTrackRef"]):
+                    row = self.one(mapper, "track", track, fields)[0]
+                    self.assertEqual(row["routing"], whole["routing"], "studies can read routing without clips or devices")
+                    if "mixer" in fields: self.assertEqual(row["mixer"], read[0]["mixer"])
             self.assertEqual(mapper.song.tracks[10].mixer_device.volume.value, 0.4)
             self.assertEqual(read, [{"ref": track, "parentRef": whole["parentRef"], "objectIdentity": whole["objectIdentity"], "name": whole["name"], "kind": "regular", "mixer": mapper._whole_track_row(10)["mixer"]}], "the mixer row a whole row has")
             costs.append((digesting, changing, reading))

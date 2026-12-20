@@ -1,10 +1,8 @@
   Kumi  ·  Night Drive                                                  ● Live
 
 
-╭─ Keys and commands ────────────────────────────────────────────── ↑ 82 more ─╮
+╭─ Keys and commands ────────────────────────────────────────────── ↑ 84 more ─╮
 │                                                                              │
-│                        enter runs, esc closes                                │
-│    @                   Name a track, a device, a sound, a palette or a       │
 │                        technique exactly: ↑↓ choose, tab or enter puts it    │
 │                        in, esc closes                                        │
 │    ?                   This help, from an empty box                          │
@@ -19,6 +17,8 @@
 │                        anywhere, to send                                     │
 │    ∞ /loop             Listen, judge and adjust in rounds until the goal is  │
 │                        met: /loop <what>, then stop                          │
+│    ◌ /readonly         Inspect without changing the project or capturing     │
+│                        audio                                                 │
 │    ⊙ /status           What Kumi is connected to                             │
 │    ¶ /changelog        What's new in Kumi                                    │
 │    ? /help             Keys and commands                                     │
