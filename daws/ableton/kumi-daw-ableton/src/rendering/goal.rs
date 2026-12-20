@@ -671,8 +671,7 @@ impl Goal {
     }
     /// What's to be done with the last best: it goes only if Kumi can show it's as Kumi kept it. A failed proof can only add a
     /// track, never lose one.
-    async fn last_best(&self, signal: Signal) -> Result<LastBest, RuntimeError> {
-        let Some(kept) = self.render.best_kept.borrow().clone() else { return Ok(LastBest::Free) };
+    async fn check_best(&self, kept: &KeptBest, signal: Signal) -> Result<LastBest, RuntimeError> {
         let why = match (self.best_print(&kept.name, signal.clone()).await, &kept.print) {
             (Ok(None), _) => return Ok(LastBest::Gone),
             (Ok(Some(now)), Some(print)) if now == *print => {
@@ -689,7 +688,7 @@ impl Goal {
                 format!("Kumi couldn't read it: {}", error.to_string().trim_end_matches('.'))
             }
         };
-        Ok(LastBest::Stays(kept.name, why))
+        Ok(LastBest::Stays(kept.name.clone(), why))
     }
     /// One candidate back as the goal first found it, without Kumi's limiters. What's done leaves `candidate`, so what's left of
     /// it is what a later goal can still put back. With `only_its_own`, the track was found by its old place, not its name, and
@@ -939,8 +938,9 @@ impl GoalRig for Goal {
             let fresh = self.set_slot(slot, knobs, values, signal.clone()).await?;
             self.known.borrow_mut().clear();
             *self.beside.borrow_mut() = None;
-            // Stage the replacement while the earlier best is still available. If this fails, undo
-            // only the new copy's steps and leave the earlier best and its undo records alone.
+            // Track undo deletes a duplicate even if the producer renamed or filled it.
+            // Only clean up a failed attempt if the same copy is still unchanged.
+            let mut staged_copy = None;
             let waits = !self.finishing.get();
             let name = "Kumi · Goal best";
             let mut steps = vec![];
@@ -957,7 +957,16 @@ impl GoalRig for Goal {
                     }
                     let made =
                         r.step("change_structure", json!({"action":"duplicate-track","ref":source.get("ref")}), signal.clone()).await?;
-                    let created = made.get("live").and_then(|answer| answer.pointer("/result/objectIdentity")).and_then(Value::as_str);
+                    let result = made.get("live").and_then(|answer| answer.get("result"));
+                    let created = result.and_then(|row| row.get("objectIdentity")).and_then(Value::as_str);
+                    let original = result.and_then(|row| row.get("name")).and_then(Value::as_str);
+                    if let (Some(id), Some(original)) = (created, original) {
+                        staged_copy = Some(KeptBest {
+                            name: original.to_owned(),
+                            identity: id.to_owned(),
+                            print: self.best_print(original, signal.clone()).await.ok().flatten(),
+                        });
+                    }
                     let after = self.best_tracks(signal.clone()).await?;
                     if after.len() != before.len() + 1
                         || before.iter().enumerate().any(|(index, row)| {
@@ -979,6 +988,9 @@ impl GoalRig for Goal {
                     {
                         return Err(observation("Live couldn't identify the new copy."));
                     }
+                    if original.is_some_and(|s| after[at + 1].get("name").and_then(Value::as_str) != Some(s)) {
+                        return Err(observation("The new copy was renamed in Live."));
+                    }
                     let mut name_new = name.to_owned();
                     let mut suffix = 2;
                     while after.iter().any(|row| row.get("name").and_then(Value::as_str) == Some(&name_new)) {
@@ -986,6 +998,9 @@ impl GoalRig for Goal {
                         suffix += 1;
                     }
                     r.step("rename", json!({"kind":"track","ref":copy,"name":name_new}), signal.clone()).await?;
+                    if let Some(staged) = &mut staged_copy {
+                        staged.name = name_new.clone();
+                    }
                     // A paused goal's candidates weren't tidied: they still play, so the best waits muted beside them rather
                     // than playing the part twice. (A finished goal mutes its top ones for an A/B.)
                     let muted = r.step("set_mixer", json!({"trackRef":copy,"mute":waits}), signal.clone()).await.is_ok();
@@ -1035,33 +1050,49 @@ impl GoalRig for Goal {
             let (mut kept, identity, muted) = match staged {
                 Ok(best) => best,
                 Err(error) => {
-                    self.undo_best(&steps, false).await;
-                    return Err(error);
+                    if steps.is_empty() {
+                        return Err(error);
+                    }
+                    let unchanged = match &staged_copy {
+                        Some(copy) => matches!(self.check_best(copy, r.cleanup()).await, Ok(LastBest::Free)),
+                        None => false,
+                    };
+                    if unchanged && self.undo_best(&steps, false).await {
+                        return Err(error);
+                    }
+                    return Err(observation(format!("{error} Check the copy of “{slot}” in Live before saving.")));
                 }
             };
             // Verify both tracks after staging. Never risk the earlier take if
             // another edit raced the copy or this bridge lost the new track.
-            let old_name = r.best_kept.borrow().as_ref().map(|best| best.name.clone());
-            let mut last = match &old_name {
-                // The plain name was free and now belongs to the new copy.
+            let old = r.best_kept.borrow().clone();
+            let mut last = match &old {
                 None => LastBest::Free,
-                Some(old) if old == &kept => LastBest::Gone,
+                Some(old) if old.name == kept => LastBest::Gone,
                 Some(old) => self
-                    .last_best(r.cleanup())
+                    .check_best(old, r.cleanup())
                     .await
-                    .unwrap_or_else(|_| LastBest::Stays(old.clone(), "Kumi couldn't check it again".into())),
+                    .unwrap_or_else(|_| LastBest::Stays(old.name.clone(), "Kumi couldn't check it again".into())),
             };
             let printed = self.best_print(&kept, r.cleanup()).await;
             if matches!(printed, Ok(None)) {
-                r.history.forget(&steps);
-                return Err(observation("The new best is gone. Check the candidates in Live."));
+                return Err(observation("The new best is gone or renamed. Check the candidates in Live."));
             }
             let print = printed.ok().flatten();
+            // Setting the winning knobs can change devices. It cannot edit clips or mixer levels.
+            if staged_copy
+                .as_ref()
+                .and_then(|copy| copy.print.as_ref())
+                .zip(print.as_ref())
+                .is_some_and(|(before, now)| before["clips"] != now["clips"] || before["mixer"] != now["mixer"])
+            {
+                return Err(observation("The new best changed in Live. Check the copies before continuing."));
+            }
             // Keep the undo records if confirmation fails. The producer may
             // need to inspect the copy before deciding what to take back.
             self.confirm_best(&kept, &identity).await?;
             let previous = r.best_steps.take();
-            if let Some(old_name) = old_name {
+            if let Some(KeptBest { name: old_name, .. }) = old {
                 if matches!(last, LastBest::Free) {
                     if print.is_none() || !self.undo_best(&previous, true).await {
                         last = LastBest::Stays(old_name, "Live couldn't safely remove the earlier copy".into());

@@ -443,7 +443,7 @@ impl Set {
                 for device in &mut copy.devices {
                     device.identity = next_identity();
                 }
-                answer["result"] = json!({"ref":format!("7:track:{}",at+1),"objectIdentity":copy.id.to_string()});
+                answer["result"] = json!({"ref":format!("7:track:{}",at+1),"objectIdentity":copy.id.to_string(),"name":copy.name});
                 self.undos.borrow_mut().insert(transaction, Undo::Remove(vec![copy.id]));
                 tracks.insert(at + 1, copy);
             }
@@ -1302,9 +1302,49 @@ fn a_copy_without_its_limiter_or_the_winning_knob_doesnt_retire_the_previous_tak
                 Ok(())
             }));
             let why = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
-            assert!(!why.starts_with(BEST), "{why}");
-            assert_eq!(live.set.tracks.borrow().len(), 2, "{why}");
+            assert_eq!(live.set.tracks.borrow().len(), 3, "{why}");
+            assert!(!why.starts_with(BEST) && why.contains("Check"), "{why}");
             assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.7);
+        });
+    }
+}
+
+#[test]
+fn an_edited_copy_survives_a_failed_confirmation_even_with_its_original_identity() {
+    for edit in ["early rename", "rename", "lost reply", "clip alone"] {
+        on_a_paused_clock(async {
+            let live = Live::new(&[("Candidate", &["Synth"])]).await;
+            let goal = live.goal(&["Candidate"]).await;
+            let slot = slot_named(&goal, "Candidate");
+            goal.close().await.unwrap();
+            keep(&goal, &slot, &[("Synth", "Tone", 0.7)]).await;
+            let set = Rc::downgrade(&live.set);
+            *live.set.on_call.borrow_mut() = Some(Box::new(move |name, args| {
+                if name == "live_discover" && args["kind"] == "track" {
+                    let set = set.upgrade().unwrap();
+                    let mut tracks = set.tracks.borrow_mut();
+                    if let Some(copy) = tracks.iter_mut().find(|t| {
+                        if edit == "early rename" {
+                            t.name == "Candidate copy"
+                        } else {
+                            t.name.starts_with(BEST) && t.name != BEST && t.muted
+                        }
+                    }) {
+                        copy.clips.push("my edit".into());
+                        if edit.ends_with("rename") {
+                            copy.name = "Mine".into();
+                        } else if edit == "lost reply" {
+                            return Err(RuntimeError::plain("Live didn't answer."));
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let why = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
+            assert!(live.set.tracks.borrow().iter().any(|t| t.clips.iter().any(|c| c == "my edit")), "{why}");
+            assert!(!why.starts_with(BEST) && why.contains("Check"), "{why}");
+            assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.7);
+            assert!(live.set.muted(BEST));
         });
     }
 }
