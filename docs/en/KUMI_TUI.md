@@ -354,9 +354,9 @@ its undo. They're in English for now.
 | --- | --- |
 | Esc | Close the `/` or `@` menu; otherwise stop Kumi's answer (the steps it finished stay, waiting messages go back into the box); otherwise unpin the pinned device |
 | Esc Esc | In an empty box while Kumi is idle, with nothing pinned: your requests, newest first, each with how many changes it made. Choose one to take it back with each one after it, as `/takeback` does (first Kumi lists the changes it can't undo, which stay as they are), or to carry on from before it in a copy, which leaves your DAW and the conversation as they are |
-| Ctrl-C | Stop Kumi's answer; when idle, clear the box (↑ or Ctrl-- brings the words back); with an empty box, quit |
+| Ctrl-C | Stop the request, even while it’s starting. When idle, clear the box (↑ or Ctrl-- brings the words back). With an empty box, quit as with Ctrl-D |
 | Ctrl-B | Move the answer's slow step that doesn't use Live (a video, pages, the manual, your library) to the background as a job; the answer carries on. In tmux, press Ctrl-B twice |
-| Ctrl-D | Quit, when idle with an empty box |
+| Ctrl-D | Quit when idle with an empty box. If files, a waiting message or a draft set aside with Ctrl-S would be lost, press the same quit key again while the warning shows |
 | Page Up / Page Down, mouse wheel | Scroll the conversation (the wheel over the tabs scrolls the tab); it stays put while new text arrives. Scrolled up, the top row keeps the request whose answer you're reading (a click goes back to it), and the bottom row counts what came in below |
 | Ctrl-Home / Ctrl-End | The start of the conversation / back to the latest |
 | Ctrl-O | The conversation in detail: each request, what each step was given and gave back (as the full export shows them, steps cut to 12 lines), each answer (with the model that gave it, when it started and what it cost, for those given while this Kumi has run), and the turn under way. In it, `/` searches (Enter keeps the search, Esc drops it), `n` and `N` go from match to match, `{` and `}` from request to request, `[` prints it into the terminal's scrollback until a key, `v` opens it in your editor (`VISUAL` or `EDITOR`), and `q`, Esc or Ctrl-O closes it |

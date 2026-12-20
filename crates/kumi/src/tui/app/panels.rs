@@ -489,7 +489,7 @@ impl TuiApp {
         if row.current {
             return;
         }
-        if self.busy() {
+        if self.working() {
             let words = self.key_words(
                 "app.stop",
                 "Kumi is still working. Press {} to stop it first.",
@@ -774,7 +774,7 @@ impl TuiApp {
     }
     /// Run a recipe with its blanks filled, straight away: no model call.
     pub(super) async fn run_recipe_now(&self, recipe: &RecipeSummary, with: JsonObject) {
-        if self.busy() {
+        if self.working() {
             let words = self.key_words(
                 "app.stop",
                 "Kumi is still working. Press {} to stop it first.",
@@ -1061,7 +1061,7 @@ impl TuiApp {
         let Some(message) = self.0.state.borrow().last_sent.clone().filter(|m| !m.text.is_empty()) else {
             return;
         };
-        if self.busy() {
+        if self.working() {
             return;
         }
         self.notice("Sending your message again.", NoticeTone::Info);
@@ -1140,7 +1140,7 @@ impl TuiApp {
                 let state = self.0.state.borrow();
                 self.free_for_prompt(&state)
             };
-            if free && !self.busy() {
+            if free && !self.working() {
                 self.open_models().await?;
             }
         }
@@ -1981,7 +1981,7 @@ impl TuiApp {
     }
     pub(super) async fn open_update(&self) -> Result<(), RuntimeError> {
         let updates = self.0.options.updates.as_ref().unwrap();
-        if self.busy() {
+        if self.working() {
             self.notice(
                 &self.key_words(
                     "app.stop",
