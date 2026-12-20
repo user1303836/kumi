@@ -45,6 +45,8 @@ struct Daw {
     plays_after: Cell<usize>,
     renders: Cell<usize>,
     edit_on_render: Cell<bool>,
+    stop_at: Cell<Option<u64>>,
+    stop_after_render: Cell<bool>,
     edit_during_rewrite: Cell<Option<u64>>,
     clips: Cell<usize>,
     /// Where the source peaks in a render, as a take that doesn't clip does (−6 dBFS by default), and where takes that clip
@@ -207,6 +209,9 @@ impl VariationsBackend for Fake {
     ) -> Result<(String, Value, String), (String, bool)> {
         let daw = &self.0;
         let id = daw.next.get() + 1;
+        if daw.stop_at.get() == Some(id) {
+            return Err(("write stopped".into(), true));
+        }
         daw.next.set(id);
         let [name, _] = names(number, &set.source.short);
         daw.takes.borrow_mut().insert(id, (name, material.clone()));
@@ -278,6 +283,9 @@ impl VariationsBackend for Fake {
         _: &Signal,
     ) -> Result<Rewritten<Steps>, (String, bool)> {
         let daw = &self.0;
+        if daw.stop_at.get() == Some(id_of(row)) {
+            return Err(("rewrite stopped".into(), true));
+        }
         match daw.takes.borrow_mut().get_mut(&id_of(row)) {
             Some((_, steps)) => *steps = after.clone(),
             None => return Err(("gone".into(), false)),
@@ -333,6 +341,9 @@ impl VariationsBackend for Fake {
     async fn render(&self, set: &mut Set<Self>, numbers: &[usize], with_source: bool, _: &Signal) -> Result<Rendered, String> {
         let daw = &self.0;
         daw.renders.set(daw.renders.get() + 1);
+        if daw.stop_after_render.replace(false) {
+            daw.stop_at.set(Some(1));
+        }
         let heard = |steps: &Steps, peak: f64| Heard {
             peak,
             level: -18.,
@@ -475,7 +486,12 @@ async fn after_undo_restores_a_take_it_is_still_known_even_after_a_restart() {
     // V1 was undone through Kumi. V2 happens to hold the same notes as before
     // because the producer put them back by hand. Only V1 may be dropped.
     *daw.takes.borrow_mut() = original;
-    (daw.restores.borrow_mut().remove("c3").unwrap().0)("c3");
+    let notify = daw.restores.borrow_mut().remove("c3").unwrap();
+    (notify.0)("c3", true);
+    assert_ne!(run(&tool, json!({"action":"list"})).await.unwrap()["takes"], changed["takes"]);
+    (notify.0)("c3", false);
+    assert_eq!(run(&tool, json!({"action":"list"})).await.unwrap()["takes"], changed["takes"]);
+    (notify.0)("c3", true);
     drop(tool);
     let restarted = kumi(&daw, home.path());
     let dropped = run(&restarted, json!({"action":"drop","names":["rest"]})).await.unwrap();
@@ -583,6 +599,32 @@ async fn a_take_edited_while_kumi_listens_survives_automatic_gain_and_redraws() 
         assert_eq!(daw.changes.get(), 1, "{made}");
         assert_eq!(daw.takes.borrow()[&1].1 .0, vec![4; 16]);
         assert!(made.to_string().contains("edited in Fake"), "{made}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_from_the_daw_also_stops_listening_and_automatic_changes() {
+    for gainless in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let daw = Rc::new(Daw::default());
+        let tool = kumi(&daw, home.path());
+        daw.gainless.set(gainless);
+        daw.clips.set(2);
+        daw.stop_at.set(Some(3));
+        let made = run(&tool, json!({"action":"make","source":{"steps":BEAT},"count":3,"seed":7})).await.unwrap();
+        assert_eq!(daw.renders.get(), 0, "{made}");
+        assert_eq!(daw.changes.get(), 2, "{made}");
+        daw.stop_at.set(Some(2));
+        let changed = run(&tool, json!({"action":"change","names":["rest"]})).await.unwrap();
+        assert_eq!(daw.renders.get(), 0, "{changed}");
+        assert_eq!(daw.changes.get(), 3, "{changed}");
+        // This time the take replacements succeed. The first automatic rewrite fails.
+        daw.stop_at.set(None);
+        daw.clips.set(2);
+        daw.stop_after_render.set(true);
+        let adjusted = run(&tool, json!({"action":"change","names":["rest"]})).await.unwrap();
+        assert!(adjusted.to_string().contains("rewrite stopped"), "{adjusted}");
+        assert_eq!(daw.changes.get(), 5, "{adjusted}");
     }
 }
 

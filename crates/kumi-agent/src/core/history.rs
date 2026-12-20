@@ -86,7 +86,7 @@ pub struct Applied<M> {
     /// A confirmed undo can restore a variation's earlier material. The callback
     /// lives only as long as this undoable change, never in saved HISTORY.
     #[serde(skip)]
-    after_undo: Option<Rc<dyn Fn()>>,
+    watch_undo: Option<Rc<dyn Fn()>>,
 }
 impl<M> Applied<M> {
     pub fn new(record: ChangeRecord, transaction_id: String, restore: Option<Restore>) -> Self {
@@ -106,7 +106,7 @@ impl<M> Applied<M> {
             created: None,
             tool: None,
             clip: None,
-            after_undo: None,
+            watch_undo: None,
         }
     }
 }
@@ -394,9 +394,9 @@ impl<H: ChangeHost> History<H> {
             self.emit(&record);
         }
     }
-    /// A single take rewrite can have two HISTORY rows. Notify its owner only
-    /// when all of them are still known and every undo has been confirmed.
-    pub fn after_undo(&self, ids: &[&str], notify: impl Fn() + 'static)
+    /// A single take rewrite can have two HISTORY rows. Report undo (true)
+    /// or redo (false) only when every row still exists and agrees.
+    pub fn watch_undo(&self, ids: &[&str], notify: impl Fn(bool) + 'static)
     where
         H::Material: 'static,
     {
@@ -404,21 +404,24 @@ impl<H: ChangeHost> History<H> {
         let Some(rows) = ids.iter().map(|id| entries.get(*id)).collect::<Option<Vec<_>>>() else { return };
         let watch = rows.iter().map(|entry| Rc::downgrade(entry)).collect::<Vec<_>>();
         let ready = Rc::new(move || {
-            if watch.iter().all(|row| row.upgrade().is_some_and(|r| r.borrow().record.state == ChangeState::Undone)) {
-                notify();
+            let all = |state| watch.iter().all(|row| row.upgrade().is_some_and(|r| r.borrow().record.state == state));
+            if all(ChangeState::Undone) {
+                notify(true);
+            } else if all(ChangeState::Applied) {
+                notify(false);
             }
         });
         for row in rows {
-            row.borrow_mut().after_undo = Some(ready.clone());
+            row.borrow_mut().watch_undo = Some(ready.clone());
         }
     }
 
     pub fn update(&self, entry: &Entry<H::Material>, state: ChangeState, note: Option<String>) -> ChangeRecord {
         let (record, notify) = {
             let mut entry = entry.borrow_mut();
+            let notify = if entry.record.state != state { entry.watch_undo.clone() } else { None };
             entry.record.state = state;
             entry.record.note = note;
-            let notify = if entry.record.state == ChangeState::Undone { entry.after_undo.take() } else { None };
             (entry.record.clone(), notify)
         };
         if let Some(notify) = notify {

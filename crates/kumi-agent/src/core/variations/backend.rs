@@ -103,7 +103,7 @@ pub type Rewritten<M> = (String, Option<(M, String)>);
 
 /// The take before a rewrite. Tie it to the DAW's actual change ids, so even a
 /// hand edit back to the same notes cannot be mistaken for a confirmed undo.
-pub struct RestoreTake(pub(super) Box<dyn Fn(&str)>);
+pub struct RestoreTake(pub(super) Box<dyn Fn(&str, bool)>);
 
 impl RestoreTake {
     pub fn watch<H: crate::core::history::ChangeHost>(self, history: &crate::core::history::History<H>, ids: &[&str], label: &str)
@@ -111,7 +111,7 @@ impl RestoreTake {
         H::Material: 'static,
     {
         let label = label.to_owned();
-        history.after_undo(ids, move || self.0(&label));
+        history.watch_undo(ids, move |undone| self.0(&label, undone));
     }
 }
 

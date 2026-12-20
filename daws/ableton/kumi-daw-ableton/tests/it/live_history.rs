@@ -224,9 +224,9 @@ async fn a_sessions_history_keeps_at_most_its_cap_however_changes_come_in() {
             // never count as one, even if the other is eventually undone.
             let restored = Rc::new(std::cell::Cell::new(0));
             let notify = restored.clone();
-            history.after_undo(&[&members[0], &members[4]], move || notify.set(notify.get()+10));
+            history.watch_undo(&[&members[0], &members[4]], move |_| notify.set(notify.get()+10));
             let notify = restored.clone();
-            history.after_undo(&[&members[5], &members[6]], move || notify.set(notify.get()+1));
+            history.watch_undo(&[&members[5], &members[6]], move |_| notify.set(notify.get()+1));
             // One by one past the cap: each brings it back down, the group's first members going.
             for n in MAX_ENTRIES + 100..MAX_ENTRIES + 103 {
                 history.remember(record(n), format!("t{n}"), None);

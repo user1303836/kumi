@@ -849,8 +849,11 @@ impl<S: RefScheme + 'static> OwnPlan<S> {
         }
         let profile = self.link().words();
         let outside = self.link().outside_daw_undo.borrow();
-        let entries: Vec<_> = self.history.entries.borrow().values().cloned().collect();
-        for entry in entries {
+        // A native step can undo several successive rewrites of one take.
+        // Retrace them newest first. Redo in their original order.
+        let (back, rest): (Vec<_>, Vec<_>) =
+            self.history.entries.borrow().values().cloned().partition(|entry| undone.contains(&entry.borrow().transaction_id));
+        for entry in back.into_iter().rev().chain(rest) {
             let (transaction, state) = {
                 let entry = entry.borrow();
                 (entry.transaction_id.clone(), entry.record.state)
