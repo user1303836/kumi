@@ -31,6 +31,6 @@
 │  default  the lookup: a model named in KUMI_LISTENER, else Gemini with a …  │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
                                                                                 │                                      │
-╭──────────────────────────────────────────── enter to choose · esc to close ─╮ │                                      │
+╭──────────────────────────── tab completes · enter to choose · esc to close ─╮ │                                      │
 ╰─ /slots listening                                                          ─╯ ╰──────────────────────────────────────╯
 

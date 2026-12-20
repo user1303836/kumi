@@ -97,6 +97,8 @@ pub struct Control {
     pub extra: RefCell<Value>,
     pub aside_gate: RefCell<Option<kumi_common::abort::Signal>>,
     pub instant_gate: RefCell<Option<kumi_common::abort::Signal>>,
+    pub reference_gate: RefCell<Option<kumi_common::abort::Signal>>,
+    pub palettes_gate: RefCell<Option<kumi_common::abort::Signal>>,
     pub calls: RefCell<Vec<String>>,
     called: tokio::sync::Notify,
     pub state: Cell<TurnState>,
@@ -145,6 +147,8 @@ impl Default for Control {
             extra: RefCell::new(serde_json::json!({})),
             aside_gate: RefCell::default(),
             instant_gate: RefCell::default(),
+            reference_gate: RefCell::default(),
+            palettes_gate: RefCell::default(),
             calls: RefCell::default(),
             called: tokio::sync::Notify::new(),
             state: Cell::new(TurnState::Idle),
@@ -237,7 +241,13 @@ impl Control {
     }
     async fn references(&self, query: &str, _: u32) -> Result<Vec<kumi_agent::core::references::Candidate>, RuntimeError> {
         self.call(format!("references:{query}"));
-        Ok(self.get("references").unwrap_or_default())
+        let rows = self.get("references").unwrap_or_default();
+        let gate = self.reference_gate.borrow_mut().take();
+        if let Some(gate) = gate {
+            gate.cancelled().await;
+            self.call(format!("returned-references:{query}"));
+        }
+        Ok(rows)
     }
     async fn submit(&self, s: &str, pin: Option<PinnedNode>) -> Result<(), RuntimeError> {
         if let Some(error) = self.get::<String>("submit-error") {
@@ -472,6 +482,10 @@ impl Control {
     }
     async fn palette_names(&self) -> Result<Vec<kumi_agent::core::palette::PaletteListed>, RuntimeError> {
         self.call("palette-names");
+        let gate = self.palettes_gate.borrow_mut().take();
+        if let Some(gate) = gate {
+            gate.cancelled().await;
+        }
         Ok(self.get::<Vec<kumi_agent::core::palette::PaletteListed>>("palettes").unwrap_or_default())
     }
     fn stop_job(&self, id: u32) -> bool {

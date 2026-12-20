@@ -221,7 +221,10 @@ Run these as `kumi <command>`; from a copy of the repository, as
 
 ## Commands inside Kumi
 
-Type `/` for a menu of these: ↑↓ choose, Tab completes, Enter runs, Esc closes.
+Type `/` to browse commands or `@` to name something in the project. Use ↑↓,
+Page Up/Down or the mouse wheel over the menu. Click a suggestion or press Tab
+to fill the box. Enter runs a command or inserts an `@` reference. Esc closes
+the menu and keeps what you typed.
 Each command has an icon beside its name, here and in the help, coloured by what
 it's about: the conversation, Live and your sounds, the models, Kumi's work and
 memory, or Kumi itself.
@@ -417,7 +420,7 @@ it):
 | The box | `composer.send` (enter), `composer.send-after` (tab, while Kumi works), `composer.take-back-waiting` (alt+↑), `composer.new-line` (ctrl+j, alt+enter, shift+enter), `composer.up`, `composer.down`, `composer.left`, `composer.right`, `composer.word-left` (alt+←, ctrl+←, alt+b), `composer.word-right` (alt+→, ctrl+→, alt+f), `composer.line-start` (home, ctrl+a), `composer.line-end` (end, ctrl+e), `composer.backspace`, `composer.take-back-file` (backspace, in an empty box), `composer.delete` (delete, ctrl+d), `composer.cut-word` (ctrl+w, alt+backspace, ctrl+backspace), `composer.cut-to-end` (ctrl+k), `composer.cut-to-start` (ctrl+u), `composer.yank` (ctrl+y), `composer.yank-earlier` (alt+y), `composer.undo` (ctrl+-, ctrl+_), `composer.history-search` (ctrl+r), `composer.editor` (ctrl+g), `composer.stash` (ctrl+s) |
 | Kumi | `app.stop` (esc), `app.take-back` (esc esc, in an empty box), `app.interrupt` (ctrl+c), `app.quit` (ctrl+d), `app.background` (ctrl+b), `app.paste-picture` (ctrl+v), `app.redraw` (ctrl+l), `app.settings` (f2), `app.help` (none of its own: `?`), `voice.talk` (ctrl+t), `conversation.page-up`, `conversation.page-down`, `conversation.start` (ctrl+home), `conversation.latest` (ctrl+end), `conversation.details` (ctrl+o) |
 | The pane | `pane.toggle` (ctrl+\\), `pane.tabs` (shift+tab), `pane.tree` (tab); in the tabs, `tabs.up`, `tabs.down`, `tabs.page-up`, `tabs.page-down`, `tabs.open` (enter), `tabs.next` (shift+tab), `tabs.leave` (esc, tab); in the tree, `tree.up`, `tree.down`, `tree.pin` (enter), `tree.leave` (esc, tab) |
-| The `/` and `@` menus | `menu.up`, `menu.down`, `menu.complete` (tab), `menu.run` (enter; after `@`, it puts in the one chosen, as tab does), `menu.close` (esc) |
+| The `/` and `@` menus | `menu.up`, `menu.down`, `list.page-up`, `list.page-down`, `menu.complete` (tab), `menu.run` (enter; after `@`, it puts in the one chosen, as tab does), `menu.close` (esc) |
 | Looking back (ctrl+r) | `search.back` (ctrl+r), `search.erase` (backspace), `search.take` (enter, tab), `search.cancel` (esc, ctrl+c) |
 | While Kumi listens | `voice.send` (enter), `voice.drop` (esc, ctrl+c) |
 | Selected text | `selection.copy` (ctrl+c), `selection.clear` (esc) |

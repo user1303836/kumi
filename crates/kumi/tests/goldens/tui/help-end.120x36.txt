@@ -4,8 +4,8 @@
 ╭─ Keys and commands ───────────────────────────────────────────── ↑ 81 more ─╮ │ Night Drive                          │
 │                                                                             │ │ Your selection will show here        │
 │  Commands                                                                   │ │                                      │
-│    /                   Commands and their words: ↑↓ choose, tab completes,  │ │                                      │
-│                        enter runs, esc closes                               │ ├─ NOW ────────────────────────────────┤
+│    /                   Commands. ↑↓ or page up/down to move, tab or click   │ │                                      │
+│                        to fill, enter to run, esc to close                  │ ├─ NOW ────────────────────────────────┤
 │    @                   Name a track, a device, a sound, a palette or a      │ │ Ready                                │
 │                        technique exactly: ↑↓ choose, tab or enter puts it   │ │                                      │
 │                        in, esc closes                                       │ │                                      │

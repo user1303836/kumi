@@ -1,19 +1,19 @@
   Kumi  ·  Night Drive                                                                                                                                  ● Live
 
                                                                                                                   ╭─ FOCUS ────────────────────────────────────╮
-╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↑ 54 more ─╮            │ Night Drive                                │
+╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↑ 55 more ─╮            │ Night Drive                                │
 │                                                                                                    │            │ Your selection will show here              │
-│  Stop and take back                                                                                │            │                                            │
 │    esc                 Stop Kumi's answer: the steps it finished stay, and waiting messages go     │            │                                            │
-│                        back into the box                                                           │            ├─ NOW ──────────────────────────────────────┤
-│    ctrl+c              Stop Kumi; when it isn't working, clear the box (↑ or ctrl+- brings the     │            │ Ready                                      │
-│                        words back), then quit                                                      │            │                                            │
+│                        back into the box                                                           │            │                                            │
+│    ctrl+c              Stop Kumi; when it isn't working, clear the box (↑ or ctrl+- brings the     │            ├─ NOW ──────────────────────────────────────┤
+│                        words back), then quit                                                      │            │ Ready                                      │
 │    ctrl+d              Quit, from an empty box while Kumi isn't working                            │            │                                            │
 │    ↶ /undo             Undo Kumi's last change; undo at the end of a HISTORY row takes back that   │            │                                            │
 │                        one                                                                         │            │                                            │
 │                                                                                                    │            │                                            │
 │  Commands                                                                                          │            │                                            │
-│    /                   Commands and their words: ↑↓ choose, tab completes, enter runs, esc closes  │            │                                            │
+│    /                   Commands. ↑↓ or page up/down to move, tab or click to fill, enter to run,   │            │                                            │
+│                        esc to close                                                                │            │                                            │
 │    @                   Name a track, a device, a sound, a palette or a technique exactly: ↑↓       │            │                                            │
 │                        choose, tab or enter puts it in, esc closes                                 │            │                                            │
 │    ?                   This help, from an empty box                                                │            │                                            │

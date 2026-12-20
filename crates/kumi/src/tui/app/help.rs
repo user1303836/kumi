@@ -265,11 +265,19 @@ pub(super) fn help_sections(has: Has, keymap: &Keymap, app: &str, tabs: &[String
     }
     // The / and @ menus' keys are the menu's actions'. While keys.json gives any of them others, / and @ keep rows of
     // their own, and a row each says the menu's keys.
-    let menu = ["menu.up", "menu.down", "menu.complete", "menu.run", "menu.close"];
+    let menu = ["menu.up", "menu.down", "list.page-up", "list.page-down", "menu.complete", "menu.run", "menu.close"];
     let rebound = menu.iter().any(|id| keymap.rebound(id));
     let mut listed = vec![
         if rebound { row("/", "Commands and their words") } else { vec![] },
-        keyed(&menu, "/", "Commands and their words: ↑↓ choose, tab completes, enter runs, esc closes"),
+        keyed(
+            &menu,
+            "/",
+            if has.mouse {
+                "Commands. ↑↓ or page up/down to move, tab or click to fill, enter to run, esc to close"
+            } else {
+                "Commands. ↑↓ or page up/down to move, tab to fill, enter to run, esc to close"
+            },
+        ),
         row(
             "@",
             if rebound {
