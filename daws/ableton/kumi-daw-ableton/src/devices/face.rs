@@ -114,21 +114,35 @@ pub fn hidden_by_panels(patcher: &Value) -> Vec<String> {
     lines
 }
 
-/// For a device just loaded from the User Library (`user_library/…/name.amxd`, as the Browser names it): what
+/// For a device just loaded from the User Library (with or without the .amxd extension): what
 /// hides its face, as a note for the model, which can't see Live. None for anything else, or nothing hidden.
 pub fn face_note(user_library: &Path, item_id: &str) -> Option<String> {
     let relative = item_id.strip_prefix("user_library/")?;
     // A Browser id for a second item at one path ends "#2" (#183): the file is the path's.
-    let relative = relative.rsplit_once('#').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map_or(relative, |(path, _)| path);
+    let relative = relative
+        .rsplit_once('#')
+        .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .map_or(relative, |(path, _)| path);
     // Only a path inside the library: no part that climbs out, and none Windows reads as more than one part
     // (`..\x`) or as a drive (`C:`).
-    if !relative.to_lowercase().ends_with(".amxd")
-        || relative.split('/').any(|part| part.is_empty() || part == ".." || part.contains(['\\', ':']))
-    {
+    if relative.split('/').any(|part| part.is_empty() || matches!(part, "." | "..") || part.contains(['\\', ':'])) {
         return None;
     }
-    let file = relative.split('/').fold(user_library.to_path_buf(), |path, part| path.join(part));
-    if std::fs::metadata(&file).ok()?.len() > MAX_BYTES {
+    let mut file = user_library.join(relative);
+    // make_device uses the Browser's display name. Append the extension
+    // without removing a dot that belongs to the name (e.g. "FX v1.2").
+    if !relative.to_ascii_lowercase().ends_with(".amxd") {
+        if file.try_exists().ok()? {
+            return None;
+        }
+        file.as_mut_os_string().push(".amxd");
+    }
+    let file = file.canonicalize().ok()?;
+    if !file.starts_with(user_library.canonicalize().ok()?) {
+        return None;
+    }
+    let info = std::fs::metadata(&file).ok()?;
+    if !info.is_file() || info.len() > MAX_BYTES {
         return None;
     }
     let lines = hidden_by_panels(&decode_amxd(&std::fs::read(&file).ok()?)?.patcher);
@@ -214,6 +228,12 @@ mod tests {
         std::fs::write(library.path().join("Kumi").join("PANIC VHS.amxd"), encode_amxd(DeviceType::AudioEffect, &flyer)).unwrap();
         let note = face_note(library.path(), "user_library/Kumi/PANIC VHS.amxd").unwrap();
         assert!(note.starts_with("Its face may not show as built: `rave-bg` (728×169, opaque) is drawn over 1 object"), "{note}");
+        // make_device returns the Browser path without the on-disk extension.
+        for id in ["user_library/Kumi/PANIC VHS", "user_library/Kumi/PANIC VHS#2"] {
+            assert_eq!(face_note(library.path(), id).as_deref(), Some(note.as_str()), "{id}");
+        }
+        std::fs::write(library.path().join("Kumi/FX v1.2.amxd"), encode_amxd(DeviceType::AudioEffect, &flyer)).unwrap();
+        assert_eq!(face_note(library.path(), "user_library/Kumi/FX v1.2").as_deref(), Some(note.as_str()));
         assert_eq!(face_note(library.path(), "user_library/Kumi/PANIC VHS.amxd#2"), Some(note), "a repeat's id is the same file");
         assert_eq!(face_note(library.path(), "audio_effects/Reverb"), None);
         assert_eq!(face_note(library.path(), "user_library/Kumi/../secret.amxd"), None);
