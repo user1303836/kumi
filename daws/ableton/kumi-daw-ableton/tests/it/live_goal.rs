@@ -1199,7 +1199,7 @@ fn a_best_as_kumi_kept_it_is_replaced() {
 }
 
 #[test]
-fn a_failed_replacement_keeps_the_last_best_and_removes_just_the_incomplete_copy() {
+fn a_failed_replacement_keeps_the_last_best_and_warns_if_a_copy_was_made() {
     for stage in ["live_track_structure_preview", "live_object_rename_preview"] {
         on_a_paused_clock(async {
             let live = Live::new(&[("Candidate", &["Synth"])]).await;
@@ -1207,22 +1207,43 @@ fn a_failed_replacement_keeps_the_last_best_and_removes_just_the_incomplete_copy
             let slot = slot_named(&goal, "Candidate");
             goal.close().await.unwrap();
             keep(&goal, &slot, &[("Synth", "Tone", 0.7)]).await;
+            let set = Rc::downgrade(&live.set);
+            let failed = Cell::new(false);
             *live.set.on_call.borrow_mut() = Some(Box::new(move |name, _| {
                 if name == stage {
+                    failed.set(true);
                     return Err(RuntimeError::plain("Live didn't answer."));
+                }
+                // The producer can add a clip after the last content read but
+                // before undo. A matching ID no longer proves the copy disposable.
+                if failed.get() && name == "live_discover" {
+                    let set = set.upgrade().unwrap();
+                    if let Some(copy) = set.tracks.borrow_mut().iter_mut().find(|t| t.name == "Candidate copy") {
+                        copy.clips.push("new recording".into());
+                    };
                 }
                 Ok(())
             }));
             let why = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
             assert!(!why.starts_with(BEST), "{stage}: {why}");
-            assert_eq!(live.set.tracks.borrow().len(), 2, "{stage}");
+            let copied = stage == "live_object_rename_preview";
+            let expected = if copied { 3 } else { 2 };
+            assert_eq!(live.set.tracks.borrow().len(), expected, "{stage}");
+            if copied {
+                assert!(why.contains("Check"), "{why}");
+                assert!(live.set.has_track("Candidate copy"));
+                live.set.tracks.borrow_mut()[1].clips.push("producer edit".into());
+            }
             assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.7, "{stage}");
             assert!(live.set.muted(BEST));
             *live.set.on_call.borrow_mut() = None;
             let best = keep(&goal, &slot, &[("Synth", "Tone", 0.9)]).await;
             assert_eq!(best, BEST, "{stage}");
             assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.9);
-            assert_eq!(live.set.tracks.borrow().len(), 2, "{stage}");
+            assert_eq!(live.set.tracks.borrow().len(), expected, "{stage}");
+            if copied {
+                assert!(live.set.tracks.borrow().iter().any(|t| t.clips.iter().any(|c| c == "producer edit")));
+            }
         });
     }
 }
