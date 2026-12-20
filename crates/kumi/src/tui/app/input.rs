@@ -1293,7 +1293,20 @@ impl TuiApp {
                 self.0.scheduler.request();
                 return Ok(());
             }
-            Effect::Loop => {
+            Effect::KeepStudy => {
+                self.clear_editor();
+                session.op(op::KeepStudy {}).await?;
+                return Ok(());
+            }
+            Effect::ShowStudy { id } => {
+                self.clear_editor();
+                let text = session.op(op::ReadStudy { id }).await?;
+                self.resumed_words(vec![TranscriptLine { role: TranscriptRole::Assistant, text, tools: None }]);
+                self.0.state.borrow_mut().view.follow();
+                self.0.scheduler.request();
+                return Ok(());
+            }
+            Effect::Loop | Effect::Inspect => {
                 self.clear_editor();
                 self.send(&raw).await;
                 return Ok(());

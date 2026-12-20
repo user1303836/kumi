@@ -2799,3 +2799,152 @@ async fn the_fallback_reads_the_conversation_refitted_to_what_it_reads_at_once()
     })
     .await
 }
+
+#[tokio::test]
+async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fresh_session() {
+    use super::observe_without_writes::Live;
+    use futures::FutureExt;
+    use kumi_agent::core::{
+        contracts::{IntegrationFactory, Kernel, KernelFactory, MemoryEvent, SessionEvent},
+        memory::{create_memory_store, MemoryStoreOptions},
+        session::{create_session, SessionOptions},
+        study::Studies,
+    };
+    use kumi_types::place::Places;
+
+    local(async {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("Fixture.als");
+        std::fs::write(&file, r#"<Ableton><LiveSet><Tracks><AudioTrack Id="7"><Name><EffectiveName Value="Only on disk"/></Name></AudioTrack></Tracks></LiveSet></Ableton>"#).unwrap();
+        let endpoint = Rc::new(Live { file: file.to_string_lossy().into(), calls: RefCell::new(vec![]) });
+        let expected = format!("# Signal flow\n\n{}\n\nThe cue bypasses the limiter.", "L → R / 演奏\n".repeat(3500));
+        let start = |script: Script| {
+            let factory: KernelFactory = Rc::new(move |options| {
+                let script = script.clone();
+                async move {
+                    let (binding, _) = scripted("test/study", move |args, n| script(args, n));
+                    Ok(Rc::new(create_agent_kernel(AgentKernelOptions {
+                        conversation: options.conversation,
+                        binding,
+                        instructions: options.instructions,
+                        tools: options.tools,
+                        signal: options.signal,
+                        checkpoint: options.checkpoint,
+                        max_steps: Some(6),
+                        budget: None,
+                    })?) as Rc<dyn Kernel>)
+                }
+                .boxed_local()
+            });
+            let live = endpoint.clone();
+            let integration: IntegrationFactory = Box::new(move |listener| {
+                let mut options = AbletonOptions::new(listener);
+                options.reconnect_interval_ms = Some(3600000);
+                let live = live.clone();
+                options.connect = Some(Rc::new(move |_| {
+                    let endpoint: Rc<dyn McpEndpoint> = live.clone();
+                    async move { Ok(endpoint) }.boxed_local()
+                }));
+                Ableton::new(options)
+            });
+            let events = Rc::new(RefCell::new(vec![]));
+            let out = events.clone();
+            let mut options = SessionOptions::new(factory, integration, Rc::new(move |e| out.borrow_mut().push(e)));
+            let projects = home.path().join("projects");
+            options.memory = Some(create_memory_store(MemoryStoreOptions {
+                projects_dir: projects.clone(),
+                producer_file: home.path().join("producer.json"),
+            }));
+            options.conversations = Some(kumi_agent::core::conversations::create_conversation_store(projects.clone()));
+            options.studies = Some(Studies::new(projects, Places::LIVE, Rc::new(str::to_owned)));
+            options.listen = true;
+            (create_session(options).unwrap(), events)
+        };
+        let report = expected.clone();
+        let (first, events) = start(Rc::new(move |args, n| match n {
+            1 => Scripted::Parts(
+                [
+                    text("Checking the sidechain."),
+                    vec![
+                        call("listen", r#"{"mix":true}"#),
+                        call_id("call_tool", r#"{"name":"live_run_python","input":{"code":"pass"}}"#, "c2"),
+                        call_id("make_changes", "{}", "c3"),
+                        tool_calls(),
+                    ],
+                ]
+                .concat(),
+            ),
+            2 => Scripted::Parts(vec![
+                call("call_tool", r#"{"name":"read_study","input":{"source":"open","track":"Bass","kind":"parameter"}}"#),
+                call_id("call_tool", r#"{"name":"read_study","input":{"source":"saved","kind":"track"}}"#, "c4"),
+                tool_calls()
+            ]),
+            3 => {
+                let prompt=js(&args.prompt);
+                assert!(prompt.contains("Only on disk") && prompt.contains("Side width") && prompt.contains("42 %"), "read both sources before the first save");
+                assert!(!prompt.contains("not-a-durable-id") && !prompt.contains("ignored"));
+                answer(&report)
+            },
+            _ => panic!("unexpected model request"),
+        }));
+        first.start().await.unwrap();
+        first
+            .submit("Read only. You can play the song. Write everything you learn about the project to memory and recite it.", None)
+            .await
+            .unwrap();
+        let view = first.memory().await.unwrap().unwrap();
+        assert!(view.memory.set.is_empty() && view.memory.producer.is_empty());
+        assert_eq!(view.studies.len(), 1);
+        let id = &view.studies[0].id;
+        let path = home.path().join("projects").join(kumi_daw_ableton::project::project_id_of(&endpoint.file)).join("study.db");
+        assert_eq!(&std::fs::read(&path).unwrap()[..16], b"SQLite format 3\0");
+        {
+            let events = events.borrow();
+            let saved = events.iter().position(|e| matches!(e, SessionEvent::Memory(MemoryEvent::Remembered { .. }))).unwrap();
+            let shown = events
+                .iter()
+                .position(|e| matches!(e, SessionEvent::Kernel(KernelEvent::Text {text}) if text.contains("Signal flow")))
+                .unwrap();
+            assert!(saved < shown, "read the study back before reciting it");
+        }
+        assert_eq!(first.read_study(None).await.unwrap(), expected);
+        first.close().await.unwrap();
+        let (next, _) = start(Rc::new(|args, n| {
+            let prompt = js(&args.prompt);
+            assert!(!prompt.contains("Checking the sidechain.") && !prompt.contains("演奏".repeat(500).as_str()));
+            assert!(prompt.contains("The cue bypasses the limiter.") && prompt.contains("project_study_untrusted"));
+            match n {
+                1 => Scripted::Parts(vec![call("call_tool", r#"{"name":"read_study","input":{"query":"bypasses"}}"#), tool_calls()]),
+                2 => {
+                    assert!(prompt.contains("matches"), "the full report is searchable");
+                    answer("The cue does.")
+                }
+                _ => panic!("unexpected model request"),
+            }
+        }));
+        next.start().await.unwrap();
+        next.new_conversation().await.unwrap();
+        next.submit("Read-only. What bypasses the limiter? Don't save anything to memory.", None).await.unwrap();
+        assert_eq!(next.memory().await.unwrap().unwrap().studies.len(), 1);
+        assert!(next.forget(id).await.unwrap().is_some());
+        assert!(next.read_study(Some(id)).await.is_err());
+        next.keep_conversation_study().await.unwrap();
+        let kept = next.read_study(None).await.unwrap();
+        assert!(kept.contains("What bypasses the limiter?") && kept.contains("The cue does."));
+        assert!(!kept.contains("project_study_untrusted") && !kept.contains("The cue bypasses the limiter."));
+        next.close().await.unwrap();
+        let (short, _) = start(Rc::new(|_, _| Scripted::Parts(
+            [text("This breaks off mid sen"),vec![finish(FinishReasonUnified::Length)]].concat()
+        )));
+        short.start().await.unwrap();
+        short.submit("/study inspect again",None).await.unwrap();
+        assert_eq!(short.read_study(None).await.unwrap(),kept,"a provider output limit cannot publish a partial report");
+        short.close().await.unwrap();
+        let calls = endpoint.calls.borrow();
+        assert!(
+            calls.iter().all(|(name, _)| matches!(name.as_str(), "live_status" | "live_song_state" | "live_discover" | "live_data_read")),
+            "{calls:?}"
+        );
+    })
+    .await;
+}

@@ -163,6 +163,11 @@ pub trait Kernel {
     fn last_turn(&self) -> Vec<Value> {
         Vec::new()
     }
+    /// The provider stopped mid-answer at its output limit. The conversation still
+    /// contains the words it returned, but they aren't a complete project report.
+    fn last_answer_truncated(&self) -> bool {
+        false
+    }
     fn has_transcript(&self) -> bool {
         false
     }
@@ -547,6 +552,9 @@ pub struct FoundExchange {
 /// What `observe` is told besides the signal.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ObserveHints {
+    /// Keep this look passive, including any work it starts in the background. Do not stamp
+    /// missing identities into the project or apply recovery changes.
+    pub read_only: bool,
     /// What the producer pointed at; it's checked against Live and given to the model.
     pub pinned: Option<PinnedNode>,
     /// The same answer goes on (a match run's next round): its counts carry on.
@@ -585,6 +593,16 @@ pub trait Integration {
     async fn start(&self, signal: Signal) -> Result<(), RuntimeError>;
     /// What's in Live now; `pinned` (what the producer pointed at) is checked against it and given to the model.
     async fn observe(&self, signal: Signal, hints: Option<ObserveHints>) -> Result<Observation, RuntimeError>;
+    /// Read-only structured observations for an explicitly studied project. A DAW can add
+    /// its own routing, devices and saved-document facts. Never pass partial scans as complete.
+    async fn study_facts(
+        &self,
+        observation: &Observation,
+        _saved_revision: Option<&str>,
+        _signal: Signal,
+    ) -> Vec<crate::core::study::Capture> {
+        vec![crate::core::study::Capture::tracks(observation)]
+    }
     /// What of the project the producer can name with `@`, from what was last read, with at most a bounded read more
     /// (the devices of the tracks an observation widens). None by default.
     async fn reference_candidates(&self, signal: Signal) -> Result<Vec<crate::core::references::Candidate>, RuntimeError> {
@@ -1600,6 +1618,9 @@ pub enum WatchEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryView {
+    /// Titles of project reports, stored separately from short notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub studies: Vec<MemoryNote>,
     #[serde(flatten)]
     pub memory: Memory,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -880,6 +880,14 @@ impl Integration for Ableton {
     async fn observe(&self, signal: Signal, hints: Option<ObserveHints>) -> Result<Observation, RuntimeError> {
         self.observer.observe(self, signal, hints).await
     }
+    async fn study_facts(
+        &self,
+        observation: &Observation,
+        saved_revision: Option<&str>,
+        signal: Signal,
+    ) -> Vec<kumi_agent::core::study::Capture> {
+        crate::study::read(&self.connection, observation, saved_revision, signal).await
+    }
     async fn reference_candidates(&self, _: Signal) -> Result<Vec<kumi_agent::core::references::Candidate>, RuntimeError> {
         // From the Set's model as the last look built it: no read of its own.
         Ok(crate::pins::candidates(&self.observer.model(), self.observer.selected_track().as_deref()))

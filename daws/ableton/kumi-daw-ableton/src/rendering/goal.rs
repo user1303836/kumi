@@ -910,7 +910,7 @@ impl GoalRig for Goal {
                                 .borrow()
                                 .get(id)
                                 .is_some_and(|entry| entry.borrow().record.family == ChangeFamily::Structure);
-                            r.take_back(id, signal.clone(), discard).await;
+                            let _ = r.take_back(id, signal.clone(), discard).await;
                         }
                     })
                     .await;

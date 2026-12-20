@@ -197,7 +197,8 @@ impl LiveRenderer {
         match result {
             Err(error) => {
                 signal.check()?;
-                Ok(Err(head(&error.to_string(), 400)))
+                let why = head(&error.to_string(), 1600);
+                Ok(Err(if notes.is_empty() { why } else { format!("{} {why}", notes.join(" ")) }))
             }
             // What the capture held says what went wrong; with nothing to say, the Set may have been silent there.
             Ok(takes) if takes.is_empty() && !notes.is_empty() => Ok(Err(format!("Nothing came through: {}", notes.join(" ")))),
@@ -332,10 +333,13 @@ impl LiveRenderer {
             link.stop(tap);
         }
         let cleanup = self.cleanup();
+        let mut warnings = Vec::new();
         self.history
             .quietly(None, async {
                 for id in steps.iter().rev() {
-                    self.take_back(id, cleanup.clone(), false).await;
+                    if let Some(warning) = self.take_back(id, cleanup.clone(), false).await {
+                        warnings.push(warning);
+                    }
                 }
             })
             .await;
@@ -345,10 +349,18 @@ impl LiveRenderer {
             this.prune_ears().await;
         });
         match result {
-            Ok(takes) => Ok(Ok(takes)),
+            Ok(mut takes) => {
+                if !warnings.is_empty() {
+                    for take in &mut takes {
+                        take.note = Some(warnings.join(" "));
+                    }
+                }
+                Ok(Ok(takes))
+            }
             Err(error) => {
                 signal.check()?;
-                Ok(Err(head(&error.to_string(), 400)))
+                warnings.push(head(&error.to_string(), 400));
+                Ok(Err(warnings.join(" ")))
             }
         }
     }

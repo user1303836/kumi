@@ -3304,12 +3304,15 @@ class LiveObjectMapper:
                 if deadline is not None and not deadline.room(): break
                 built.append(build(item))
             return built
-        if light and requested_fields is not None and "mixer" in requested_fields and set(requested_fields) <= self._LIGHT_TRACK_FIELDS | {"mixer"}:
-            # The page's tracks with their mixers, as whole rows have them, and nothing else they hold.
-            def with_mixer(item: dict[str, Any]) -> dict[str, Any]:
+        if light and requested_fields is not None and {"mixer", "routing"}.intersection(requested_fields) and set(requested_fields) <= self._LIGHT_TRACK_FIELDS | {"mixer", "routing"}:
+            # Read track-level signals without walking the clips, devices or take lanes they route.
+            def with_signals(item: dict[str, Any]) -> dict[str, Any]:
                 index = self._ref_track_index(item["ref"]); entry = self._track_entry(index) if index is not None else None
-                return {**item, "mixer": self._mixer_row(entry[0], index)} if entry is not None else item
-            page = whole(with_mixer)
+                if entry is not None:
+                    if "mixer" in requested_fields: item["mixer"] = self._mixer_row(entry[0], index)
+                    if "routing" in requested_fields: item["routing"] = self._routing_row(entry[0])
+                return item
+            page = whole(with_signals)
         elif light and (requested_fields is None or not set(requested_fields) <= self._LIGHT_TRACK_FIELDS):
             # The page's tracks whole, and only the page's.
             page = whole(lambda item: self._whole_track_row(self._ref_track_index(item["ref"])) or item)

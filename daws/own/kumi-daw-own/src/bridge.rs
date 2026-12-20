@@ -242,6 +242,8 @@ pub struct OwnIntegration<S: RefScheme + 'static> {
     file: Rc<RefCell<Option<String>>>,
     /// Hosts started: one started again has lost its journal, so Kumi's changes before can't be undone through it.
     hosts: Cell<u32>,
+    /// Start passively, before knowing whether the first input allows writes.
+    passive: Cell<bool>,
     /// M6: when the project's snapshot is kept again, and what catch-up told of it.
     remembered: Rc<Remembered>,
     /// The task that keeps the snapshot again as edits settle is running.
@@ -575,6 +577,7 @@ pub fn create_own_integration<S: RefScheme + 'static>(
         tempo: link.tempo.clone(),
         file: link.file.clone(),
         hosts: Cell::new(0),
+        passive: Cell::new(true),
         remembered,
         keeping: Cell::new(false),
         listening,
@@ -928,7 +931,11 @@ impl<S: RefScheme + 'static> OwnIntegration<S> {
         let endpoint = self.endpoint(signal.clone()).await?;
         let args = args.as_object().cloned().unwrap_or_default();
         let bounded = abort::any([signal, abort::timeout(CALL_MS)]);
-        stopped_or(endpoint.call(tool, args, bounded.clone()).await.map(answer_of), &bounded)
+        let mut meta = JsonObject::new();
+        if self.options.context.policy.persist_identity && matches!(self.daw.host_flag, "reaper" | "renoise") {
+            meta.insert("kumi/readOnly".into(), json!(self.passive.get()));
+        }
+        stopped_or(endpoint.call_with_meta(tool, args, meta, bounded.clone()).await.map(answer_of), &bounded)
     }
 
     /// A pin as the model sees it, in the turn's short refs. Where refs are positions, its refs are carried through the
@@ -2062,6 +2069,7 @@ impl<S: RefScheme + 'static> Integration for OwnIntegration<S> {
     }
     async fn observe(&self, signal: Signal, hints: Option<ObserveHints>) -> Result<Observation, RuntimeError> {
         // FOCUS's first read waits for this look, whatever it comes to: an answer, a refusal, an error or a stop.
+        self.passive.set(hints.as_ref().is_some_and(|h| h.read_only));
         let _told = Told(&self.looked_once);
         self.looks.set(self.looks.get().wrapping_add(1));
         let pinned = hints.as_ref().and_then(|hints| hints.pinned.as_ref());

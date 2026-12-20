@@ -249,6 +249,16 @@ impl TuiApp {
         } else {
             items.extend(notes(&memory.memory.set));
         }
+        if !memory.studies.is_empty() {
+            items.push(PickerItem::heading("Project studies"));
+            for report in &memory.studies {
+                items.push(noted(
+                    PickerItem::new(&report.text, format!("study:{}", report.id)),
+                    since(report.at as f64, now),
+                    NoteTone::Faint,
+                ));
+            }
+        }
         if self.can().techniques {
             items.push(PickerItem::heading("Techniques"));
             if techniques.is_empty() {
@@ -343,6 +353,7 @@ impl TuiApp {
                         return Ok(());
                     }
                     let title = match kind {
+                        "study" => "Forget this project study?".to_string(),
                         "technique" => "Forget this technique?".to_string(),
                         "lesson" => "Forget this lesson?".to_string(),
                         "taste" => format!("Forget this, from your {}?", crate::text::learned_sets(true)),

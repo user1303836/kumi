@@ -1411,7 +1411,7 @@ async fn plain_mode_answers_every_command_the_table_offers_its_session() {
             let text = f.text();
             assert!(!text.contains("Unknown command"), "{text}");
             let submitted: Vec<String> = f.control.calls.borrow().iter().filter(|call| call.starts_with("submit:")).cloned().collect();
-            assert_eq!(submitted, ["submit:/loop"], "{text}");
+            assert_eq!(submitted, ["submit:/loop", "submit:/readonly", "submit:/study"], "{text}");
             // /help says a line each, so its last line comes whole: the keys and how to sign in.
             let help: Vec<&str> = text.lines().filter(|line| line.starts_with("[help] ")).collect();
             assert!(help.len() >= 25 && help.iter().all(|line| line.chars().count() < 300), "{help:#?}");

@@ -46,6 +46,7 @@ Next time, open a terminal and type `kumi`, then open your DAW (Live, REAPER or 
 
 ## What can I ask it?
 
+- **Study a project.** Try `/study trace the routing and automation`. Kumi keeps the report with the project. Use `/readonly` for an inspection without saving a study.
 - **Build a sound from a tutorial.** Paste a YouTube link: Kumi watches it and builds what it shows on a new track.
 - **Fix the mix.** Ask “is the bass muddy?” and Kumi listens, finds what's clashing and fixes it, listening again after each change.
 - **Match a reference.** Give it a track you love: Kumi tries a few takes, scores each against it and refines the best.

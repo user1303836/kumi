@@ -1154,6 +1154,19 @@ Everything Kumi keeps shows as it happens, as a line in the conversation and a
 row at the top of the HISTORY tab with **forget**. `/memory` lists it all;
 choose an item to forget it, or a note to change its words or pin it.
 
+- **Project studies**. Use `/study` on an open, saved project. Add a question
+  to narrow the scope. Kumi blocks project changes, playback and recording for that
+  request, saves the finished report locally and reads it back before confirming.
+  For inspection alone, use `/readonly`. Both commands leave the normal conversation history in place.
+  - In a previous conversation, `/study keep` saves the discussion, including your
+    corrections. Use `/study show` for the latest report or add its ID for an older
+    one. Each study can hold up to 1 MiB without using a note slot.
+  - Studies live in the project's `study.db` under `~/.kumi/projects`. Kumi refreshes
+    observations on subsequent requests and `/refresh`. Reports stay as written.
+    In Live, open routing, devices and exposed plug-in parameters are separate
+    from the last saved Set's clips, settings and automation summaries. Kumi
+    marks earlier observations as historical when a read fails.
+  - Forget the last study in `/memory` to clear those observations and stop refreshing them.
 - **Notes** (✎): what you tell Kumi that Live can't show, such as what a track
   is for, what you're going for, your habits and what you like. Notes about you
   are in `~/.kumi/memory.json`; notes about a saved Set are in its folder in

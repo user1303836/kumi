@@ -39,6 +39,9 @@ const SINCE: &[(&str, &str)] = &[
     ("Use the exact id of an isDevice true result from live_browser_search as itemId (keep any #2 suffix), such as", "itemId is the Browser path, such as"),
     ("Envelope Follower, Expression Control). A track or a chain", "Envelope Follower, Expression Control); live_browser_search finds others. A track or a chain"),
     ("one chain's volume (0 to 1, 0.85 is 0 dB), pan (-1 left to 1 right) and sends, or volumeDb, panDisplay and sendsDb as Live shows them. Use chainActivator", "one chain's volume (0 to 1; 0.85 is 0 dB), pan (-1 left to 1 right), or chainActivator"),
+    // Listening to Live can require temporary edits. The old prompt claimed otherwise.
+    ("Capturing the Set can add Kumi Ears devices or temporary recording tracks. For a read-only request, even with permission to play, use only reads and existing audio files. Skip capture, rendering, auditioning, changes and scripts inside Live. For other requests that need ears",
+    "No recording or bouncing first. Whenever a request needs ears"),
 ];
 
 /// The paragraph after the one on arranging, which arrange's own description carries since #324: it's sent only when

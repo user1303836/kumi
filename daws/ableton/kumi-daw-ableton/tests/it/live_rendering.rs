@@ -538,12 +538,99 @@ fn the_plugin_hosts_listening_without_kumi_ears_is_refused_and_never_records() {
     });
 }
 
+/// A tap loaded but never came online. Undoing it must precede any fallback to recording.
+/// When Live refuses, no recording tracks are added and the report names what needs attention.
+#[test]
+fn a_failed_listen_cannot_leave_ears_and_start_a_recording_pass_too() {
+    on_a_paused_clock(async {
+        let folder = tempfile::tempdir().unwrap();
+        let mut case = goal_case(folder.path(), "ears-silent-fallback", "failed-tap");
+        let older = Bench::new(&case, "failed-tap", folder.path()).await;
+        let said = older.run(&mut None, &case["operations"][0], Signal::new()).await;
+        assert!(said.map(|v| v.to_string()).unwrap_or_else(|e| e.to_string()).contains("safely remove Kumi Ears"));
+        assert_eq!(older.endpoint.calls.get(), 1, "only the transport was read");
+        let playing = goal_case(folder.path(), "ears-hear-device-left", "failed-tap");
+        for key in ["calls", "responses"] {
+            // The listen's initial transport read, the attempted tap, its undo and transport restore.
+            let mut part = vec![playing[key][0].clone()];
+            part.extend_from_slice(&case[key].as_array().unwrap()[..5]);
+            part.extend_from_slice(&case[key].as_array().unwrap()[33..36]);
+            case[key] = json!(part);
+        }
+        // The old bridge recorded here didn't have guarded device removal. Today's bridge
+        // requires the load's undo inside a step, closed even on a lost reply.
+        for (at, name, args, reply) in [
+            (6, "live_undo_step_begin", json!({"label":"Kumi: undo","timeoutMs":30000}), json!({"open":true,"stepId":"u1"})),
+            (8, "live_undo_step_end", json!({"stepId":"u1"}), json!({"closed":true,"stepId":"u1"})),
+        ] {
+            case["tools"].as_array_mut().unwrap().push(json!({"name":name,"inputSchema":{"type":"object"}}));
+            case["calls"].as_array_mut().unwrap().insert(at, json!({"name":name,"args":args}));
+            case["responses"].as_array_mut().unwrap().insert(at, json!({"reply":{"content":[],"structuredContent":reply}}));
+        }
+        case["responses"][7] = json!({"throw":"Live couldn't take it back"});
+        let bench = Bench::new(&case, "failed-tap", folder.path()).await;
+        let heard = bench
+            .rendering
+            .hear_in_set(
+                &HearRequest { tracks: vec!["Fixture Bass".into()], from_beat: Some(8.), beats: Some(2.), ..Default::default() },
+                Signal::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(heard.contains("Kumi Ears") && heard.contains("Fixture Bass"), "{heard}");
+        assert_eq!(bench.endpoint.calls.get(), case["calls"].as_array().unwrap().len());
+    });
+}
+
+/// A record pass can fail while setting up, before it ever gets to record. Its recovery
+/// notice must survive that error and the journal must still identify any tracks left behind.
+#[test]
+fn a_failed_recording_setup_says_which_tracks_live_would_not_take_back() {
+    on_a_paused_clock(async {
+        let folder = tempfile::tempdir().unwrap();
+        let mut case = goal_case(folder.path(), "scratch-undo-refused", "failed-record");
+        let playing = goal_case(folder.path(), "ears-hear-device-left", "failed-record");
+        for key in ["calls", "responses"] {
+            let mut part = vec![playing[key][0].clone()];
+            part.extend_from_slice(&case[key].as_array().unwrap()[..7]);
+            part.extend_from_slice(&case[key].as_array().unwrap()[33..]);
+            case[key] = json!(part);
+        }
+        case["responses"][7] = json!({"throw":"The input is gone"});
+        let bench = Bench::new(&case, "failed-record", folder.path()).await;
+        let heard = bench
+            .rendering
+            .hear_in_set(
+                &HearRequest {
+                    tracks: vec!["Fixture Bass".into(), "Fixture Drums".into()],
+                    from_beat: Some(8.),
+                    beats: Some(2.),
+                    ..Default::default()
+                },
+                Signal::new(),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(heard.contains("set_routing"), "{heard}");
+        let tag = bench.endpoint.tag.borrow().clone();
+        let scratch = [format!("Kumi · render 1 {tag}"), format!("Kumi · render 2 {tag}")];
+        assert!(scratch.iter().all(|name| heard.contains(name)), "{heard}");
+        let journal: Value = serde_json::from_slice(&std::fs::read(folder.path().join("restore.json")).unwrap()).unwrap();
+        assert_eq!(journal["scratch"], json!(scratch));
+    });
+}
+
 /// (#789) The same in a pass Kumi Ears hears.
 #[test]
 fn an_ears_pass_goes_by_the_tempo_its_rig_opened_with_when_a_look_lost_it() {
     on_a_paused_clock(async {
         let folder = tempfile::tempdir().unwrap();
-        let case = goal_case(folder.path(), "goal-ears-held", "goal-ear");
+        let mut case = goal_case(folder.path(), "goal-ears-held", "goal-ear");
+        for name in ["live_undo_step_begin", "live_undo_step_end"] {
+            case["tools"].as_array_mut().unwrap().push(json!({"name":name,"inputSchema":{"type":"object"}}));
+        }
         let bench = Bench::new(&case, "goal-ear", folder.path()).await;
         let mut goal = None;
         bench.run(&mut goal, &case["operations"][0], Signal::new()).await.unwrap();

@@ -3,7 +3,10 @@
 use async_trait::async_trait;
 use futures::FutureExt;
 use kumi_agent::{
-    core::{context::HostPolicy, contracts::Integration},
+    core::{
+        context::HostPolicy,
+        contracts::{Integration, ObserveHints},
+    },
     mcp::{
         client::{McpEndpoint, StderrStatus},
         types::{CallToolResult, Implementation, ListToolsResult},
@@ -19,9 +22,9 @@ use std::{cell::RefCell, rc::Rc};
 const WRITING: [&str; 5] = ["live_data_preview", "live_data_apply", "live_mixer_preview", "live_mixer_apply", "live_run_python"];
 
 /// A saved Set whose project and tracks hold no Kumi ids, recording every call.
-struct Live {
-    file: String,
-    calls: RefCell<Vec<(String, JsonObject)>>,
+pub(super) struct Live {
+    pub(super) file: String,
+    pub(super) calls: RefCell<Vec<(String, JsonObject)>>,
 }
 fn reply(body: Value) -> CallToolResult {
     serde_json::from_value(json!({"content":[{"type":"text","text":stringify(&body)}],"structuredContent":body})).unwrap()
@@ -64,7 +67,14 @@ impl McpEndpoint for Live {
                     .collect(),
             ),
             ("live_discover", Some("return-track")) => page("return-track", vec![]),
-            ("live_discover", Some("main-track")) => page("main-track", vec![json!({"ref":"7:main_track:0","objectIdentity":"main"})]),
+            ("live_discover", Some("main-track")) => page("main-track", vec![json!({"ref":"7:track:2","name":"Main","kind":"main","objectIdentity":"main"})]),
+            ("live_discover", Some("device")) if args["fields"].as_array().unwrap().contains(&json!("deviceType")) => page("device", vec![
+                json!({"ref":"7:device:0:0","parentRef":"7:track:0","name":"Rack","className":"InstrumentGroupDevice","chainList":[{"ref":"7:chain:0:0:1","name":"Voice"}]}),
+                json!({"ref":"7:device:0:0:1:0","parentRef":"7:chain:0:0:1","name":"Tone","className":"AuPluginDevice","enabled":false,"objectIdentity":"not-a-durable-id"}),
+            ]),
+            ("live_discover", Some("parameter")) if args["parent"]=="7:device:0:0:1:0"=>page("parameter", vec![
+                json!({"ref":"7:parameter:7:device:0:0:1:0:1","parentRef":"7:device:0:0:1:0","name":"Side width","displayValue":"42 %","value":0.42,"private":"ignored"}),
+            ]),
             ("live_discover", Some(kind)) => page(kind, vec![]),
             ("live_data_read", _) => reply(json!({"key":args["key"],"value":null})),
             ("live_data_preview", _) => reply(json!({"transactionId":"data_1"})),
@@ -89,7 +99,7 @@ impl McpEndpoint for Live {
 
 /// One look at the Set through Live's integration under `policy`, once what it started in the background (the
 /// tracks' id pass, which reads Main last) has finished: the observation, and every call Live received.
-async fn look(policy: HostPolicy) -> (kumi_agent::core::contracts::Observation, String, Vec<(String, JsonObject)>) {
+async fn look(policy: HostPolicy, read_only: bool) -> (kumi_agent::core::contracts::Observation, String, Vec<(String, JsonObject)>) {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("Song.als").to_string_lossy().into_owned();
     std::fs::write(&file, b"").unwrap();
@@ -104,7 +114,7 @@ async fn look(policy: HostPolicy) -> (kumi_agent::core::contracts::Observation, 
     }));
     let integration = Ableton::new(options);
     integration.start(Signal::new()).await.unwrap();
-    let observation = integration.observe(Signal::new(), None).await.unwrap();
+    let observation = integration.observe(Signal::new(), Some(ObserveHints { read_only, ..Default::default() })).await.unwrap();
     for _ in 0..500 {
         if live.calls.borrow().iter().any(|(_, args)| args.get("kind") == Some(&json!("main-track"))) {
             break;
@@ -126,7 +136,7 @@ async fn a_host_that_keeps_nothing_in_the_set_looks_at_it_without_writing_and_st
         .run_until(async {
             let home = tempfile::tempdir().unwrap();
             let policy = HostPolicy::plugin(home.path().join("listen"), home.path().join("quarantine"), home.path().to_path_buf());
-            let (observation, file, calls) = look(policy).await;
+            let (observation, file, calls) = look(policy, false).await;
             let identity = observation.identity.expect("the saved Set has a project");
             assert_eq!(identity.id.as_deref(), Some(project_id_of(&file).as_str()), "the project its path gives");
             assert_eq!(observation.project.map(|p| p.id), Some(project_id_of(&file)));
@@ -143,7 +153,10 @@ async fn a_host_that_keeps_nothing_in_the_set_looks_at_it_without_writing_and_st
 async fn a_standalone_look_at_the_same_set_keeps_its_project_inside_it() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (observation, file, calls) = look(HostPolicy::standalone()).await;
+            let (passive, path, calls) = look(HostPolicy::standalone(), true).await;
+            assert_eq!(passive.project.unwrap().id, project_id_of(&path));
+            assert!(calls.iter().all(|(name, _)| !WRITING.contains(&name.as_str())), "the read-only look must not stamp the Set");
+            let (observation, file, calls) = look(HostPolicy::standalone(), false).await;
             assert_eq!(observation.identity.and_then(|i| i.id), Some(project_id_of(&file)));
             let kept = calls.iter().find(|(name, args)| name == "live_data_preview" && args.get("key") == Some(&json!("kumi.project")));
             assert_eq!(kept.expect("the project's id is written into the Set").1["value"], json!(project_id_of(&file)));

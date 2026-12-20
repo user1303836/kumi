@@ -299,43 +299,73 @@ impl LiveRenderer {
             });
         }
         let mut steps = vec![];
-        let result: Result<(),RuntimeError> = self.history.quietly(Some(&mut steps),async {
-            if rig.clips {
-                let end = if self.connection().has("live_song_state") {
-                    let song=self.connection().call("live_song_state",JsonObject::new(),signal.clone()).await?;
-                    super::super::context::payload(&song)?.get("songLength").and_then(Value::as_f64).unwrap_or(0.)
-                } else {0.};
-                let meter=self.observer.beats_per_bar.get();rig.from=((end/meter).ceil()+2.)*meter;
-                let mut longest: f64=0.;
-                for index in 0..rig.sources.len() {
-                    let track=rig.sources[index].track.clone();let clip=rig.sources[index].clip.clone();
-                    let (length,scene)=self.copy_clip(&mut rig,&track,clip.as_deref(),signal.clone()).await?;
-                    rig.sources[index].scene=scene;longest=if length.is_nan() || longest.is_nan() {f64::NAN} else {longest.max(length)};
+        let result: Result<(), RuntimeError> = self
+            .history
+            .quietly(Some(&mut steps), async {
+                if rig.clips {
+                    let end = if self.connection().has("live_song_state") {
+                        let song = self.connection().call("live_song_state", JsonObject::new(), signal.clone()).await?;
+                        super::super::context::payload(&song)?.get("songLength").and_then(Value::as_f64).unwrap_or(0.)
+                    } else {
+                        0.
+                    };
+                    let meter = self.observer.beats_per_bar.get();
+                    rig.from = ((end / meter).ceil() + 2.) * meter;
+                    let mut longest: f64 = 0.;
+                    for index in 0..rig.sources.len() {
+                        let track = rig.sources[index].track.clone();
+                        let clip = rig.sources[index].clip.clone();
+                        let (length, scene) = self.copy_clip(&mut rig, &track, clip.as_deref(), signal.clone()).await?;
+                        rig.sources[index].scene = scene;
+                        longest = if length.is_nan() || longest.is_nan() { f64::NAN } else { longest.max(length) };
+                    }
+                    rig.beats = beats.unwrap_or_else(|| 32_f64.min(if longest == 0. || longest.is_nan() { 8. } else { longest }));
                 }
-                rig.beats=beats.unwrap_or_else(||32_f64.min(if longest==0. || longest.is_nan() {8.} else {longest}));
-            }
-            if let Some(link)=link {
-                rig.ears=Some(RigEars{link,taps:IndexMap::new(),before_main:None});
-                if let Err(error)=self.place_taps(&mut rig,signal.clone()).await {
+                if let Some(link) = link {
+                    rig.ears = Some(RigEars { link, taps: IndexMap::new(), before_main: None });
+                    // quietly publishes step ids only when it returns. Even a tap that never
+                    // checked in can have been loaded. Take all of them back before recording.
+                    let mut taps = vec![];
+                    let placed = self.history.quietly(Some(&mut taps), self.place_taps(&mut rig, signal.clone())).await;
+                    rig.steps.extend(taps);
+                    let Err(error) = placed else { return Ok(()) };
                     signal.check()?;
                     if std::env::var("KUMI_TIMING").is_ok_and(|s| !s.is_empty()) {
                         eprintln!("[ears] not placed{}: {}", if error.silent { " (the device didn't start)" } else { "" }, error.error);
                     }
-                    // Quiet steps have not been copied out until this scope ends; removeTaps needs them now.
-                    // The history's current quiet list is retained as well, matching source nested undo bookkeeping.
-                    self.remove_taps(&mut rig).await;
-                    if error.silent { self.ears_refused.set(true);rig.notes.push("Kumi's listening device didn't start in this Live (it needs Max for Live), so Kumi records to listen instead.".into()); }
-                    if shared {return Err(error.error);}
-                    if self.restricted() {return Err(observation(EARS_MISSING));}
-                    rig.ears=None;
-                    self.add_scratch(&rig.sources,signal.clone()).await?;
+                    if shared {
+                        return Err(error.error);
+                    }
+                    if self.restricted() {
+                        return Err(observation(EARS_MISSING));
+                    }
+                    if !self.remove_taps(&mut rig).await {
+                        return Err(observation("Kumi couldn't remove all its listening devices. It stopped before recording."));
+                    }
+                    if error.silent {
+                        self.ears_refused.set(true);
+                        rig.notes.push(
+                            "Kumi's listening device didn't start in this Live (it needs Max for Live), so Kumi records to listen instead."
+                                .into(),
+                        );
+                    }
+                    rig.ears = None;
                 }
-            } else { self.add_scratch(&rig.sources,signal.clone()).await?; }
-            Ok(())
-        }).await;
-        rig.steps.extend(steps);
+                signal.check()?;
+                // A routing failure can leave render tracks behind before the first pass.
+                self.note_render(&mut rig);
+                self.add_scratch(&rig.sources, signal.clone()).await?;
+                Ok(())
+            })
+            .await;
+        // Copies came first, then either taps or recording tracks. Undo in reverse order.
+        steps.append(&mut rig.steps);
+        rig.steps = steps;
         if let Err(error) = result {
             self.close_rig(&mut rig).await;
+            if !rig.notes.is_empty() && !signal.is_cancelled() {
+                return Err(observation(format!("{} {}", rig.notes.join(" "), error)));
+            }
             return Err(error);
         }
         Ok(rig)
@@ -437,22 +467,22 @@ impl LiveRenderer {
     }
     /// Takes back one of Kumi's own steps (a listening device, an earlier best take) and forgets it. One Live won't
     /// take back stays in the history, and the producer hears what's left in their Set.
-    pub(super) async fn take_back(&self, id: &str, signal: Signal, discard: bool) {
+    pub(super) async fn take_back(&self, id: &str, signal: Signal, discard: bool) -> Option<String> {
         let title = self.history.entries.borrow().get(id).map(|entry| entry.borrow().record.title.clone());
         match self.history.undo(id, signal, discard).await {
             Ok(undone) if !undone.is_error => {
                 self.history.entries.borrow_mut().shift_remove(id);
+                None
             }
             failed => {
                 let why = failed.map(|undone| undone.text).unwrap_or_else(|error| error.to_string());
-                self.tell(
-                    &format!(
-                        "Couldn't take back “{}” ({}); check it in Live.",
-                        title.unwrap_or_else(|| "a step of Kumi's".into()),
-                        kumi_common::js::string::head(&why, 200)
-                    ),
-                    None,
+                let message = format!(
+                    "Couldn't take back “{}” ({}). Check it in Live before saving.",
+                    title.unwrap_or_else(|| "a step of Kumi's".into()),
+                    kumi_common::js::string::head(&why, 200)
                 );
+                self.tell(&message, None);
+                Some(message)
             }
         }
     }
@@ -478,12 +508,17 @@ impl LiveRenderer {
             }
         }
         let mut scratch_left = false;
+        let before_cleanup = rig.notes.len();
         // The tap first on Main goes by its identity, not by undoing its move and its load.
         self.remove_before_main(rig, cleanup.clone()).await;
         self.history
             .quietly(None, async {
                 for id in rig.steps.iter().rev() {
                     let entry = self.history.entries.borrow().get(id).map(|entry| entry.borrow().record.clone());
+                    if let Some(record) = entry.as_ref().filter(|record| record.state == ChangeState::Unsure) {
+                        scratch_left |= record.family == ChangeFamily::Structure;
+                        rig.notes.push(format!("Check “{}” in Live before saving. Kumi couldn't verify its state.", record.title));
+                    }
                     let Some(record) = entry.filter(|record| {
                         record.state == ChangeState::Applied
                             && !(record.family != ChangeFamily::Structure
@@ -530,12 +565,19 @@ impl LiveRenderer {
                     if let Some(looped) = rig.transport.looped {
                         args.insert("loopEnabled".into(), json!(looped));
                     }
-                    let _ = (self.step)("set_transport".into(), args, cleanup).await;
+                    if (self.step)("set_transport".into(), args, cleanup).await.is_err() {
+                        rig.notes.push("Kumi couldn't restore the original transport settings.".into());
+                    }
                 }
             })
             .await;
-        if std::mem::take(&mut rig.noted) {
+        if scratch_left {
+            rig.notes.push(format!("Check these render tracks before saving: {}.", scratch.join(", ")));
+        } else if std::mem::take(&mut rig.noted) {
             self.clear_restore();
+        }
+        if rig.notes.len() > before_cleanup {
+            self.tell(rig.notes[before_cleanup..].join(" "), None);
         }
         // The record pass's recordings stay in the project after its render tracks go: Kumi read copies, so they go
         // too. A render track Live kept still plays its clips, so then they stay.

@@ -11669,6 +11669,10 @@ class OneObjectChangeTests(unittest.TestCase):
                 _, digesting = self.counted(lambda: _authority_state_digest(mapper, args, "mixer.set"))
                 _, changing = self.counted(lambda: mapper.invoke("mixer.set", args, "transaction-one-mixer"))
                 read, reading = self.counted(lambda: self.one(mapper, "track", track, ["ref", "objectIdentity", "name", "kind", "mixer"]))
+                for fields in (["routing"], ["mixer", "routing", "monitoringState", "groupTrackRef"]):
+                    row = self.one(mapper, "track", track, fields)[0]
+                    self.assertEqual(row["routing"], whole["routing"], "studies can read routing without clips or devices")
+                    if "mixer" in fields: self.assertEqual(row["mixer"], read[0]["mixer"])
             self.assertEqual(mapper.song.tracks[10].mixer_device.volume.value, 0.4)
             self.assertEqual(read, [{"ref": track, "parentRef": whole["parentRef"], "objectIdentity": whole["objectIdentity"], "name": whole["name"], "kind": "regular", "mixer": mapper._whole_track_row(10)["mixer"]}], "the mixer row a whole row has")
             costs.append((digesting, changing, reading))

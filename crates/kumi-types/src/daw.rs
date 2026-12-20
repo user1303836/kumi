@@ -265,7 +265,7 @@ macro_rules! live_word {
         "a Limiter"
     };
     (listen_method) => {
-        "Kumi listens in Live directly, after each track's devices: while Live plays, to what's playing now (seconds, 8 by default); while it's stopped, by playing the loop or from the playhead (or from_beat and beats), which the producer hears too. No recording or bouncing first."
+        "Kumi listens in Live directly, after each track's devices: while Live plays, to what's playing now (seconds, 8 by default); while it's stopped, by playing the loop or from the playhead (or from_beat and beats), which the producer hears too. Capturing a track or mix can add Kumi Ears devices or temporary recording tracks. Never do that for a read-only request, even with permission to play."
     };
     (write_notes_tool) => {
         "write_midi_clip"
