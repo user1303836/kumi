@@ -14,16 +14,16 @@
                                                                 │                                  │
                     Kumi can see Night Drive.                   │                                  │
                                                                 ├─ NOW ────────────────────────────┤
-                               Try                              ├─ HISTORY ────────────────────────┤
+                       Try · click to edit                      ├─ HISTORY ────────────────────────┤
                      “What's on this track?”                    │ Nothing changed yet              │
                      “Set the tempo to 124”                     │                                  │
                “Why might my low end sound muddy?”              │                                  │
                                                                 │                                  │
-   Kumi keeps each project's conversations: /conversations go…  │                                  │
+                 /conversations opens past chats                │                                  │
                                                                 │                                  │
                                                                 │                                  │
                                                                 │                                  │
-                                                                │                                  │
+          f1 help   f2 settings   / commands   @ tracks         │                                  │
                                                                 │                                  │
 ╭───────────────────────────────────────────── enter to send ─╮ │                                  │
 ╰─ Ask Kumi about your project                               ─╯ ╰──────────────────────────────────╯

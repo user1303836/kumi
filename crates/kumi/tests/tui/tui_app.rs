@@ -40,6 +40,63 @@ case!(startup_restore, async {
         .ends_with(&format!("{}Kumi closed. Each Set's conversation continues next time.\n", kumi::tui::tty::RESTORE)));
     h.close().await;
 });
+case!(the_welcome_screen_offers_shortcuts_and_editable_examples_without_submitting, async {
+    let copied = Rc::new(std::cell::RefCell::new(String::new()));
+    let copy = copied.clone();
+    let h = Harness::with(120, 36, Rc::new(Control::default()), move |o| {
+        o.keys = Some(Ok(json!({"app.settings":"f8"})));
+        o.copy = Some(Rc::new(move |text| {
+            *copy.borrow_mut() = text.into();
+            true
+        }));
+    });
+    h.start().await;
+    h.connect();
+    let target = |what: &str| {
+        let lines = h.screen();
+        let row = lines.iter().position(|line| line.contains(what)).unwrap_or_else(|| panic!("{what}\n{}", lines.join("\n")));
+        click(&lines, row, what)
+    };
+    h.resize(24, 8);
+    h.wait_for("f1 help f8 settings").await;
+    let lines = h.screen();
+    assert!(lines[1].contains("f1 help"), "{}", lines.join("\n"));
+    h.type_text("\x1b[<0;5;3M\x1b[<0;5;3m").await;
+    assert!(!has(&h.screen(), "ctrl+f find"));
+    h.type_text(&target("f1 help")).await;
+    h.wait_for("ctrl+f find").await;
+    h.escape().await;
+    for rows in 12..=14 {
+        h.resize(80, rows);
+        h.wait_for("What's on this track?").await;
+    }
+    h.resize(120, 36);
+    h.wait_for("f8 settings").await;
+    h.type_text(&target("f8 settings")).await;
+    h.wait_for("Theme").await;
+    h.escape().await;
+    h.type_text(&target("/ commands")).await;
+    h.wait_for("/refresh").await;
+    h.escape().await;
+    h.type_text("\x7f").await;
+    h.wait_for("click to edit").await;
+    let lines = h.screen();
+    let y = lines.iter().position(|line| line.contains("What's on this track")).unwrap();
+    let x = lines[y].find("What's").unwrap();
+    let x = lines[y][..x].chars().count() + 1;
+    let row = y + 1;
+    h.type_text(&format!("\x1b[<0;{x};{row}M\x1b[<32;{};{row}M\x1b[<0;{};{row}m", x + 8, x + 8)).await;
+    assert!(copied.borrow().contains("What's"));
+    h.has("Ask Kumi about your Set");
+    h.type_text(&target("Set the tempo")).await;
+    h.wait_until_hidden("click to edit").await;
+    assert!(!h.calls().iter().any(|call| call.starts_with("submit:")));
+    h.type_text(" unwanted\x1f").await;
+    h.type_text(&target("What's on this track")).await;
+    h.type_text(" for the intro\r").await;
+    h.wait_for_call("submit:Set the tempo to 124 for the intro").await;
+    h.close().await;
+});
 // A DAW Kumi only reads (SoundCraft's): the welcome suggests a question, never a change Kumi can't make there.
 case!(a_daw_kumi_only_reads_is_offered_questions_not_changes, async {
     let control = Rc::new(Control::default());

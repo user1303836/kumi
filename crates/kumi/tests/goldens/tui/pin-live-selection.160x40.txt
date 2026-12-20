@@ -19,7 +19,7 @@
                                                                                                                   │                                            │
                                              Kumi can see Night Drive.                                            │                                            │
                                                                                                                   │                                            │
-                                                        Try                                                       ├─ HISTORY ──────────────────────────────────┤
+                                                Try · click to edit                                               ├─ HISTORY ──────────────────────────────────┤
                                               “What's on this track?”                                             │ Nothing changed yet                        │
                                               “Set the tempo to 124”                                              │                                            │
                                         “Why might my low end sound muddy?”                                       │                                            │
@@ -32,7 +32,7 @@
                                                                                                                   │                                            │
                                                                                                                   │                                            │
                                                                                                                   │                                            │
-                                                                                                                  │                                            │
+                                   f1 help   f2 settings   / commands   @ tracks                                  │                                            │
    ▬  Bass › Bass  ×                                                                                              │                                            │
                                                                                                                   │                                            │
 ╭─────────────────────────────────────────────────────────────────────────────────────────────── enter to send ─╮ │                                            │

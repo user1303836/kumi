@@ -19,7 +19,7 @@
                      “Set the tempo to 124”                     │   −6 dB                          │
                “Why might my low end sound muddy?”              │   Drums → Reverb                 │
                                                                 │     █████▏─ Volume −12 dB → −6 … │
-   Kumi keeps each project's conversations: /conversations go…  │     Taps post-fader → pre-fader  │
+                 /conversations opens past chats                │     Taps post-fader → pre-fader  │
                                                                 │                                  │
                                                                 │                                  │
                                                                 │                                  │

@@ -19,7 +19,7 @@
                      “Set the tempo to 124”                     │   on “Bass”                      │
                “Why might my low end sound muddy?”              │    00 --- .. .. .. .. ....       │
                                                                 │     → C-4 01 80 .. .. 0A10       │
-   Kumi keeps each song's conversations: /conversations goes …  │    08 E-4 01 40 .. ..            │
+                 /conversations opens past chats                │    08 E-4 01 40 .. ..            │
                                                                 │     → OFF .. .. .. ..            │
                                                                 │    12 --- .. .. .. ..            │
                                                                 │     → G-4 01 60 .. ..            │

@@ -35,6 +35,7 @@ mod take_back;
 mod theme;
 mod toast;
 mod usage;
+mod welcome;
 
 use super::{
     alerts::{self, ProgramState, StatusReport, TerminalProfile},
@@ -405,6 +406,7 @@ struct OwnBody {
 }
 /// A click is completed on release. Dragging across the same row still selects text.
 enum PressedRow {
+    Welcome(welcome::Action),
     Completion(complete::Insert),
     Choice(Weak<RefCell<Picker>>, String),
 }
@@ -491,6 +493,7 @@ struct State {
     page: i32,
     menu_window: Option<complete::MenuWindow>,
     row_press: Option<(i32, i32, PressedRow)>,
+    welcome: Vec<(Rect, welcome::Action)>,
     menu_index: usize,
     menu_dismissed: bool,
     /// The box's words when ↑↓ last chose in the `/` menu: a command found only by the words of what it does runs on
@@ -784,6 +787,7 @@ impl State {
             page: 10,
             menu_window: None,
             row_press: None,
+            welcome: vec![],
             menu_index: 0,
             menu_dismissed: false,
             menu_chosen: None,

@@ -11,7 +11,6 @@
                                                                                                                   │                                            │
                                                                                                                   │                                            │
                                                                                                                   │                                            │
-                                                                                                                  │                                            │
                                           ██                          ▀▀                                          │                                            │
                                           ██ ▄█▀  ██  ██  ██▀▀██▀▀█▄  ██                                          │                                            │
                                           ██▀█▄   ██  ██  ██  ██  ██  ██                                          │                                            │
@@ -19,8 +18,9 @@
                                                                                                                   │                                            │
                                           ░▒▓████████████████████████▓▒░                                          │                                            │
                                                                                                                   │                                            │
-                                          Ask anything about production.                                          ├─ HISTORY ──────────────────────────────────┤
-                                                                                                                  │ Nothing changed yet                        │
+                                          Ask anything about production.                                          │                                            │
+                                                                                                                  ├─ HISTORY ──────────────────────────────────┤
+                                                Try · click to edit                                               │ Nothing changed yet                        │
                                          “How do I make my kick punchier?”                                        │                                            │
                                                                                                                   │                                            │
                        Kumi keeps each Set's conversations: /conversations goes back to one.                      │                                            │
@@ -33,7 +33,7 @@
                                                                                                                   │                                            │
                                                                                                                   │                                            │
                                                                                                                   │                                            │
-                                                                                                                  │                                            │
+                                        f1 help   f2 settings   / commands                                        │                                            │
                                                                                                                   │                                            │
 ╭─────────────────────────────────────────────────────────────────────────────────────────────── enter to send ─╮ │                                            │
 ╰─ Ask Kumi anything                                                                                           ─╯ ╰────────────────────────────────────────────╯

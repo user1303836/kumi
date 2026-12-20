@@ -19,7 +19,7 @@
                      “Set the tempo to 124”                     │   “Kick”                         │
                “Why might my low end sound muddy?”              │   █─▏──── Freq-Band 1 220.0 Hz … │
                                                                 │   ███─▏── Gain-Band 1 0.0 dB → … │
-   Kumi keeps each project's conversations: /conversations go…  │   █████── BW-Band 2 1.00 → 3.00  │
+                 /conversations opens past chats                │   █████── BW-Band 2 1.00 → 3.00  │
                                                                 │                                  │
                                                                 │                                  │
                                                                 │                                  │

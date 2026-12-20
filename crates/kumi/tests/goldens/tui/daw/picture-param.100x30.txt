@@ -19,7 +19,7 @@
                      “Set the tempo to 124”                     │   −6.021 dB                      │
                “Why might my low end sound muddy?”              │   █─▏──── Gain 0.000 dB → −6.02… │
                                                                 │                                  │
-   Kumi keeps each song's conversations: /conversations goes …  │                                  │
+                 /conversations opens past chats                │                                  │
                                                                 │                                  │
                                                                 │                                  │
                                                                 │                                  │

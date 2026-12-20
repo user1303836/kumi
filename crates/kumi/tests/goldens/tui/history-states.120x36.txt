@@ -17,7 +17,7 @@
                                                                                 │                                      │
                             Kumi can see Night Drive.                           │                                      │
                                                                                 │                                      │
-                                       Try                                      ├─ HISTORY 8 ──────────────────────────┤
+                               Try · click to edit                              ├─ HISTORY 8 ──────────────────────────┤
                              “What's on this track?”                            │ ♪ Listened to the drop         heard │
                              “Set the tempo to 124”                             │ ♪ Tried 3 pads against the       82% │
                        “Why might my low end sound muddy?”                      │   reference                          │
@@ -29,7 +29,7 @@
                                                                                 │ ■ Bass width 100% → 140%, with  undo │
                                                                                 │   the low end kept mono below 120 H… │
                                                                                 │ ✓ Tempo 120 → 124 BPM           undo │
-                                                                                │                                      │
+                  f1 help   f2 settings   / commands   @ tracks                 │                                      │
                                                                                 │                                      │
 ╭───────────────────────────────────────────────────────────── enter to send ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯
