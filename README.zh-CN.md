@@ -46,7 +46,7 @@ irm https://github.com/user1303836/kumi/releases/latest/download/install.ps1 | i
 >
 > Kumi 工作时，按 Tab 可将后续消息和附件一起排队，单击等待中的消息可以编辑它，按 Esc 可停止当前任务。
 >
-> 按 F1 打开帮助，按 Ctrl-F 搜索帮助内容，按 F2 打开设置，按 F3 查看附件。草稿会保留。按 Ctrl-R 搜索历史消息，用 ↑↓ 浏览结果。在 `/model` 等列表中，输入文字可筛选，单击可高亮一行，按 Enter 确认。
+> 按 F1 打开帮助，按 Ctrl-F 搜索帮助内容，按 F2 打开并搜索设置，按 F3 查看附件。草稿会保留。按 Ctrl-R 搜索历史消息，用 ↑↓ 浏览结果。在 `/model` 等列表中，输入文字可筛选，单击可高亮一行，按 Enter 确认。
 
 ## 你可以让 Kumi 做什么
 
