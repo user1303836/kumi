@@ -753,6 +753,23 @@ case!(a_held_paste_keeps_its_chip_wherever_it_goes, async {
     h.emit(serde_json::json!({"type":"steer","text":meter}));
     h.has("[pasted 41 lines] peak 1: the meter read hot");
     assert!(!has(&h.screen(), "peak 2"));
+    // The session can deliver a queued message before the screen gets its acknowledgement.
+    // It belongs in the conversation once, as its chip, even when the kernel cleaned the paste.
+    c.steer_echo.set(true);
+    for (start, prefix) in [("level", "steer:level"), ("rms\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}", "steer:rms")] {
+        let levels = meter.replace("peak", start);
+        h.type_text(&format!("\x1b[200~{levels}\x1b[201~")).await;
+        h.type_text("\r").await;
+        assert!(!has(&h.screen(), "38: the meter read hot"), "the paste was expanded before the acknowledgement");
+        assert_eq!(h.calls().iter().filter(|call| call.starts_with(prefix)).count(), 1, "{start}");
+    }
+    h.emit(serde_json::json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":900}));
+    h.emit(serde_json::json!({"type":"state","state":"idle"}));
+    tokio::task::yield_now().await;
+    assert!(
+        !h.calls().iter().any(|call| call.starts_with("submit:level") || call.starts_with("submit:rms")),
+        "a delivered steer started a second request"
+    );
     h.close().await;
 });
 

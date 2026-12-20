@@ -312,7 +312,13 @@ struct Naming {
     asked: u64,
     rows: Vec<kumi_agent::core::references::Candidate>,
 }
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Waiting,
+    Asked,
+    Accepted,
+}
+
 struct Held {
     /// What the session gets: each chip's whole paste in its place.
     text: String,
@@ -321,9 +327,8 @@ struct Held {
     /// The words as the box held them, to come back there as they were, chips and all.
     words: Composed,
     when: &'static str,
-    taken: bool,
-    /// Sent to the answer under way, and not answered yet: the events before the answer don't send it again.
-    asked: bool,
+    /// An acknowledgement can arrive after other entries (or this one) left the queue.
+    delivery: Rc<Cell<Delivery>>,
 }
 #[derive(Clone)]
 struct Pin {

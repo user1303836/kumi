@@ -659,7 +659,7 @@ impl TuiApp {
             // With nothing waiting, alt+↑ is ↑.
             "composer.take-back-waiting" => {
                 let mut state = self.0.state.borrow_mut();
-                let Some(at) = state.held.iter().rposition(|h| !h.taken) else { return false };
+                let Some(at) = state.held.iter().rposition(|h| h.delivery.get() == Delivery::Waiting) else { return false };
                 let item = state.held.remove(at);
                 state.editor.put_back(&[item.words]);
                 state.recall = None;
