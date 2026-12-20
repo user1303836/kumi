@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use kumi_agent::core::{
     refs::RefScheme,
     variations::{
-        backend::{Rendered, RestoreTake, Rewritten, Room, Source, Undroppable, VariationsBackend, Words},
+        backend::{ReadTake, Rendered, RestoreTake, Rewritten, Room, Source, Undroppable, VariationsBackend, Words},
         heard::{heard_of, Heard},
         tool::{names, names_to_find},
         Rng, TakeSet, TakeState,
@@ -758,7 +758,7 @@ impl<S: RefScheme + 'static> VariationsBackend for RenoiseBackend<S> {
         Ok(found)
     }
 
-    async fn current(&self, set: &RenoiseSet, row: &Value, signal: &Signal) -> Result<Lines, String> {
+    async fn current(&self, set: &RenoiseSet, row: &Value, signal: &Signal) -> Result<ReadTake<Lines>, String> {
         let reference = row.get("ref").and_then(Value::as_str).ok_or("the take wasn't found")?;
         // (by where the takes went: a range's takes may be phrases)
         match (&set.source.data.placement, &set.source.data.kind) {
@@ -767,13 +767,13 @@ impl<S: RefScheme + 'static> VariationsBackend for RenoiseBackend<S> {
                 let rows =
                     self.rows(json!({"kind": "line", "parent": reference, "track": track, "hidden": true, "limit": 200}), signal).await?;
                 let lpb = set.source.material.as_ref().map_or(4, |material| material.lpb);
-                Ok(Lines::from_rows(&rows, *first, *last, lpb))
+                Ok(ReadTake { material: Lines::from_rows(&rows, *first, *last, lpb), other_edits: false })
             }
             _ => {
                 let rows = self.rows(json!({"kind": "line", "parent": reference, "hidden": true, "limit": 200}), signal).await?;
                 let lines = row.get("lines").and_then(Value::as_u64).unwrap_or(16) as u32;
                 let lpb = row.get("lpb").and_then(Value::as_u64).unwrap_or(4) as u32;
-                Ok(Lines::from_rows(&rows, 0, lines.max(1) - 1, lpb))
+                Ok(ReadTake { material: Lines::from_rows(&rows, 0, lines.max(1) - 1, lpb), other_edits: false })
             }
         }
     }

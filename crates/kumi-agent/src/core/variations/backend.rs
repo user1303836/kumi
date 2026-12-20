@@ -98,6 +98,13 @@ pub struct Room {
     pub words: String,
 }
 
+/// A read of a take can show edits outside the material Kumi knows how
+/// to write back, such as an extra muted note that never plays.
+pub struct ReadTake<M> {
+    pub material: M,
+    pub other_edits: bool,
+}
+
 /// A rewrite made: its change, and what the take holds instead of what was asked when only part went in (and why).
 pub type Rewritten<M> = (String, Option<(M, String)>);
 
@@ -199,7 +206,7 @@ pub trait VariationsBackend: Sized {
     async fn find(&self, set: &mut Set<Self>, numbers: &[usize], signal: &Signal) -> Result<Vec<Value>, String>;
 
     /// What a found take holds now.
-    async fn current(&self, set: &Set<Self>, row: &Value, signal: &Signal) -> Result<Self::Material, String>;
+    async fn current(&self, set: &Set<Self>, row: &Value, signal: &Signal) -> Result<ReadTake<Self::Material>, String>;
 
     /// The take `db` quieter, the rest of it as it is (REAPER's take volume, Renoise's volume column): how core turns down a
     /// take whose render clipped where the source's didn't, written with `rewrite` (#407). Why not when the DAW can't: core

@@ -1,7 +1,7 @@
 //! The variations tool against a fake DAW of sixteen steps, with no DAW at all: what core owns, the same for every backend
 //! (numbering across makes, keep, change, drop and "rest", the checks and their warnings, the sets kept across a restart,
 //! takes found again by their names, and when takes are rendered and drawn again).
-use super::backend::{Rendered, RestoreTake, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
+use super::backend::{ReadTake, Rendered, RestoreTake, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
 use super::heard::Heard;
 use super::tool::{names, Variations};
 use super::{Material, Rng};
@@ -252,14 +252,19 @@ impl VariationsBackend for Fake {
         Ok(rows)
     }
 
-    async fn current(&self, _: &Set<Self>, row: &Value, _: &Signal) -> Result<Steps, String> {
+    async fn current(&self, _: &Set<Self>, row: &Value, _: &Signal) -> Result<ReadTake<Steps>, String> {
         if self.0.unreadable.get() == Some(id_of(row)) {
             return Err("the DAW was busy".into());
         }
         if let Some(read) = row.get("read") {
-            return Ok(Steps(serde_json::from_value(read.clone()).unwrap()));
+            return Ok(ReadTake { material: Steps(serde_json::from_value(read.clone()).unwrap()), other_edits: false });
         }
-        self.0.takes.borrow().get(&id_of(row)).map(|(_, steps)| steps.clone()).ok_or("gone".into())
+        self.0
+            .takes
+            .borrow()
+            .get(&id_of(row))
+            .map(|(_, steps)| ReadTake { material: steps.clone(), other_edits: false })
+            .ok_or("gone".into())
     }
 
     async fn room(&self, _: &Set<Self>, _: &Signal) -> Result<Option<Room>, String> {

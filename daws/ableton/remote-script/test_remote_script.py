@@ -8088,6 +8088,12 @@ class DeferredLiveWriteTests(unittest.TestCase):
         self.assertIs(track.input_routing_type, mix)
         self.assertIs(track.output_routing_type, master)
         self.assertIs(mapper._capture_resampling_choice(track), mix)
+        song.master_track.name = "Resampling"
+        track.available_input_routing_types = [FakeRouteChoice("Resampling"), FakeRouteChoice("重新采样")]
+        with self.assertRaisesRegex(ValueError, "Resampling"):
+            mapper._capture_resampling_choice(track)
+        song.master_track.name = "Mix"
+        track.available_input_routing_types = [external, master, alias, mix, named_track]
         # A scratch track asking for the mix must never take a producer track of that name.
         with self.assertRaisesRegex(ValueError, "Resampling"):
             mapper.invoke("routing.set", self.routing_request(mapper, inputType="Resampling"))

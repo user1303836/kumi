@@ -12286,6 +12286,7 @@ class LiveObjectMapper:
     def _resampling_input(self, candidate: Any) -> bool:
         category = self._routing_category(candidate)
         if category is not None: return category == "resampling"
+        if self._input_is_main(candidate): return False
         owner = candidate.get("attached_object") if isinstance(candidate, dict) else self._read_attr(candidate, "attached_object")
         labels = [self._capture_route_label(candidate), getattr(candidate, "name", None), getattr(candidate, "display_name", None)]
         return owner is None and any(isinstance(label, str) and label.casefold() == "resampling" for label in labels)

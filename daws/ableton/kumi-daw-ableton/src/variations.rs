@@ -13,7 +13,7 @@ use super::notes::{clip_and_track, read_notes};
 use super::observation::Observer;
 use async_trait::async_trait;
 use kumi_agent::core::variations::{
-    backend::{Rendered, RestoreTake, Rewritten, Room, Source, Undroppable, VariationsBackend, Words},
+    backend::{ReadTake, Rendered, RestoreTake, Rewritten, Room, Source, Undroppable, VariationsBackend, Words},
     notes::{
         amount, anchors_in, foreign_classes, note_direction_ops, note_op, notes_apart, round, with_anchors, Note, NOTE_DIRECTIONS, NOTE_OPS,
     },
@@ -151,6 +151,34 @@ fn take_of(clip: &Value) -> Result<ClipTake, String> {
     let part = played(clip);
     let notes = clip.get("notes").and_then(Value::as_array).into_iter().flatten().filter_map(|row| played_note(row, part)).collect();
     Ok(ClipTake { notes, length: part.1 - part.0, anchors: Vec::new() })
+}
+
+/// Drawing from a source uses what plays. Replacing an existing take would
+/// delete the whole clip, including edits that never make it into those notes.
+fn read_take(clip: &Value) -> Result<ReadTake<ClipTake>, String> {
+    let material = take_of(clip)?;
+    if clip["isRecording"] == true || clip["isOverdubbing"] == true {
+        return Err("Live is recording into the clip".into());
+    }
+    let notes = clip["notes"].as_array().ok_or("Live didn't return the clip's notes")?;
+    let looped = &clip["loop"];
+    let differs = |value: &Value, expected: f64| value.as_f64().is_some_and(|v| (v - expected).abs() > 1e-6);
+    let other_edits = clip["hasEnvelopes"] == true
+        || clip["muted"] == true
+        || clip["hasGroove"] == true
+        || looped["looping"] == false
+        || differs(&looped["loopStart"], 0.)
+        || differs(&looped["startMarker"], 0.)
+        || differs(&looped["endMarker"], material.length)
+        || notes.len() != material.notes.len()
+        || notes.iter().any(|n| {
+            differs(&n["probability"], 1.)
+                || differs(&n["velocityDeviation"], 0.)
+                || differs(&n["releaseVelocity"], 64.)
+                || n["start"].as_f64().is_some_and(|start| start < 0.)
+                || n["velocity"].as_f64().is_some_and(|v| differs(&n["velocity"], v.round().clamp(1., 127.)))
+        });
+    Ok(ReadTake { material, other_edits })
 }
 
 /// A take's notes as write_midi_clip takes them.
@@ -529,13 +557,13 @@ impl VariationsBackend for LiveVariations {
         Ok(out)
     }
 
-    async fn current(&self, _set: &LiveSet, row: &Value, signal: &Signal) -> Result<ClipTake, String> {
+    async fn current(&self, _set: &LiveSet, row: &Value, signal: &Signal) -> Result<ReadTake<ClipTake>, String> {
         if let Some(read) = row.get("read").filter(|read| read.is_object()) {
-            return take_of(read);
+            return read_take(read);
         }
         let reference = row.get("ref").and_then(Value::as_str).ok_or("the take wasn't found")?;
         let read = self.clips(&[self.short(reference)], signal).await?;
-        take_of(read.values().next().ok_or("Kumi couldn't read the take")?)
+        read_take(read.values().next().ok_or("Kumi couldn't read the take")?)
     }
 
     async fn rewrite(
@@ -562,7 +590,7 @@ impl VariationsBackend for LiveVariations {
                 Ok((label, None))
             }
             // (the take is gone until its delete is undone: the request stops there)
-            Err((why, _)) => Err((format!("{why} (its clip was deleted first: undo_change {deleted} puts it back)"), true)),
+            Err((why, _)) => Err((format!("{why} (its clip was deleted first: {deleted}. Check HISTORY before continuing. If Kumi can't undo the deletion, use Live's Undo.)"), true)),
         }
     }
 
@@ -592,7 +620,18 @@ impl VariationsBackend for LiveVariations {
         let mut dropped = Vec::new();
         for (number, row) in rows {
             let clip = row.get("ref").and_then(Value::as_str).ok_or("a take without its clip")?;
-            match self.change("delete_clip", json!({"clipRef": self.short(clip)}), signal).await {
+            // Each deletion is a separate round trip. Compare the complete
+            // read, even for a named take, in case it changed after approval.
+            let short = self.short(clip);
+            let result = async {
+                let fresh = self.clips(std::slice::from_ref(&short), signal).await.map_err(|why| (why, true))?;
+                if fresh.get(&short).is_none_or(|now| now != &row["read"]) {
+                    return Err((format!("V{number} changed while dropping takes: left as it is"), true));
+                }
+                self.change("delete_clip", json!({"clipRef": short}), signal).await
+            }
+            .await;
+            match result {
                 Ok((id, _)) => {
                     ids.push(id);
                     dropped.push(format!("V{number}"));
@@ -600,7 +639,7 @@ impl VariationsBackend for LiveVariations {
                 Err((why, _)) if ids.is_empty() => return Err(why),
                 Err((why, _)) => {
                     return Err(format!(
-                        "{why} (dropped already: {} in {}; undo_change brings each back)",
+                        "{why} (dropped already: {} in {}. Check HISTORY for undo or use Live's Undo.)",
                         dropped.join(", "),
                         ids.join(", ")
                     ))
@@ -739,6 +778,34 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(digest_of(&read), digest_of(&written));
+        let original = clip(
+            json!([{"pitch":60,"start":0.,"duration":0.5,"velocity":100,"releaseVelocity":64.}]),
+            json!({"looping":true,"loopStart":0,"loopEnd":4,"endMarker":4}),
+        );
+        assert!(!read_take(&original).unwrap().other_edits);
+        for (field, value) in [("probability", 0.5), ("releaseVelocity", 10.), ("velocityDeviation", 3.), ("velocity", 100.5)] {
+            let mut edited = original.clone();
+            edited["notes"][0][field] = json!(value);
+            assert!(read_take(&edited).unwrap().other_edits, "{field}");
+        }
+        for note in [json!({"pitch":72,"start":4.,"duration":0.5}), json!({"pitch":72,"start":0.,"duration":0.5,"mute":true})] {
+            let mut edited = original.clone();
+            edited["notes"].as_array_mut().unwrap().push(note);
+            assert!(read_take(&edited).unwrap().other_edits);
+        }
+        for (path, value) in [("/loop/looping", json!(false)), ("/loop/endMarker", json!(2))] {
+            let mut edited = original.clone();
+            *edited.pointer_mut(path).unwrap() = value;
+            assert!(read_take(&edited).unwrap().other_edits);
+        }
+        for flag in ["hasEnvelopes", "muted", "hasGroove"] {
+            let mut edited = original.clone();
+            edited[flag] = json!(true);
+            assert!(read_take(&edited).unwrap().other_edits, "{flag}");
+        }
+        let mut edited = original;
+        edited["isRecording"] = json!(true);
+        assert!(read_take(&edited).is_err());
         let mut take = ClipTake { notes: vec![note(60, 3.99, 0.25)], length: 4., anchors: vec![] };
         let source = take.clone();
         let mut rng = Rng::new(1);

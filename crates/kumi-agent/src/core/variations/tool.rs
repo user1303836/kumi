@@ -3,7 +3,7 @@
 //! renders and hears takes before they're shown, and answers a line per take; the DAW's backend reads, writes, finds and renders.
 //! A plugin host's (CC-24) keeps its sets in its own folder and has its own rules: a preview draws the takes without writing,
 //! and its dispatch writes exactly the takes the preview drew, into empty places only, never over a take edited since.
-use super::backend::{found, gone, Recipe, RestoreTake, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
+use super::backend::{found, gone, ReadTake, Recipe, RestoreTake, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
 use super::heard::{db_text, Fault, Heard};
 use super::{
     bolder_or_milder, check, kept_name, roll, seed_of, take_name, Bounds, Material, Purpose, Rng, Take, TakeSet, TakeState, TRIES,
@@ -553,8 +553,8 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                 skipped.push(format!("Kumi can't find V{number} where it left it, nor by its name: left as it is"));
                 continue;
             }
-            let current = self.backend.current(&set, &row, signal).await?;
-            if self.backend.digest(&current) != set.take(number).expect("a picked take").digest {
+            let ReadTake { material: current, other_edits } = self.backend.current(&set, &row, signal).await?;
+            if other_edits || self.backend.digest(&current) != set.take(number).expect("a picked take").digest {
                 if !named.contains(&number) {
                     skipped.push(format!("{}: left as it is (name it to drop it anyway)", edited_line(&self.backend, number, &current)));
                     continue;
@@ -882,8 +882,8 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         if !found(&row) {
             return Err(format!("V{number} isn't in the {} any more", self.backend.words().app));
         }
-        let current = self.backend.current(set, &row, signal).await.map_err(unreadable)?;
-        if self.backend.digest(&current) != set.take(number).ok_or("the take is gone")?.digest {
+        let ReadTake { material: current, other_edits } = self.backend.current(set, &row, signal).await.map_err(unreadable)?;
+        if other_edits || self.backend.digest(&current) != set.take(number).ok_or("the take is gone")?.digest {
             return Err(format!("{}: left as it is", edited_line(&self.backend, number, &current)));
         }
         Ok((row, current))
@@ -1096,14 +1096,14 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                 skipped.push(format!("V{number} isn't in the {app} any more"));
                 continue;
             }
-            let current = match self.backend.current(&set, &row, signal).await {
+            let ReadTake { material: current, other_edits } = match self.backend.current(&set, &row, signal).await {
                 Ok(current) => current,
                 Err(why) => {
                     skipped.push(format!("V{number} wasn't changed: Kumi couldn't read it ({why})"));
                     continue;
                 }
             };
-            if self.backend.digest(&current) != set.take(number).expect("a picked take").digest {
+            if other_edits || self.backend.digest(&current) != set.take(number).expect("a picked take").digest {
                 edited.push(changed_since(&self.backend, number, &current));
                 continue;
             }
