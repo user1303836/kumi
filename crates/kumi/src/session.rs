@@ -269,6 +269,8 @@ pub(crate) struct Recipe {
     /// Start the background learners, or just read what has already been learned.
     pub learn: bool,
     pub full_screen: bool,
+    /// The interactive terminal can show updates between steps of an answer.
+    pub progress_updates: bool,
     /// What the watch for the DAW says while it isn't open, when the producer works in several DAWs here.
     pub absent_words: Option<String>,
     /// Where the session finds the DAW's bridge: first-run setup sets it once the bridge is in place.
@@ -283,8 +285,21 @@ pub(crate) async fn build_session(
     answers: Answers,
     emit: Rc<dyn Fn(SessionEvent)>,
 ) -> Result<(Built, Option<String>), RuntimeError> {
-    let Recipe { daw, env, inference, settings_file, settings, keeps, taken_up, secrets, learn, full_screen, absent_words, bridge } =
-        recipe;
+    let Recipe {
+        daw,
+        env,
+        inference,
+        settings_file,
+        settings,
+        keeps,
+        taken_up,
+        secrets,
+        learn,
+        full_screen,
+        progress_updates,
+        absent_words,
+        bridge,
+    } = recipe;
     // This thread works with the DAW too.
     crate::daw::work_with(daw);
     let provider = crate::daw::provider(daw).expect("a chosen DAW is registered");
@@ -400,9 +415,18 @@ pub(crate) async fn build_session(
                 let checkpoint = options.checkpoint.clone();
                 let result = async {
                     let binding = models.binding().await?;
+                    let mut instructions = options.instructions;
+                    if progress_updates {
+                        instructions.push_str(
+                            "\n\nFor a long task, give the producer a brief update in their language before a slow step and when \
+                             you have a meaningful finding or need to change course. Say what you found or changed and what \
+                             comes next, in one sentence before the tool call. Keep working in the same turn. Skip updates for \
+                             quick requests, routine steps, and requests for an exact output format.",
+                        );
+                    }
                     let kernel = create_agent_kernel(AgentKernelOptions {
                         conversation: options.conversation,
-                        instructions: options.instructions,
+                        instructions,
                         tools: options.tools,
                         signal: options.signal,
                         checkpoint: options.checkpoint,

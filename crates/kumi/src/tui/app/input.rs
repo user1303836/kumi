@@ -1624,7 +1624,7 @@ impl TuiApp {
     fn copy_last_answer(&self) {
         let answer = self.0.state.borrow().transcript.entries.iter().rev().find_map(|e| {
             if let Entry::Assistant { text, .. } = &*e.borrow() {
-                (!string::trim(text).is_empty()).then(|| text.clone())
+                (!string::trim(text).is_empty()).then(|| e.last_reply(text).to_owned())
             } else {
                 None
             }

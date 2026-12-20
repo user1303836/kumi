@@ -347,12 +347,12 @@ case!(quitting_prints_the_conversation_into_the_scrollback_before_the_goodbye, a
     h.wait_for("EQ Eight").await;
     h.type_text("\x03").await;
     assert_eq!(done.await, 0);
-    // On the main screen, after the full screen is given back: the request, the answer and its steps, then the goodbye.
+    // After the full screen is given back, the request, its steps and the answer stay in order.
     let written = h.output.text.borrow().clone();
     let after = written.rsplit(kumi::tui::tty::RESTORE).next().unwrap();
     assert_eq!(
         after,
-        "\x1b[1m› what's on the bass?\x1b[22m\n\n**Bass** has an EQ Eight, [redacted].\n\x1b[2m  ✓ looked at your Set ×2\x1b[22m\n\n\
+        "\x1b[1m› what's on the bass?\x1b[22m\n\n\x1b[2m  ✓ looked at your Set ×2\x1b[22m\n**Bass** has an EQ Eight, [redacted].\n\n\
          Kumi closed. Each Set's conversation continues next time.\n"
     );
     h.close().await;

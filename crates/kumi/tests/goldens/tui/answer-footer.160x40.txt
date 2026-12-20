@@ -2,10 +2,10 @@
 
    tighten the hats, they're rushing                                                                              ╭─ FOCUS ────────────────────────────────────╮
                                                                                                                   │ Night Drive                                │
-   Nudged the closed hats 8 ms later on beats 2 and 4 and brought them down 6 dB, so the groove sits back.        │ Your selection will show here              │
+   ▾ 1 step                                                                                                       │ Your selection will show here              │
+   │ ✓ made changes                          1.1s                                                                 │                                            │
                                                                                                                   │                                            │
-   ▾ 1 step                                                                                                       │                                            │
-   │ ✓ made changes                          1.1s                                                                 ├─ NOW ──────────────────────────────────────┤
+   Nudged the closed hats 8 ms later on beats 2 and 4 and brought them down 6 dB, so the groove sits back.        ├─ NOW ──────────────────────────────────────┤
    6.2s · 2 changes · 18.4k in · 1.2k out                                                                         │ ✓ Hats volume -6 dB                        │
                                                                                                                   │                                            │
                                                                                                                   │                                            │

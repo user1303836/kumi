@@ -9,19 +9,19 @@
                                                                                 │ Ready                                │
    make the bass wider                                                          │                                      │
                                                                                 │                                      │
-   Widened it to 140%, keeping the sub mono.                                    │                                      │
-                                                                                │                                      │
    ▾ 2 steps                                                                    │                                      │
    │ ✓ looked at your Set                    0.4s                               │                                      │
    │ ✓ made changes                          0.9s                               │                                      │
+                                                                                │                                      │
+   Widened it to 140%, keeping the sub mono.                                    │                                      │
    2.1s · 1 change                                                              │                                      │
                                                                                 │                                      │
    and a bit darker                                                             │                                      │
                                                                                 ├─ HISTORY 2 ──────────────────────────┤
-   Lowered the filter to 800 Hz.                                                │ ○ Operator · Filter Freq     no undo │
-                                                                                │   1.20 kHz → 800 Hz                  │
-   ▾ 1 step                                                                     │ ○ Bass width 100% → 140%     no undo │
-   │ ✓ made changes                          0.7s                               │                                      │
+   ▾ 1 step                                                                     │ ○ Operator · Filter Freq     no undo │
+   │ ✓ made changes                          0.7s                               │   1.20 kHz → 800 Hz                  │
+                                                                                │ ○ Bass width 100% → 140%     no undo │
+   Lowered the filter to 800 Hz.                                                │                                      │
    1.6s · 1 change                                                              │                                      │
                                                                                 │                                      │
                                                                                 │                                      │
