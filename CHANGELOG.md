@@ -3,6 +3,54 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.87 — 2026-12-20
+
+Ships with bridge 1.0.110, as 1.24.86 did.
+
+- Press F2 or type /settings to change themes, progress, notifications and more. Type to filter and
+  see what each option does. F2 keeps your draft intact.
+- Return to the same setting after choosing a model or changing voice and audio options.
+- Queue a follow-up with Tab and Kumi keeps its files and pinned target. Click a waiting message to
+  edit it, or press Alt-↑ for the last one.
+- If Kumi can’t take a request, its words and files come back above your new draft.
+- Answer choices and retries leave you alone while you’re typing, looking through history or recording
+  a message.
+- Click a suggestion to fill the box, or use the wheel and Page Up/Down to browse commands and @
+  references.
+- When you type a track or device name quickly after @, Kumi waits for matches to that name before you
+  can choose one.
+- You can stop or queue a follow-up as soon as you send a request, even while Kumi is reading its
+  files.
+- Stopping a quick command or losing the connection during it keeps Kumi from retrying it through the
+  model. Waiting messages come back to the box.
+- Kumi warns before a quit shortcut would discard unsent files or a draft you put aside.
+- In lists like /model and /resume, click to highlight a row and press Enter to choose it. The wheel
+  and page keys move through long lists. Ctrl+U clears the filter.
+- Models arriving late keep your selection in place. List shortcuts and the timer for a recommended
+  answer fit smaller windows.
+- An extra Enter at a Delete, Forget or Sign out confirmation keeps your data.
+- Ctrl-O follows Kumi's work live. Scroll up or search to hold your place, then press End to follow
+  again.
+- The conversation search keeps the end of long queries visible and handles resizing while reading
+  long step results.
+- F1 opens help without losing your draft. Press Ctrl-F to search shortcuts and commands, or go
+  straight to a topic with `/help undo` in the terminal or plain mode.
+- Ctrl-R shows matching lines inside long requests and pastes. Move both ways with ↑↓, clear with
+  Ctrl-U or return to your draft with Esc.
+- History recall keeps redacted text hidden even when a request included a pasted block.
+- Press F3 or click +N more to review the files attached to your draft. Search by folder, name or size
+  and press Enter to detach just that file.
+- On long requests, see what just finished beside what’s still running. Kumi points out live details
+  and when you can move work to a background job.
+- Small terminals keep failed-step counts and the keys to queue a follow-up visible.
+- Click a welcome example to edit it before sending, or use the shortcuts there for help, settings,
+  commands and tracks.
+- Find settings by what they do. Clearing a search keeps your selection in view, and small terminals
+  show when a change takes effect.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
 ## 1.24.86 — 2026-12-20
 
 Ships with bridge 1.0.110, which Live loads when it restarts. After updating, Kumi offers to quit Live
