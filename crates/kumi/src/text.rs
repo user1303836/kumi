@@ -206,10 +206,12 @@ impl StreamingText {
 
     fn split(&mut self, visible: &str) -> Option<usize> {
         let at = self.boundary.take()?;
-        if at < visible.len() {
+        // Providers can send just a newline after a tool, including a tool that finished the turn.
+        // Keep the last real reply until there's another one to copy or notify about.
+        if at < visible.len() && !visible[at..].trim().is_empty() {
             Some(at)
         } else {
-            self.boundary = Some(at - visible.len());
+            self.boundary = Some(at.saturating_sub(visible.len()));
             Some(visible.len())
         }
     }

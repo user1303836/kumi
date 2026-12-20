@@ -132,6 +132,9 @@ case!(updates_and_the_answer_stay_in_order_even_after_the_steps_fill_the_screen,
     h.emit(json!({"type":"tool-start","id":"find","name":"find_tools"}));
     h.emit(json!({"type":"tool-end","id":"find","name":"find_tools","isError":false,"elapsedMs":20}));
     h.emit(json!({"type":"text","text":"token\n\nBass is on track 3."}));
+    h.emit(json!({"type":"tool-start","id":"note","name":"remember"}));
+    h.emit(json!({"type":"tool-end","id":"note","name":"remember","isError":false,"elapsedMs":20}));
+    h.emit(json!({"type":"text","text":"\n"}));
     h.emit(json!({"type":"turn-complete","result":{"stopReason":"completed"},"elapsedMs":2150}));
     h.emit(json!({"type":"state","state":"idle"}));
     h.has("Looking for [redacted]");
