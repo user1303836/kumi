@@ -293,14 +293,10 @@ impl TuiApp {
             }
             SessionEvent::Resend { text } => {
                 let mut state = self.0.state.borrow_mut();
-                // A held message's send puts it back itself when it fails.
-                if state.editor.is_empty() && state.sending_held.as_deref() != Some(text.as_str()) {
-                    // The last message sent comes back as the box held it, its long pastes chips again.
-                    let words = state.last_words.clone().filter(|_| state.last_sent.as_deref() == Some(text.as_str()));
-                    match words {
-                        Some(words) => state.editor.put_back(&[words]),
-                        None => state.editor.set(&text),
-                    }
+                if state.last_sent.as_ref().is_some_and(|m| m.text == text) {
+                    state.return_last();
+                } else if state.editor.is_empty() {
+                    state.editor.set(&text);
                     state.recall = None;
                 }
             }
@@ -783,7 +779,8 @@ impl TuiApp {
                     // The steer event itself confirms delivery, even before the reply
                     // to the request reaches us. Match the text the kernel delivers.
                     match state.held.iter().position(|h| {
-                        h.delivery.get() != Delivery::Waiting && (h.text == text || kumi_agent::core::hidden::unhidden(&h.text) == text)
+                        h.delivery.get() != Delivery::Waiting
+                            && (h.message.text == text || kumi_agent::core::hidden::unhidden(&h.message.text) == text)
                     }) {
                         Some(at) => state.held.remove(at).shown,
                         None => text.clone(),
@@ -922,8 +919,7 @@ impl TuiApp {
                         // An answer that ends asking the producer to pick: one key answers, unless they've already
                         // typed or queued something.
                         let reply = entry.last_reply(text);
-                        if reason == StopReason::Completed && state.held.is_empty() && state.editor.is_empty() && state.overlays.is_empty()
-                        {
+                        if reason == StopReason::Completed && self.free_for_prompt(&state) {
                             offered = choices(reply);
                         }
                         answer = reply.to_owned();
@@ -1134,7 +1130,10 @@ impl TuiApp {
         }
     }
     pub(super) fn hold(&self, raw: String, shown: String, words: Composed, when: &'static str) {
-        self.0.state.borrow_mut().held.push(Held { text: raw, shown, words, when, delivery: Rc::new(Cell::new(Delivery::Waiting)) });
+        let mut state = self.0.state.borrow_mut();
+        let message = state.take_message(raw, words);
+        state.held.push(Held { message, shown, when, delivery: Rc::new(Cell::new(Delivery::Waiting)) });
+        drop(state);
         if when == "now" {
             self.steer_held();
         }
@@ -1170,7 +1169,7 @@ impl TuiApp {
             .filter(|h| h.when == "now" && h.delivery.get() == Delivery::Waiting)
             .map(|h| {
                 h.delivery.set(Delivery::Asked);
-                (h.text.clone(), h.delivery.clone())
+                (h.message.text.clone(), h.delivery.clone())
             })
             .collect();
         for (text, delivery) in pending {
@@ -1194,37 +1193,23 @@ impl TuiApp {
                 return;
             }
             if back {
-                let held: Vec<Composed> = state.held.drain(..).map(|h| h.words).collect();
-                state.editor.put_back(&held);
-                state.recall = None;
+                let held = std::mem::take(&mut state.held);
+                state.put_back(held.into_iter().map(|h| h.message));
                 return;
+            }
+            // A steer that missed this answer must never be applied to the next request's target.
+            for held in &mut state.held {
+                held.when = "after";
             }
             state.held.remove(0)
         };
         let words = string::trim(&self.clean(&next.shown, usize::MAX)).to_string();
         let shown = {
             let mut state = self.0.state.borrow_mut();
-            state.last_sent = Some(next.text.clone());
-            state.last_words = Some(next.words.clone());
             state.view.follow();
             state.transcript.add(Entry::User { text: words })
         };
-        self.task(move |app| async move {
-            app.0.state.borrow_mut().sending_held = Some(next.text.clone());
-            let sent = app.send_naming(&next.text, next.words.references()).await;
-            app.0.state.borrow_mut().sending_held = None;
-            if sent || app.0.state.borrow().closing {
-                return Ok(());
-            }
-            let mut state = app.0.state.borrow_mut();
-            state.transcript.remove(&shown);
-            let mut back = vec![next.words];
-            back.extend(state.held.drain(..).map(|h| h.words));
-            state.editor.put_back(&back);
-            drop(state);
-            app.0.scheduler.request();
-            Ok(())
-        });
+        self.send_message(next.message, Some(shown));
     }
 }
 /// A change as its saved record keeps it (a notes picture's numbers to 3 decimals), so one shown as it's made and one a

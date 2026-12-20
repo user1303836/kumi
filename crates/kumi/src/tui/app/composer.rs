@@ -20,6 +20,7 @@ pub(super) struct Search {
 pub(super) struct Stash {
     draft: Draft,
     attachments: Vec<Attachment>,
+    pinned: Option<Pin>,
 }
 
 const LOOKING: &str = "search: ";
@@ -36,10 +37,14 @@ fn find(entries: &[String], query: &str, before: usize, skip: Option<&str>) -> O
     (0..before.min(entries.len())).rev().find(|&at| Some(entries[at].as_str()) != skip && entries[at].to_lowercase().contains(&query))
 }
 
-/// Looking back through what was sent ends, as ↓ past the newest ends it: the draft set aside comes back.
-fn back_to_draft(state: &mut State) {
-    if let Some((_, draft)) = state.recall.take() {
-        state.editor.restore(draft);
+impl State {
+    /// Leave the history preview. Once edited, the visible message is the draft.
+    pub(super) fn finish_recall(&mut self) {
+        if let Some((_, draft)) = self.recall.take() {
+            if !self.editor.has_edits() {
+                self.editor.restore(draft);
+            }
+        }
     }
 }
 
@@ -93,7 +98,7 @@ impl TuiApp {
         let state = &mut *self.0.state.borrow_mut();
         let Some(search) = state.search.take() else { return };
         if let Some(found) = search.found.filter(|_| take).and_then(|at| self.with_sent(|sent| sent.get(at).cloned())) {
-            back_to_draft(state);
+            state.finish_recall();
             // A message sent with chips this run goes in with them.
             match state.sent_words.iter().rev().find(|(kept, _)| *kept == found).map(|(_, words)| words.clone()) {
                 Some(words) => state.editor.set_composed(&words),
@@ -201,7 +206,7 @@ impl TuiApp {
                     let named = {
                         let state = &mut *app.0.state.borrow_mut();
                         let named = !state.editor.references().is_empty();
-                        back_to_draft(state);
+                        state.finish_recall();
                         state.editor.set(&sanitize_text(saved, &[]));
                         state.menu_dismissed = true;
                         named
@@ -237,14 +242,17 @@ impl TuiApp {
     /// both, they change places, so nothing is lost. Looking back through what was sent ends first, as ↓ would end it.
     pub(super) fn stash(&self) {
         let state = &mut *self.0.state.borrow_mut();
-        if let Some((_, draft)) = state.recall.take() {
-            state.editor.restore(draft);
-        }
+        state.finish_recall();
         let empty = state.editor.is_empty() && state.attachments.is_empty();
-        let put = (!empty).then(|| Stash { draft: state.editor.show(""), attachments: std::mem::take(&mut state.attachments) });
-        if let Some(Stash { draft, attachments }) = state.stash.take() {
+        let put = (!empty).then(|| Stash {
+            draft: state.editor.show(""),
+            attachments: std::mem::take(&mut state.attachments),
+            pinned: state.pinned.clone(),
+        });
+        if let Some(Stash { draft, attachments, pinned }) = state.stash.take() {
             state.editor.restore(draft);
             state.attachments = attachments;
+            state.pinned = pinned;
         }
         state.stash = put;
         state.menu_dismissed = true;

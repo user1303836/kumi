@@ -939,9 +939,17 @@ impl TuiApp {
         let Some(models) = self.models() else {
             return;
         };
-        if !self.0.state.borrow().overlays.is_empty() {
-            return;
-        }
+        let retry = {
+            let mut state = self.0.state.borrow_mut();
+            if !self.free_for_prompt(&state) {
+                return;
+            }
+            // A sign-in or fallback can retry only the request this error interrupted.
+            if state.current.is_none() && !state.pending_turn {
+                state.last_sent = None;
+            }
+            state.last_sent.is_some()
+        };
         if kind == FailureKind::Config && models.current().model.is_none() {
             self.task(|app| async move {
                 if let Err(error) = app.open_models().await {
@@ -951,7 +959,7 @@ impl TuiApp {
             });
             return;
         }
-        if kind == FailureKind::Network && provider.is_some_and(|p| models.cloud_provider(p).is_none()) {
+        if retry && kind == FailureKind::Network && provider.is_some_and(|p| models.cloud_provider(p).is_none()) {
             let name = models.provider_name(provider.unwrap());
             self.pick(
                 Picker::new(
@@ -982,7 +990,7 @@ impl TuiApp {
             let mut items = Vec::new();
             if limited {
                 items.push(item("Choose a fallback model", "fallback", "it carries on whenever this plan's limit is reached"));
-            } else {
+            } else if retry {
                 items.push(item("Send it again", "again", format!("once {name} answers again")));
             }
             items.push(PickerItem::new("Choose another model", "model"));
@@ -1050,17 +1058,14 @@ impl TuiApp {
         );
     }
     fn resend(&self) {
-        let Some(raw) = self.0.state.borrow().last_sent.clone().filter(|s| !s.is_empty()) else {
+        let Some(message) = self.0.state.borrow().last_sent.clone().filter(|m| !m.text.is_empty()) else {
             return;
         };
         if self.busy() {
             return;
         }
         self.notice("Sending your message again.", NoticeTone::Info);
-        self.task(move |app| async move {
-            app.send(&raw).await;
-            Ok(())
-        });
+        self.send_message(message, None);
     }
     /// Says which model Kumi chose by itself: the provider's own first choice, or a model on this computer.
     pub(super) fn told_default(&self, chosen: crate::models::DefaultModel) {
@@ -1133,7 +1138,7 @@ impl TuiApp {
             self.notice(&format!("{said}; choose another model."), NoticeTone::Warn);
             let free = {
                 let state = self.0.state.borrow();
-                state.overlays.is_empty() && state.editor.is_empty()
+                self.free_for_prompt(&state)
             };
             if free && !self.busy() {
                 self.open_models().await?;
@@ -1297,7 +1302,7 @@ impl TuiApp {
                     _ => None,
                 })
                 .unwrap_or(false);
-            !asked && state.held.is_empty() && state.editor.is_empty() && state.overlays.is_empty()
+            !asked && self.free_for_prompt(&state)
         };
         if !free || !self.can().answer_technique {
             return false;
@@ -1726,7 +1731,8 @@ impl TuiApp {
         let next = (!model.is_empty() && !toggled_off).then_some(model);
         let origin = self.0.state.borrow().overlays.top();
         models.set_fallback(next).await?;
-        if self.still_here(&origin) {
+        let here = self.still_here(&origin);
+        if here {
             self.close_panel();
         }
         let name = |id: &str| id.split_once('/').map_or(id, |(_, name)| name).to_string();
@@ -1741,7 +1747,7 @@ impl TuiApp {
             ),
             None => self.notice("No fallback: when the plan's limit is reached, Kumi waits for it to reset.", NoticeTone::Info),
         }
-        if resend && next.is_some() {
+        if resend && next.is_some() && here {
             self.resend();
         }
         Ok(())

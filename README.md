@@ -42,7 +42,9 @@ Follow Kumi's guided setup.
 Next time, open a terminal and type `kumi`, then open your DAW (Live, REAPER or Renoise, before or after Kumi): Kumi connects to the one that's open.
 
 > [!NOTE]
-> Kumi runs in a terminal window, but you don't need to know any commands. After the install line, it's a chat. Drag across text to copy it, or double-click a word. On longer tasks, Kumi shows progress between steps and puts the final answer below them. Press F2 to change settings without losing your draft.
+> Kumi runs in a terminal window, but you don't need to know any commands. After the install line, it's a chat. Drag across text to copy it, or double-click a word. On longer tasks, Kumi shows progress between steps and puts the final answer below them.
+>
+> While Kumi works, press Tab to queue a follow-up with its files. Click a waiting message to edit it. F2 opens settings without losing your draft.
 
 ## What can I ask it?
 

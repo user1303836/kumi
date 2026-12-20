@@ -242,6 +242,21 @@ case!(local_models_choices_default_network_retry_and_closed_startup, async {
     }
     h.type_text("\r").await;
     assert_eq!(h.calls().iter().filter(|s| s.starts_with("submit:")).count(), 2);
+    h.emit(json!({"type":"state","state":"running"}));
+    h.type_text("my next request").await;
+    h.emit(json!({"type":"error","message":"Ollama isn't running","kind":"network","provider":"ollama"}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    assert!(!has(&h.screen(), "Send your message again?"));
+    h.type_text("\r").await;
+    h.wait_for_call("submit:my next request").await;
+    // A failure starting a goal must never offer to send the previous message to a model again.
+    h.control.set("goal", json!(true));
+    h.type_text("/goal balance the mix\r").await;
+    h.wait_for_call("goal:balance the mix").await;
+    h.emit(json!({"type":"state","state":"running"}));
+    h.emit(json!({"type":"error","message":"Ollama isn't running","kind":"network","provider":"ollama"}));
+    h.emit(json!({"type":"state","state":"idle"}));
+    assert!(!has(&h.screen(), "Send your message again?"));
     h.close().await;
     let fake = local_models();
     *fake.model.borrow_mut() = Some("ollama/qwen3:8b".into());

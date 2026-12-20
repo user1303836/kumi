@@ -224,14 +224,8 @@ impl TuiApp {
     pub(super) fn maybe_carry_on(&self) {
         let id = {
             let state = self.0.state.borrow();
-            let quiet = !state.closing
-                && !state.pending_turn
-                && !state.cancelling
-                && state.overlays.is_empty()
-                && state.editor.is_empty()
-                && state.held.is_empty()
-                && state.setup.is_none()
-                && state.map.is_none();
+            let quiet =
+                state.turns_asked == 0 && !state.pending_turn && !state.cancelling && state.map.is_none() && self.free_for_prompt(&state);
             match state.carry.first() {
                 Some(id) if quiet && !self.busy() => *id,
                 _ => return,
@@ -253,6 +247,7 @@ impl TuiApp {
         let mut state = self.0.state.borrow_mut();
         state.transcript.add(Entry::Notice { text: line, tone: NoticeTone::Info });
         state.pending_turn = true;
+        state.last_sent = None;
         state.activity = "carrying on".into();
         drop(state);
         self.0.scheduler.request();

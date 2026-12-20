@@ -559,6 +559,11 @@ impl Editor {
         true
     }
 
+    /// An earlier message shown by history starts with no steps. Moving the cursor alone leaves it untouched.
+    pub(super) fn has_edits(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
     /// Takes back the newest step. False when there's none.
     pub fn undo(&mut self) -> bool {
         let Some(step) = self.steps.pop() else {

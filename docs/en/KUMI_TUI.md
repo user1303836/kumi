@@ -324,9 +324,9 @@ its undo. They're in English for now.
 
 | Key | Action |
 | --- | --- |
-| Enter | Send. While Kumi works, it reads the message after the step under way; one that names something with `@` waits for the answer |
-| Tab, while Kumi works | Send the message after the answer instead; it waits above the box |
-| Alt-↑ | Take the last waiting message back into the box |
+| Enter | Send. While Kumi works, plain text goes in at the next step. A file, an `@` reference or a change of pin makes the message wait for the answer |
+| Tab, while Kumi works | Queue the message for after the answer. It keeps its files and pinned target even if you start another draft |
+| Alt-↑ | Bring the last waiting message and its files back into the box. Click a waiting row to edit that message |
 | Ctrl-J, Alt-Enter, Shift-Enter | New line (Shift-Enter in terminals that report it) |
 | ↑ and ↓ | Move through the box's lines, then through what you sent before (kept across `/new` and restarts, without secrets) |
 | Ctrl-A / Ctrl-E, Home / End | Start / end of the line |
