@@ -1036,8 +1036,18 @@ pub trait GoalRig {
     async fn settle(&self, slot: &str, knobs: &[Knob], values: &[f64], signal: Signal) -> Result<Option<String>, RuntimeError>;
     /// A finished goal's candidates: the top ones muted for the producer to A/B, the rest removed; what it did.
     async fn tidy(&self, top: &[String], signal: Signal) -> Result<Vec<String>, RuntimeError>;
-    /// The rig's scratch tracks go and the transport comes back; anything the producer should know.
+    /// Close the listening pass and return any warnings.
     async fn close(&self) -> Result<Vec<String>, RuntimeError>;
+    /// A leftover render track is a warning. A pass that might still be
+    /// recording blocks all subsequent writes, even restoring earlier settings.
+    async fn check_stopped(&self) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    async fn close_for_writes(&self, leftovers: &str) -> Result<Vec<String>, RuntimeError> {
+        let notes = self.close().await.unwrap_or_else(|_| vec![leftovers.to_owned()]);
+        self.check_stopped().await?;
+        Ok(notes)
+    }
     /// The goal's over: what its search left on the candidates' own tracks goes back, where a DAW's search moves them at all
     /// (REAPER's and Renoise's try copies); anything the producer should know. A settled winner keeps its values.
     async fn put_back(&self, _signal: Signal) -> Vec<String> {

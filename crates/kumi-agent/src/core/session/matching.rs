@@ -592,10 +592,8 @@ impl Session {
             .await;
 
             self.searches_ended(&searches, kept.is_some());
-            let mut notes = rig
-                .close()
-                .await
-                .unwrap_or_else(|_| vec![self.0.options.profile.vocab.render_leftovers.into()]);
+            // Do not apply even the original settings if the DAW couldn't stop.
+            let mut notes = rig.close_for_writes(self.0.options.profile.vocab.render_leftovers).await?;
 
             let (final_knobs, final_values) = kept.as_ref().map(|(k, v)| (k.as_slice(), v.as_slice())).unwrap_or((&knobs, &start));
 

@@ -1757,6 +1757,31 @@ fn a_held_pass_waits_for_live_to_show_its_take() {
     });
 }
 
+#[test]
+fn losing_confirmation_of_a_held_recording_stop_blocks_further_goal_writes() {
+    on_a_paused_clock(async {
+        let live = Live::new(&[("Candidate", &["Synth"])]).await;
+        let goal = live.goal(&["Candidate"]).await;
+        let slot = slot_named(&goal, "Candidate");
+        let at = trial(&slot, &[("Synth", "Tone", 0.6)]);
+        let first = goal.generation(std::slice::from_ref(&at), Signal::new(), None).await.unwrap();
+        assert!(first.scores.contains_key("Candidate"));
+        live.set.lag.set(u32::MAX);
+        live.fail_reads("session-playback", 2);
+        let next = trial(&slot, &[("Synth", "Tone", 0.7)]);
+        assert!(goal.generation(std::slice::from_ref(&next), Signal::new(), None).await.is_err());
+        let warning = goal.close_for_writes("Tracks remained").await.unwrap_err();
+        assert!(warning.to_string().contains("Stop playback and recording"), "{warning}");
+        let before = live.set.asked.borrow().len();
+        assert!(goal.generation(std::slice::from_ref(&at), Signal::new(), None).await.is_err());
+        assert!(goal.keep_best("Candidate", &at.knobs, &at.values, Signal::new()).await.is_err());
+        assert!(goal.settle("Candidate", &at.knobs, &at.values, Signal::new()).await.is_err());
+        assert!(goal.tidy(&["Candidate".to_owned()], Signal::new()).await.is_err());
+        assert!(!goal.put_back(Signal::new()).await.is_empty());
+        assert_eq!(live.set.asked.borrow().len(), before);
+    });
+}
+
 /// (#399) Once it's put back, a later goal on the track finds it as the producer left it: nothing of this goal's is carried on.
 #[test]
 fn a_goal_put_back_leaves_nothing_for_the_next() {
