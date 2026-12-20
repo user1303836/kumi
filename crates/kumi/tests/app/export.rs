@@ -436,13 +436,19 @@ async fn an_import_keeps_the_set_its_file_names_for_resume_and_another_export() 
         {"role": "user", "content": [{"type": "text", "text": "Warmer pads"}]},
         {"role": "assistant", "content": [{"type": "text", "text": "Warmed them."}]}
     ]);
-    fs::write(&file, json!({"format": "kumi-conversation", "version": 1, "id": "t4e1r5s6", "title": "Warmer pads", "set": "Their Song", "messages": messages}).to_string())
-        .unwrap();
+    let title = format!("{}🎹 warmer pads", "a".repeat(48));
+    fs::write(
+        &file,
+        json!({"format": "kumi-conversation", "version": 1, "id": "t4e1r5s6", "title": title, "set": "Their Song", "messages": messages})
+            .to_string(),
+    )
+    .unwrap();
     let (out, err) = (Out::default(), Out::default());
     assert_eq!(import_command(&file.display().to_string(), &env, &out, &err, "kumi").await.unwrap(), 0);
     let kept = create_conversation_store(home.path().join("kumi/projects"));
     let rows = kept.all().await.unwrap();
     assert_eq!((rows[0].id.as_str(), rows[0].set.as_deref()), ("t4e1r5s6", Some("Their Song")));
+    assert_eq!(rows[0].title(), format!("{} (imported)", "a".repeat(48)));
     let folder = home.path().join("files");
     fs::create_dir(&folder).unwrap();
     let ask = ExportRequest {

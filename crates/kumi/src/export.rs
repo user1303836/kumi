@@ -611,7 +611,7 @@ pub async fn import_command(file: &str, env: &Env, out: &dyn TtyOutput, err: &dy
         None => store.new_id().await,
     };
     // A name runs to 60 characters, with the mark.
-    let name = format!("{} (imported)", head(&imported.title, 49));
+    let name = format!("{} (imported)", kumi_agent::core::text::cut(&imported.title, 49));
     store.create(IMPORTED, &id, &imported.conversation, Some(name.as_str()), None).await?;
     // The store keeps the latest part of a long conversation; one whose last exchange alone is too long, it can't. What
     // it can't read back goes too: nothing's left of a refused import.

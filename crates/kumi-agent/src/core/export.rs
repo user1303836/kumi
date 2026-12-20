@@ -184,11 +184,11 @@ pub fn markdown(source: &Source, options: &Options) -> String {
     }
     for said in &doc.said {
         match said {
-            Said::Producer(words) => out.push_str(&format!("## You\n\n{}\n\n", markdown_safe(words))),
+            Said::Producer(words) => out.push_str(&format!("## You\n\n{}\n\n", markdown_lines(words, true))),
             Said::Kumi { words, steps } => {
                 out.push_str("## Kumi\n\n");
                 if !words.is_empty() {
-                    out.push_str(&format!("{}\n\n", markdown_safe(words)));
+                    out.push_str(&format!("{}\n\n", markdown_lines(words, true)));
                 }
                 if steps.is_empty() {
                     continue;
@@ -413,8 +413,12 @@ pub fn json(source: &Source, options: &Options) -> String {
 /// written in other letters), at most 40 characters of them.
 pub fn file_name(title: &str, id: &str, format: Format) -> String {
     let mut words = String::new();
-    for word in title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()) {
-        if words.len() + word.len() + 1 > 40 {
+    // Keep accented letters with the rest of their word, including decomposed
+    // accents and letters with a multi-letter uppercase spelling (ß).
+    let folded: String =
+        title.nfkd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).flat_map(char::to_uppercase).collect();
+    for word in folded.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()) {
+        if words.len() + word.len() + usize::from(!words.is_empty()) > 40 {
             break;
         }
         if !words.is_empty() {
@@ -1212,6 +1216,10 @@ fn fenced(text: &str, language: &str) -> String {
 /// is `!\[` (no picture is fetched). A block left open is closed, so it can't take in what follows. Each single line
 /// break stays one.
 fn markdown_safe(text: &str) -> String {
+    markdown_lines(text, false)
+}
+
+fn markdown_lines(text: &str, in_turn: bool) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = String::with_capacity(text.len());
     let mut fence: Option<String> = None;
@@ -1231,7 +1239,14 @@ fn markdown_safe(text: &str) -> String {
             out.push_str(line);
             continue;
         }
-        out.push_str(&line.replace('<', "&lt;").replace("![", "!\\["));
+        let mut escaped = line.replace('<', "&lt;").replace("![", "!\\[");
+        // The title and speakers own levels one and two. Leave fenced examples alone.
+        if in_turn {
+            if let Some(hashes) = HEADING.captures(line).and_then(|c| c.get(1)) {
+                escaped.insert_str(hashes.start(), &"##"[..(6 - hashes.len()).min(2)]);
+            }
+        }
+        out.push_str(&escaped);
         let next = lines.get(index + 1).copied().unwrap_or("");
         if !trim(line).is_empty() && !trim(next).is_empty() && fence_of(next).is_none() {
             out.push_str("  ");
@@ -1569,7 +1584,9 @@ pub fn import(text: &str, now: i64, command: &str) -> Result<Imported, String> {
     let id = value
         .get("id")
         .and_then(Value::as_str)
-        .filter(|id| (6..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()))
+        .filter(|id| {
+            super::conversations::is_conversation_id(id) && !matches!(*id, kumi_types::place::UNSAVED | kumi_types::place::IMPORTED)
+        })
         .map(str::to_string);
     let title = value
         .get("title")
