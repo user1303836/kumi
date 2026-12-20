@@ -43,6 +43,7 @@ struct Daw {
     focus_fails: Cell<bool>,
     plays_after: Cell<usize>,
     renders: Cell<usize>,
+    edit_on_render: Cell<bool>,
     clips: Cell<usize>,
     /// Where the source peaks in a render, as a take that doesn't clip does (−6 dBFS by default), and where takes that clip
     /// peak, render by render (the last again once the others are used; 0 dBFS by default): a level a turn-down didn't move.
@@ -332,6 +333,9 @@ impl VariationsBackend for Fake {
             }
             takes.insert(*number, Ok(heard(&take.material, at)));
         }
+        if daw.edit_on_render.replace(false) {
+            daw.takes.borrow_mut().get_mut(&1).unwrap().1 = Steps(vec![4; 16]);
+        }
         Ok((source, takes))
     }
 
@@ -523,6 +527,22 @@ async fn lines_the_model_writes_are_written_with_a_warning_and_operator_takes_me
         "{refused}"
     );
     assert_eq!(daw.changes.get(), 1, "nothing written");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_take_edited_while_kumi_listens_survives_automatic_gain_and_redraws() {
+    for gainless in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let daw = Rc::new(Daw::default());
+        let tool = kumi(&daw, home.path());
+        daw.gainless.set(gainless);
+        daw.edit_on_render.set(true);
+        daw.clips.set(1);
+        let made = run(&tool, json!({"action":"make","source":{"steps":BEAT},"count":1,"seed":7})).await.unwrap();
+        assert_eq!(daw.changes.get(), 1, "{made}");
+        assert_eq!(daw.takes.borrow()[&1].1 .0, vec![4; 16]);
+        assert!(made.to_string().contains("edited in Fake"), "{made}");
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

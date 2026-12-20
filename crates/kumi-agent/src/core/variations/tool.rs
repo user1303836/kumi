@@ -832,6 +832,20 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         notes
     }
 
+    /// Rendering gives the producer time to edit a take. Recheck it at the new
+    /// write, just as for an explicit change. Use the DAW's current material for undo.
+    async fn after_render(&self, set: &mut Set<B>, number: usize, signal: &Signal) -> Result<(Value, B::Material), String> {
+        let row = self.backend.find(set, &[number], signal).await?.into_iter().next().unwrap_or(Value::Null);
+        if !found(&row) {
+            return Err(format!("it isn't in the {} any more", self.backend.words().app));
+        }
+        let current = self.backend.current(set, &row, signal).await?;
+        if self.backend.digest(&current) != set.take(number).ok_or("the take is gone")?.digest {
+            return Err(format!("{}: left as it is", edited_line(&self.backend, number, &current)));
+        }
+        Ok((row, current))
+    }
+
     /// Draws take `number` again from another seed after its render failed, and rewrites it (one change).
     async fn redraw(
         &self,
@@ -844,12 +858,8 @@ impl<B: VariationsBackend + 'static> Variations<B> {
     ) -> Result<(), String> {
         let mut salted = set.clone();
         salted.seed = seed_of(set.seed, number, 100 + round);
-        let before = set.take(number).map(|take| take.material.clone()).ok_or("the take is gone")?;
         let redrawn = self.draw(&salted, number, recipe, bounds)?;
-        let row = self.backend.find(set, &[number], signal).await?.into_iter().next().unwrap_or(Value::Null);
-        if !found(&row) {
-            return Err(format!("it isn't in the {} any more", self.backend.words().app));
-        }
+        let (row, before) = self.after_render(set, number, signal).await?;
         let done = self.backend.rewrite(set, &row, &before, &redrawn.material, signal).await.map_err(|(why, _)| why)?;
         let (change, material, line) = holding(&redrawn, done);
         if let Some(take) = set.take_mut(number) {
@@ -870,11 +880,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         quieter: B::Material,
         signal: &Signal,
     ) -> Result<(String, Option<String>), String> {
-        let before = set.take(number).map(|take| take.material.clone()).ok_or("the take is gone")?;
-        let row = self.backend.find(set, &[number], signal).await?.into_iter().next().unwrap_or(Value::Null);
-        if !found(&row) {
-            return Err(format!("it isn't in the {} any more", self.backend.words().app));
-        }
+        let (row, before) = self.after_render(set, number, signal).await?;
         let (change, instead) = self.backend.rewrite(set, &row, &before, &quieter, signal).await.map_err(|(why, _)| why)?;
         let (material, partly) = match instead {
             Some((holds, why)) => (holds, Some(why)),
