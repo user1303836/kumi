@@ -138,7 +138,8 @@ impl TuiApp {
             let state = self.0.state.borrow();
             (i32::from(state.pinned.is_some()), i32::from(!state.attachments.is_empty()), state.held.len().min(3) as i32)
         };
-        let area = Rect::new(0, 2, left, (box_top - dock - 3 - chip - files - waiting).max(1));
+        let mut area = Rect::new(0, 2, left, (box_top - dock - 3 - chip - files - waiting).max(1));
+        self.draw_progress(&mut screen, &mut area);
         // The drawer goes right under the conversation, so what goes with the next message (waiting messages, files,
         // the pin) stays by the box, as it does beside the side pane; the strip sits between them and the box.
         let under = if drawer { 0 } else { dock };

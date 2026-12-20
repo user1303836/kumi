@@ -21,6 +21,7 @@ mod models;
 mod music;
 mod palette;
 mod panels;
+mod progress;
 mod records;
 mod setup;
 use kumi_daw::setup::DawSetup;
@@ -517,6 +518,8 @@ struct State {
     instant_running: bool,
     instant_changes: Vec<String>,
     busy_since: f64,
+    /// The last public words streamed this turn. A progress line gives way to the reply as it arrives.
+    spoke_at: Option<(f64, usize)>,
     turn_changes: usize,
     /// Which earlier message ↑ shows, and the draft set aside meanwhile.
     recall: Option<(usize, Draft)>,
@@ -735,6 +738,7 @@ impl State {
             instant_running: false,
             instant_changes: Vec::new(),
             busy_since: 0.,
+            spoke_at: None,
             turn_changes: 0,
             recall: None,
             search: None,

@@ -16,6 +16,8 @@ enum State {
 pub struct StreamingText {
     state: State,
     pending: String,
+    /// At a break between replies, how many of the bytes still held belong to the earlier reply.
+    boundary: Option<usize>,
     secrets: Vec<String>,
     /// Each secret as a pattern: its UTF-16 units and their KMP prefix function.
     patterns: Vec<Pattern>,
@@ -88,6 +90,7 @@ impl StreamingText {
         StreamingText {
             state: State::Text,
             pending: String::new(),
+            boundary: None,
             secrets: secrets.to_vec(),
             patterns: secrets.iter().map(|secret| Pattern::new(secret)).collect(),
             selector: false,
@@ -101,6 +104,17 @@ impl StreamingText {
     }
 
     pub fn push(&mut self, input: &str) -> String {
+        self.push_reply(input).0
+    }
+
+    /// Mark a tool call without releasing a possible secret prefix or resetting an escape sequence.
+    pub(crate) fn between_replies(&mut self) {
+        self.boundary = Some(self.pending.len());
+    }
+
+    /// As `push`, also returning the byte where a new reply begins in these safe words. An offset at
+    /// the end means that only words held back from before the call have come through so far.
+    pub(crate) fn push_reply(&mut self, input: &str) -> (String, Option<usize>) {
         let mut clean = String::new();
         for character in input.chars() {
             let code = character as u32;
@@ -171,6 +185,12 @@ impl StreamingText {
         self.pending.push_str(&clean);
         for secret in &self.secrets {
             if !secret.is_empty() {
+                // A secret split by a tool call belongs wholly to the first reply, including its replacement.
+                if let Some(at) = self.boundary.filter(|at| *at != 0) {
+                    if let Some(start) = self.pending.find(secret.as_str()).filter(|start| *start < at) {
+                        self.boundary = Some(start + "[redacted]".len());
+                    }
+                }
                 self.pending = self.pending.replace(secret.as_str(), "[redacted]");
             }
         }
@@ -180,17 +200,34 @@ impl StreamingText {
         let retain = self.patterns.iter().map(|pattern| pattern.held(&units)).max().unwrap_or(0);
         let visible = js::string::slice(&self.pending, 0, Some((pending_length - retain) as i64));
         self.pending = if retain > 0 { js::string::slice(&self.pending, -(retain as i64), None) } else { String::new() };
-        visible
+        let split = self.split(&visible);
+        (visible, split)
+    }
+
+    fn split(&mut self, visible: &str) -> Option<usize> {
+        let at = self.boundary.take()?;
+        if at < visible.len() {
+            Some(at)
+        } else {
+            self.boundary = Some(at - visible.len());
+            Some(visible.len())
+        }
     }
 
     pub fn finish(&mut self) -> String {
+        self.finish_reply().0
+    }
+
+    pub(crate) fn finish_reply(&mut self) -> (String, Option<usize>) {
         let text = std::mem::take(&mut self.pending);
+        let split = self.split(&text);
         self.discard();
-        text
+        (text, split)
     }
 
     pub fn discard(&mut self) {
         self.pending.clear();
+        self.boundary = None;
         self.state = State::Text;
         self.selector = false;
     }

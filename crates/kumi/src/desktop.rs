@@ -88,6 +88,7 @@ pub fn open(target: Target, env: Env) -> Result<Session, RuntimeError> {
                     taken_up: None,
                     learn: bridge.is_some(),
                     full_screen: true,
+                    progress_updates: false,
                     absent_words: None,
                     bridge: Arc::new(Mutex::new(bridge)),
                 };

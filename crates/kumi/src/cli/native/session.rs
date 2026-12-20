@@ -275,6 +275,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
         secrets: secrets.clone(),
         learn: print.is_none(),
         full_screen,
+        progress_updates: full_screen && print.is_none(),
         absent_words,
         bridge: session_bridge.clone(),
     };

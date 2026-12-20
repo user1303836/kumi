@@ -104,6 +104,7 @@ impl TuiApp {
                                 state.view.follow();
                                 state.planning = None;
                                 state.turn_changes = 0;
+                                state.spoke_at = None;
                                 state.reasoning.clear();
                                 // (read from the provider's last answer: no state of the app's)
                                 state.plan_before = self.answering_plan();
@@ -422,10 +423,13 @@ impl TuiApp {
                     }
                     return;
                 }
-                let text = state.stream.push(&text);
+                let reply = state.stream.push_reply(&text);
                 if let Some(entry) = state.current.clone() {
-                    if let Entry::Assistant { text: words, .. } = &mut *entry.borrow_mut() {
-                        words.push_str(&text);
+                    if let Entry::Assistant { text, steps, .. } = &mut *entry.borrow_mut() {
+                        if !reply.0.trim().is_empty() {
+                            state.spoke_at = Some((perf_now(), steps.len()));
+                        }
+                        entry.append_reply(text, steps, reply);
                     }
                     state.transcript.touch(&entry);
                 }
@@ -782,9 +786,9 @@ impl TuiApp {
                 let words = string::trim(&self.clean(&shown, usize::MAX)).to_string();
                 let mut state = self.0.state.borrow_mut();
                 if let Some(before) = state.current.take() {
-                    let tail = if !state.suppress { state.stream.finish() } else { String::new() };
+                    let tail = if !state.suppress { state.stream.finish_reply() } else { Default::default() };
                     let empty = if let Entry::Assistant { text, status, steps, .. } = &mut *before.borrow_mut() {
-                        text.push_str(&tail);
+                        before.append_reply(text, steps, tail);
                         *status = AnswerStatus::Done;
                         text.is_empty() && steps.is_empty()
                     } else {
@@ -796,6 +800,7 @@ impl TuiApp {
                     }
                     state.transcript.add(Entry::User { text: words });
                     state.current = Some(state.transcript.add(assistant(Some(perf_now()), AnswerStatus::Running)));
+                    state.spoke_at = None;
                 } else {
                     state.transcript.add(Entry::User { text: words });
                 }
@@ -827,14 +832,16 @@ impl TuiApp {
             SessionEvent::Kernel(KernelEvent::ToolStart { id, name }) => {
                 self.thought_ends();
                 let mut state = self.0.state.borrow_mut();
+                state.stream.between_replies();
                 if state.planning.as_deref() == Some(id.as_str()) {
                     state.planning = None;
                 }
                 if !state.suppress && !QUIET_TOOLS.contains(&name.as_str()) {
                     if let Some(entry) = &state.current {
-                        if let Entry::Assistant { steps, .. } = &mut *entry.borrow_mut() {
+                        if let Entry::Assistant { steps, text, .. } = &mut *entry.borrow_mut() {
                             steps.push(Step {
                                 id,
+                                after: Some(text.len()),
                                 label: step_label(&name).into(),
                                 tool: Some(name),
                                 state: StepState::Running,
@@ -891,28 +898,29 @@ impl TuiApp {
                     };
                     let cancelled = reason == StopReason::Cancelled;
                     let tail = if !cancelled && !state.suppress {
-                        state.stream.finish()
+                        state.stream.finish_reply()
                     } else {
                         state.stream.discard();
-                        String::new()
+                        Default::default()
                     };
                     // The model that gave it, for the details (ctrl+o).
                     if let Some(model) = model.filter(|_| !state.replaying) {
                         state.answer_models.insert(entry.id, model);
                     }
                     if let Entry::Assistant { text, steps, status, elapsed_ms, footer: line, .. } = &mut *entry.borrow_mut() {
-                        text.push_str(&tail);
+                        entry.append_reply(text, steps, tail);
                         *status = if cancelled { AnswerStatus::Stopped } else { AnswerStatus::Done };
                         *elapsed_ms = Some(elapsed);
                         // Under what the answer said or did; one with neither (a run told in notices) has no line.
                         *line = (!text.is_empty() || !steps.is_empty()).then_some(footer);
                         // An answer that ends asking the producer to pick: one key answers, unless they've already
                         // typed or queued something.
+                        let reply = entry.last_reply(text);
                         if reason == StopReason::Completed && state.held.is_empty() && state.editor.is_empty() && state.overlays.is_empty()
                         {
-                            offered = choices(text);
+                            offered = choices(reply);
                         }
-                        answer = text.clone();
+                        answer = reply.to_owned();
                     }
                     end_steps(&entry, !state.replaying);
                     state.transcript.touch(&entry);
@@ -989,16 +997,12 @@ impl TuiApp {
             }
             let answer = answer.get_or_insert_with(|| self.0.state.borrow_mut().transcript.add(assistant(None, AnswerStatus::Done)));
             if let Entry::Assistant { text: words, steps, .. } = &mut *answer.borrow_mut() {
-                if !text.is_empty() {
-                    if !words.is_empty() {
-                        words.push_str("\n\n");
-                    }
-                    words.push_str(&text);
-                }
+                answer.append_reply(words, steps, (text, Some(0)));
                 for tool in line.tools.iter().flatten() {
                     if !QUIET_TOOLS.contains(&tool.as_str()) {
                         steps.push(Step {
                             id: format!("resumed:{}", steps.len()),
+                            after: Some(words.len()),
                             tool: Some(tool.into()),
                             label: step_label(tool).into(),
                             ..Default::default()
