@@ -69,23 +69,51 @@ async fn a_mended_stream_gives_each_call_one_id_its_arguments_as_text_and_a_fini
         delta(json!({"tool_calls":[{"index":1,"id":"one","function":{"name":"read","arguments":"{}"}}]}), None),
         delta(json!({"tool_calls":[{"id":"two","function":{"name":"check","arguments":"{"}}]}), None),
         delta(json!({"tool_calls":[{"id":"two","function":{"arguments":"}"}}]}), None),
+        // An explicit index can still arrive after the corresponding number was synthesized.
+        delta(json!({"tool_calls":[{"index":2,"id":"three","function":{"name":"look","arguments":"{"}}]}), None),
+        delta(json!({"tool_calls":[{"id":"four","function":{"arguments":"{"}}]}), None),
+        delta(json!({"tool_calls":[{"index":2,"function":{"arguments":"}"}}]}), None),
+        delta(json!({"tool_calls":[{"id":"four","function":{"name":"list","arguments":"}"}}]}), None),
+        delta(json!({"tool_calls":[{"id":"one","function":{"arguments":" "}}]}), None),
     ]
     .iter()
     .map(|chunk| format!("data: {chunk}\n\n"))
     .collect::<String>()
         + "data: [DONE]\n\n";
     let chunks = mend(&events).await;
-    let calls: Vec<_> = chunks[..3].iter().map(|c| &c["choices"][0]["delta"]["tool_calls"][0]).collect();
+    let calls: Vec<_> = chunks[..8].iter().map(|c| &c["choices"][0]["delta"]["tool_calls"][0]).collect();
     assert_ne!(calls[0]["index"], calls[1]["index"], "{calls:?}");
     assert_eq!(calls[1]["index"], calls[2]["index"]);
     assert_eq!(calls[1]["id"], "two");
     assert_eq!(calls[2]["id"], "two");
+    for (i, id) in ["one", "two", "two", "three", "four", "three", "four", "one"].iter().enumerate() {
+        assert_eq!(calls[i]["id"], *id, "{calls:?}");
+        for prior in &calls[..i] {
+            assert_eq!(prior["id"] == *id, prior["index"] == calls[i]["index"], "{calls:?}");
+        }
+    }
     let plain = [delta(json!({"content":"Hi."}), None), delta(json!({}), Some("stop"))]
         .iter()
         .map(|chunk| format!("data: {chunk}\n\n"))
         .collect::<String>()
         + "data: [DONE]\n\n";
     assert_eq!(mend(&plain).await, [delta(json!({"content":"Hi."}), None), delta(json!({}), Some("stop"))]);
+}
+#[test]
+fn a_local_done_finishes_with_cr_only_or_split_crlf_while_the_body_is_still_open() {
+    use futures::FutureExt;
+    for ending in ["\r", "\r\n", "\n"] {
+        let content = delta(json!({"content":"hello"}), None);
+        let events = format!("data: {content}{ending}{ending}data: [DONE]{ending}{ending}");
+        let body = stream::iter(events.into_bytes().into_iter().map(|b| Ok(vec![b]))).chain(stream::pending());
+        let parts = mend_stream(Box::pin(body))
+            .collect::<Vec<_>>()
+            .now_or_never()
+            .unwrap_or_else(|| panic!("still reading after [DONE] with {ending:?}"));
+        let bytes = parts.into_iter().collect::<Result<Vec<_>, _>>().unwrap().concat();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("hello") && text.contains(r#""finish_reason":"stop""#) && text.ends_with("data: [DONE]\n\n"), "{text}");
+    }
 }
 #[tokio::test]
 async fn mended_streams_preserve_utf8_and_thinking_across_byte_boundaries() {

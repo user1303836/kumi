@@ -4,7 +4,6 @@ use crate::{
 };
 use async_trait::async_trait;
 use futures::StreamExt;
-use indexmap::IndexMap;
 use kumi_common::js::{
     json::stringify,
     string::{trim, trim_start},
@@ -91,18 +90,23 @@ impl ThinkSplitter {
         }
     }
 }
+struct CallId {
+    id: String,
+    synthetic: bool,
+}
+
 #[derive(Default)]
 struct Mender {
     think: ThinkSplitter,
-    ids: IndexMap<u64, String>,
-    by_id: HashMap<String, f64>,
-    latest: Option<f64>,
-    buffer: Vec<u8>,
+    ids: HashMap<u64, CallId>,
+    by_id: HashMap<String, u64>,
+    by_wire_index: HashMap<u64, u64>,
+    latest: Option<u64>,
+    lines: crate::sse::Lines,
     finished: bool,
     ended: bool,
     called: bool,
     separated: bool,
-    started: bool,
 }
 fn chunk(delta: Value, finish: Option<&str>) -> String {
     format!(
@@ -121,32 +125,43 @@ impl Mender {
         }
         let named = function.get("name").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
         let given_id = call.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-        let index = match call.get("index").and_then(Value::as_f64) {
-            Some(index) => index,
-            None => {
-                let index = given_id.as_ref().and_then(|id| self.by_id.get(id).copied()).unwrap_or_else(|| match self.latest {
-                    Some(latest) if !named => latest,
-                    _ => {
-                        // Some servers start at 1 or leave gaps. The number
-                        // of calls can itself be an index already in use.
-                        let mut next = self.ids.len() as f64;
-                        while self.ids.contains_key(&next.to_bits()) {
-                            next += 1.0;
-                        }
-                        next
-                    }
-                });
-                call.insert("index".into(), json!(index));
-                index
+        // A server may start at 1, skip indices or supply them only for some calls. Keep
+        // the server's indices separate from the ones we fill in so they can't collide.
+        let wire = call.get("index").and_then(Value::as_u64);
+        let existing = given_id
+            .as_ref()
+            .and_then(|id| self.by_id.get(id).copied())
+            .or_else(|| {
+                let index = *self.by_wire_index.get(&wire?)?;
+                // An id arriving late can name a previously anonymous call. Two different
+                // explicit ids are separate even if a server reuses an index.
+                (given_id.is_none() || self.ids[&index].synthetic).then_some(index)
+            })
+            .or_else(|| if wire.is_none() && given_id.is_none() && !named { self.latest } else { None });
+        let index = existing.unwrap_or_else(|| {
+            let mut next = wire.unwrap_or(self.ids.len() as u64);
+            if self.ids.contains_key(&next) {
+                next = self.ids.len() as u64;
+                while self.ids.contains_key(&next) {
+                    next += 1;
+                }
             }
-        };
-        let key = if index == 0.0 { 0 } else { index.to_bits() };
-        let id = self.ids.entry(key).or_insert_with(|| {
-            let id = given_id.unwrap_or_else(|| format!("call_{}", &uuid::Uuid::new_v4().simple().to_string()[..16]));
-            self.by_id.insert(id.clone(), index);
-            id
+            next
         });
-        call.insert("id".into(), json!(id));
+        if let Some(wire) = wire {
+            self.by_wire_index.insert(wire, index);
+        }
+        let id = self.ids.entry(index).or_insert_with(|| CallId {
+            id: given_id.clone().unwrap_or_else(|| format!("call_{}", &uuid::Uuid::new_v4().simple().to_string()[..16])),
+            synthetic: given_id.is_none(),
+        });
+        if let Some(given) = given_id {
+            self.by_id.insert(given, index);
+            // Keep emitting the original id, including a synthesized one already sent.
+            id.synthetic = false;
+        }
+        call.insert("index".into(), json!(index));
+        call.insert("id".into(), json!(id.id));
         self.latest = Some(index);
         self.called = true;
     }
@@ -211,37 +226,26 @@ impl Mender {
         }
     }
     fn line(&mut self, raw: &str) -> String {
-        static DATA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^data:\s?(.*?)(\r?)$").unwrap());
-        let Some(found) = DATA.captures(raw) else {
+        let Some(data) = raw.strip_prefix("data:") else {
             return format!("{raw}\n");
         };
-        if trim(&found[1]) == "[DONE]" {
-            return format!("{}{raw}\n", self.ending());
+        if trim(data) == "[DONE]" {
+            return format!("{}data: [DONE]\n\n", self.ending());
         }
-        format!("data: {}{}\n", self.mend(&found[1]), &found[2])
+        format!("data: {}\n", self.mend(data.strip_prefix(' ').unwrap_or(data)))
     }
-    fn push(&mut self, bytes: &[u8], flush: bool) -> Vec<u8> {
-        self.buffer.extend_from_slice(bytes);
+    fn push(&mut self, mut bytes: &[u8], flush: bool) -> Vec<u8> {
         let mut output = String::new();
-        while let Some(at) = memchr::memchr(b'\n', &self.buffer) {
-            let rest = self.buffer.split_off(at + 1);
-            let mut line = std::mem::replace(&mut self.buffer, rest);
-            line.truncate(at);
-            let decoded = String::from_utf8_lossy(&line);
-            let text = if !self.started {
-                self.started = true;
-                decoded.strip_prefix('\u{feff}').unwrap_or(&decoded)
-            } else {
-                &decoded
-            };
-            output += &self.line(text);
+        while let Some(text) = self.lines.next(&mut bytes) {
+            output += &self.line(&text);
+            if self.ended {
+                return output.into_bytes();
+            }
         }
         if flush {
-            let bytes = std::mem::take(&mut self.buffer);
-            let text = String::from_utf8_lossy(&bytes);
-            let text = if !self.started { text.strip_prefix('\u{feff}').unwrap_or(&text) } else { &text };
+            let text = self.lines.take();
             if !text.is_empty() {
-                output += &self.line(text);
+                output += &self.line(&text);
             }
             output += &self.ending();
         }
@@ -251,7 +255,7 @@ impl Mender {
 /// Normalize local chat streams' missing ids/indices, object arguments, inline thinking and finishes.
 pub fn mend_stream(body: ByteStream) -> ByteStream {
     Box::pin(futures::stream::unfold((body, Mender::default(), false), |(mut body, mut mender, ended)| async move {
-        if ended {
+        if ended || mender.ended {
             return None;
         }
         loop {
