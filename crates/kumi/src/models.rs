@@ -120,12 +120,11 @@ struct State {
     effort: Option<Effort>,
     fast: bool,
     catalog: HashMap<String, Vec<ModelInfo>>,
-    /// The cloud providers whose list in `catalog` came from the provider this run (not from what was kept).
+    /// The providers whose list in `catalog` came from the provider this run (not from what was kept).
     listed: HashSet<String>,
-    /// Each cloud provider's latest ask for its list this run.
+    /// The token lives only until another refresh or sign-in replaces that provider's ask.
+    latest: HashMap<String, Rc<()>>,
     listing: HashMap<String, Listing>,
-    /// Counts sign-in changes: a list asked for before one isn't kept after it.
-    signed: u64,
     bound: Option<CachedBinding>,
     named: Option<Vec<LocalServer>>,
     heard: HashSet<String>,
@@ -164,7 +163,7 @@ struct Parsed {
 }
 pub fn create_model_control(options: ModelControlOptions) -> ModelControl {
     let settings = read_settings(&options.settings_file);
-    let model = options.env.get("KUMI_MODEL").cloned().or(settings.model);
+    let model = options.env.get("KUMI_MODEL").filter(|s| !s.is_empty()).cloned().or_else(|| settings.model.clone());
     let pinned = options.env.get("KUMI_MODEL").is_some_and(|s| !s.is_empty());
     ModelControl {
         inner: Rc::new(Inner {
@@ -172,14 +171,14 @@ pub fn create_model_control(options: ModelControlOptions) -> ModelControl {
             options,
             pinned,
             state: RefCell::new(State {
+                effort: settings.effort.filter(|_| settings.model.is_none() || model == settings.model),
                 model,
                 fallback: settings.fallback_model,
-                effort: settings.effort,
                 fast: settings.fast == Some(true),
                 catalog: HashMap::new(),
                 listed: HashSet::new(),
+                latest: HashMap::new(),
                 listing: HashMap::new(),
-                signed: 0,
                 bound: None,
                 named: None,
                 heard: HashSet::new(),
@@ -239,12 +238,18 @@ impl ModelControl {
     }
     fn save(&self) -> Result<(), RuntimeError> {
         let state = self.inner.state.borrow();
-        let kept = if self.inner.pinned { read_settings(&self.inner.options.settings_file).model } else { state.model.clone() };
+        let (kept, effort) = if self.inner.pinned {
+            let saved = read_settings(&self.inner.options.settings_file);
+            let effort = if saved.model.is_none() || saved.model == state.model { state.effort } else { saved.effort };
+            (saved.model, effort)
+        } else {
+            (state.model.clone(), state.effort)
+        };
         let mut settings = json!({});
         if let Some(kept) = kept.filter(|s| !s.is_empty()) {
             settings["model"] = json!(kept);
         }
-        if let Some(effort) = state.effort {
+        if let Some(effort) = effort {
             settings["effort"] = json!(effort);
         }
         if state.fast {
@@ -323,14 +328,15 @@ impl ModelControl {
         let info = self.info_for(model.as_deref());
         let parsed = self.parse(model.as_deref());
         let fast = self.inner.state.borrow().fast;
+        let levels = info.as_ref().filter(|i| self.inner.state.borrow().listed.contains(&i.provider));
         CurrentModel {
             fast: info.as_ref().filter(|_| fast).and_then(|i| i.service_tiers.first()).cloned(),
             model: model.filter(|s| !s.is_empty()),
             provider: parsed.as_ref().map(|p| p.provider.clone()),
             name: info.as_ref().map(|i| i.name.clone()),
-            effort,
-            default_effort: info.as_ref().and_then(|i| i.default_effort),
-            efforts: info.map(|i| i.efforts).unwrap_or_default(),
+            effort: effort.filter(|level| levels.is_some_and(|i| i.supports_effort(*level))),
+            default_effort: levels.and_then(|i| i.default_effort),
+            efforts: levels.map(|i| i.efforts.clone()).unwrap_or_default(),
             pinned: self.inner.pinned,
             r#where: parsed.and_then(|p| p.server.map(|s| s.r#where)),
         }
@@ -450,6 +456,12 @@ impl ModelControl {
         }
         Ok(None)
     }
+    fn begin_list(&self, provider: &str) -> std::rc::Weak<()> {
+        let token = Rc::new(());
+        let latest = Rc::downgrade(&token);
+        self.inner.state.borrow_mut().latest.insert(provider.into(), token);
+        latest
+    }
     pub async fn models(&self, provider: &str, refresh: bool) -> Result<Vec<ModelInfo>, RuntimeError> {
         let server = self.servers().into_iter().find(|s| s.id == provider);
         if server.is_none() && !refresh {
@@ -458,6 +470,9 @@ impl ModelControl {
             }
             // Kept from an earlier run for this sign-in: used now, while the provider lists it again behind it.
             if let Some(kept) = self.kept(provider).await {
+                if let Some(fresh) = self.inner.state.borrow().catalog.get(provider) {
+                    return Ok(fresh.clone());
+                }
                 self.inner.state.borrow_mut().catalog.insert(provider.into(), kept.clone());
                 self.list_behind(provider);
                 return Ok(kept);
@@ -468,6 +483,7 @@ impl ModelControl {
                 return self.list(cloud, refresh).await;
             }
         }
+        let latest = self.begin_list(provider);
         let signal = Some(abort::any([abort::timeout(15000), self.inner.closed.clone()]));
         let listed = if let Some(server) = server {
             local::list_local_models_in(&server, Transport { fetch: self.inner.options.fetch.clone(), signal }, crate::daw::profile())
@@ -475,7 +491,9 @@ impl ModelControl {
         } else {
             Vec::new()
         };
-        self.inner.state.borrow_mut().catalog.insert(provider.into(), listed.clone());
+        if latest.upgrade().is_some() {
+            self.accept_list(provider, &listed).await;
+        }
         Ok(listed)
     }
     /// `provider`'s list as the provider gives it this run: the list it gave already, the ask under way, or a new ask.
@@ -526,8 +544,8 @@ impl ModelControl {
         }
         // What the ask needs, and the control only weakly: it keeps its asks, which mustn't keep it.
         // (Through the cloud providers' one client, whose connection a first message reuses.)
-        let (signed, store, env, fetch, lists) = (
-            self.inner.state.borrow().signed,
+        let latest = self.begin_list(id);
+        let (store, env, fetch, lists) = (
             self.inner.options.store.clone(),
             self.inner.options.env.clone(),
             Some(self.inner.cloud.clone()),
@@ -544,7 +562,7 @@ impl ModelControl {
                     // The provider refuses this sign-in: a list kept for it mustn't hide that. It goes, and the next look
                     // asks again and says so, as without one.
                     let refused = error.kumi().is_some_and(|failure| failure.kind == FailureKind::Auth);
-                    if let Some(inner) = inner.upgrade().filter(|inner| refused && inner.state.borrow().signed == signed) {
+                    if let Some(inner) = inner.upgrade().filter(|_| refused && latest.upgrade().is_some()) {
                         let id = provider.as_str();
                         {
                             let mut state = inner.state.borrow_mut();
@@ -560,35 +578,13 @@ impl ModelControl {
                 }
             };
             let Some(inner) = inner.upgrade() else { return Ok(listed) };
-            if inner.state.borrow().signed == signed {
+            if latest.upgrade().is_some() {
                 let id = provider.as_str();
                 let control = ModelControl { inner: inner.clone() };
-                // What the model in use was, as the list kept from an earlier run said (it was bound from that).
-                let model = inner.state.borrow().model.clone();
-                let kept = !inner.state.borrow().listed.contains(id) && inner.state.borrow().catalog.contains_key(id);
-                let before = kept.then(|| bound_by(control.info_for(model.as_deref()))).flatten();
-                {
-                    let mut state = inner.state.borrow_mut();
-                    state.catalog.insert(id.into(), listed.clone());
-                    state.listed.insert(id.into());
-                }
                 if let (Some(lists), Some(who)) = (lists, who) {
                     lists.keep(id, &who, kumi_common::time::now_ms(), &listed);
                 }
-                // The provider says otherwise now of what the binding read of it (its faster tier, whether it takes tools,
-                // its name): bound again, from the next message on, as when the producer changes the model.
-                if kept
-                    && control.parse(model.as_deref()).is_some_and(|parsed| parsed.provider == id)
-                    && before != bound_by(control.info_for(model.as_deref()))
-                {
-                    // (and a binding being made from the kept list isn't joined)
-                    {
-                        let mut state = inner.state.borrow_mut();
-                        state.bound = None;
-                        state.binding = None;
-                    }
-                    let _ = (inner.options.changed)().await;
-                }
+                control.accept_list(id, &listed).await;
             }
             Ok(listed)
         }
@@ -597,14 +593,67 @@ impl ModelControl {
         self.inner.state.borrow_mut().listing.insert(id.into(), listing.clone());
         listing
     }
+    /// Only a fresh list can retire a saved choice. Don't change settings on a failed lookup or
+    /// when the provider no longer lists the model itself (a private deployment, for example).
+    async fn accept_list(&self, provider: &str, listed: &[ModelInfo]) {
+        let model = self.inner.state.borrow().model.clone();
+        let here = self.parse(model.as_deref()).is_some_and(|parsed| parsed.provider == provider);
+        let before = here.then(|| self.info_for(model.as_deref())).flatten();
+        let current = listed.iter().find(|entry| Some(&entry.id) == model.as_ref());
+        let (retired, rebind) = {
+            let mut state = self.inner.state.borrow_mut();
+            state.catalog.insert(provider.into(), listed.to_vec());
+            state.listed.insert(provider.into());
+            if !here {
+                return;
+            }
+            let retired = state.effort.filter(|level| current.is_some_and(|info| info.effort_listed && !info.supports_effort(*level)));
+            if retired.is_some() {
+                state.effort = None;
+            }
+            let effort = state.effort.filter(|level| current.is_some_and(|info| info.supports_effort(*level)));
+            let rebind = state.bound.as_ref().is_some_and(|bound| bound.effort != effort)
+                || state.binding.as_ref().is_some_and(|((_, level, _), _)| *level != effort)
+                || before.is_some() && bound_by(before) != bound_by(current.cloned());
+            if rebind {
+                state.bound = None;
+                state.binding = None;
+            }
+            (retired, rebind)
+        };
+        if let Some(level) = retired {
+            // Another process may have saved a different choice since this conversation started.
+            let saved = read_settings(&self.inner.options.settings_file);
+            if saved.model == model && saved.effort == Some(level) {
+                let _ = write_settings(&self.inner.options.settings_file, &json!({"model":model,"fast":saved.fast}));
+            }
+            self.say(format!("This model no longer lists {} effort. Using its default.", level.as_str()));
+        }
+        if rebind {
+            let _ = (self.inner.options.changed)().await;
+        }
+    }
+    /// A list kept from yesterday can fill the model picker, but can't authorize a request setting.
+    /// Share the first lookup with startup and the context meter.
+    async fn effort_for(&self, id: &str, level: Effort) -> Result<Option<Effort>, RuntimeError> {
+        let Some(parsed) = self.parse(Some(id)) else { return Ok(None) };
+        if !self.inner.state.borrow().listed.contains(&parsed.provider) {
+            self.listed_now(&parsed.provider).await?;
+            // A newer refresh or a different sign-in can supersede that answer while it is in flight.
+            if !self.inner.state.borrow().listed.contains(&parsed.provider) {
+                return Ok(None);
+            }
+        }
+        Ok(self.info_for(Some(id)).filter(|info| info.supports_effort(level)).map(|_| level))
+    }
     /// A sign-in changed for these providers: what they listed, here and kept, goes; they list afresh.
     fn signed_anew(&self, providers: &[&str]) {
         {
             let mut state = self.inner.state.borrow_mut();
-            state.signed += 1;
             for provider in providers {
                 state.catalog.remove(*provider);
                 state.listed.remove(*provider);
+                state.latest.remove(*provider);
                 state.listing.remove(*provider);
             }
         }
@@ -616,19 +665,18 @@ impl ModelControl {
         if self.parse(Some(next)).is_none() {
             return Err(KumiError::new(FailureKind::Config, format!("{next} isn't a model Kumi knows how to reach.")).into());
         }
-        let info = self.info_for(Some(next));
-        let keep = self
-            .inner
-            .state
-            .borrow()
-            .effort
-            .filter(|effort| info.as_ref().is_none_or(|info| info.efforts.iter().any(|level| level.effort == *effort)));
+        let previous = self.inner.state.borrow().effort;
+        let keep = match previous {
+            Some(level) => self.effort_for(next, level).await.unwrap_or_default(),
+            None => None,
+        };
         let tier = self.tier_for(next).await;
         let binding = self.bind(next, keep, tier.clone()).await?;
         {
             let mut state = self.inner.state.borrow_mut();
             state.model = Some(next.into());
             state.effort = keep;
+            state.binding = None;
             state.bound = Some(CachedBinding { model: next.into(), effort: keep, tier, binding: binding.clone() });
         }
         self.save()?;
@@ -639,9 +687,26 @@ impl ModelControl {
         Ok(self.once(binding.note()))
     }
     pub async fn set_effort(&self, next: Option<Effort>) -> Result<(), RuntimeError> {
+        if let Some(level) = next {
+            let model = self
+                .inner
+                .state
+                .borrow()
+                .model
+                .clone()
+                .ok_or_else(|| KumiError::new(FailureKind::Config, "Choose a model with /model first."))?;
+            if self.effort_for(&model, level).await?.is_none() || self.inner.state.borrow().model.as_ref() != Some(&model) {
+                return Err(KumiError::new(
+                    FailureKind::Config,
+                    format!("{} effort isn't listed for the current model. Use /effort to see its choices.", level.as_str()),
+                )
+                .into());
+            }
+        }
         {
             let mut state = self.inner.state.borrow_mut();
             state.effort = next;
+            state.binding = None;
             state.bound = None;
         }
         self.save()?;
@@ -739,14 +804,19 @@ impl ModelControl {
         if self.inner.state.borrow().model.as_ref().is_none_or(|s| s.is_empty()) {
             let _ = self.choose_default().await;
         }
-        let (model, effort, cached) = {
+        let (model, requested) = {
             let state = self.inner.state.borrow();
-            (state.model.clone(), state.effort, state.bound.clone())
+            (state.model.clone(), state.effort)
         };
         let model = model
             .filter(|s| !s.is_empty())
             .ok_or_else(|| KumiError::new(FailureKind::Config, "Choose a model to talk to: type /model."))?;
+        let effort = match requested {
+            Some(level) => self.effort_for(&model, level).await.unwrap_or_default(),
+            None => None,
+        };
         let tier = self.tier_for(&model).await;
+        let cached = self.inner.state.borrow().bound.clone();
         let binding = if let Some(cached) = cached.filter(|b| b.model == model && b.effort == effort && b.tier == tier) {
             cached.binding
         } else {
@@ -760,11 +830,14 @@ impl ModelControl {
                     let (model, effort, tier) = made.clone();
                     let bound = control.bind(&model, effort, tier.clone()).await;
                     let mut state = control.inner.state.borrow_mut();
-                    if state.binding.as_ref().is_some_and(|(making, _)| *making == made) {
+                    let current = state.binding.as_ref().is_some_and(|(making, _)| *making == made);
+                    if current {
                         state.binding = None;
                     }
                     let binding = bound?;
-                    state.bound = Some(CachedBinding { model, effort, tier, binding: binding.clone() });
+                    if current {
+                        state.bound = Some(CachedBinding { model, effort, tier, binding: binding.clone() });
+                    }
                     drop(state);
                     if let Some(asked) = binding.asked() {
                         let saying = binding.clone();

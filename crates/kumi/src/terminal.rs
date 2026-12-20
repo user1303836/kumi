@@ -21,7 +21,7 @@ use kumi_agent::core::{
     goal_mode::{ObjectiveState, ObjectiveStatus},
     protocol::{op, Capabilities, SessionHandle},
 };
-use kumi_ai::providers::{table, Effort, ProviderId, EFFORTS};
+use kumi_ai::providers::{table, ProviderId};
 use kumi_common::{
     js::{number, string},
     time::{now_ms_f64, perf_now, since},
@@ -945,8 +945,16 @@ impl PlainTerminal {
             | Effect::Reconnect
             | Effect::New { .. }
             | Effect::Message => self.command(verb, argument, command, input).await?,
-            // The line itself is the loop's request; the session reads it.
-            Effect::Loop => self.turn(input).await?,
+            Effect::KeepStudy => session.op(op::KeepStudy {}).await?,
+            Effect::ShowStudy { id } => {
+                let words = session.op(op::ReadStudy { id }).await?;
+                let text = sanitize_text(&words, &self.0.options.secrets);
+                if let Some(p) = &mut self.0.state.borrow_mut().presentation {
+                    p.text(self.0.options.output.as_ref(), &format!("{text}\n"));
+                }
+            }
+            // The session reads the request as typed.
+            Effect::Loop | Effect::Inspect => self.turn(input).await?,
             Effect::Goal => {
                 let before = self.said();
                 self.0.state.borrow_mut().answering = true;
@@ -1146,9 +1154,9 @@ impl PlainTerminal {
         let can = session.capabilities();
         match verb{
  "/model"=>{self.model_command(argument).await?;},
- "/effort"=>{let choices=EFFORTS.map(|e|e.as_str()).join(", ");if let Some(argument)=argument{let effort=Effort::parse(argument);if argument!="default"&&effort.is_none(){self.notice(&format!("[effort] Choose one of {choices} or default."));}else{session.op(op::SetEffort{effort}).await?;self.notice(&format!("[effort] {argument}."));}}else{self.notice(&format!("[effort] {}. Choose one of {choices} or default.",self.current_model().and_then(|c|c.effort).map(|e|e.as_str()).unwrap_or("the model's default")));}},
+ "/effort"=>{self.effort_command(argument).await?;},
  "/fast"=>{let view=session.models();let on=!view.as_ref().is_some_and(|v|v.fast);let current=view.map(|v|v.current);match session.op(op::SetFast{on}).await?{Some(tier)=>self.notice(&format!("[fast] {} is on{}.",tier.name,tier.description.map(|d|format!(": {d}")).unwrap_or_default())),None if on=>self.notice(&format!("[fast] {} has no faster tier.",current.and_then(|c|c.name.or(c.model)).unwrap_or_else(||"This model".into()))),None=>self.notice("[fast] Back to the standard tier."),}},
- "/memory"=>{let Some(memory)=session.op(op::Memory{}).await?else{self.notice("[memory] Kumi keeps no notes here.");return Ok(());};let list=|notes:&[kumi_agent::core::contracts::MemoryNote]|{if notes.is_empty(){"none".into()}else{notes.iter().map(|n|format!("{}{} {}",n.id,if n.pinned{" (pinned)"}else{""},n.text)).collect::<Vec<_>>().join(" · ")}};self.notice(&format!("[memory] About you: {}",list(&memory.memory.producer)));self.notice(&if memory.saved{format!("[memory] About {}: {}",memory.set_name.clone().unwrap_or_else(||format!("this {}",crate::daw::words().place)),list(&memory.memory.set))}else{format!("[memory] This {} isn't saved yet; notes about it are kept once it is.",crate::daw::words().place)});if can.techniques{let techniques=session.op(op::Techniques{}).await?;self.notice(&format!("[memory] Techniques: {}",if techniques.is_empty(){"none yet".into()}else{techniques.iter().map(|t|format!("{} {} (for {})",t.id,t.name,t.fits)).collect::<Vec<_>>().join(" · ")}));}if can.taste{let taste=session.op(op::Taste{}).await?;self.notice(&format!("[memory] From your {}: {}",crate::daw::words().places,if taste.is_empty(){"nothing yet".into()}else{taste.iter().enumerate().map(|(i,l)|format!("u{} {}",i+1,l.line)).collect::<Vec<_>>().join(" · ")}));self.0.state.borrow_mut().taste=taste;}},
+ "/memory"=>{let Some(memory)=session.op(op::Memory{}).await?else{self.notice("[memory] Kumi keeps no notes here.");return Ok(());};let list=|notes:&[kumi_agent::core::contracts::MemoryNote]|{if notes.is_empty(){"none".into()}else{notes.iter().map(|n|format!("{}{} {}",n.id,if n.pinned{" (pinned)"}else{""},n.text)).collect::<Vec<_>>().join(" · ")}};self.notice(&format!("[memory] About you: {}",list(&memory.memory.producer)));self.notice(&if memory.saved{format!("[memory] About {}: {}",memory.set_name.clone().unwrap_or_else(||format!("this {}",crate::daw::words().place)),list(&memory.memory.set))}else{format!("[memory] This {} isn't saved yet; notes about it are kept once it is.",crate::daw::words().place)});if !memory.studies.is_empty(){self.notice(&format!("[memory] Studies: {}",list(&memory.studies)));}if can.techniques{let techniques=session.op(op::Techniques{}).await?;self.notice(&format!("[memory] Techniques: {}",if techniques.is_empty(){"none yet".into()}else{techniques.iter().map(|t|format!("{} {} (for {})",t.id,t.name,t.fits)).collect::<Vec<_>>().join(" · ")}));}if can.taste{let taste=session.op(op::Taste{}).await?;self.notice(&format!("[memory] From your {}: {}",crate::daw::words().places,if taste.is_empty(){"nothing yet".into()}else{taste.iter().enumerate().map(|(i,l)|format!("u{} {}",i+1,l.line)).collect::<Vec<_>>().join(" · ")}));self.0.state.borrow_mut().taste=taste;}},
  "/recipes"=>{let recipes=session.op(op::Recipes{}).await?;self.notice(&if recipes.is_empty(){format!("[recipes] None yet. Ask Kumi to save a way of working, or say \"watch me\" and do it in {}.",crate::daw::words().app)}else{format!("[recipes] {}",recipes.iter().map(|r|format!("{}{}: {}",r.name,if r.params.is_empty(){String::new()}else{format!(" (needs {})",r.params.iter().map(|p|p.name.as_str()).collect::<Vec<_>>().join(", "))},r.about)).collect::<Vec<_>>().join(" · "))});},
  "/resume"|"/conversations"|"/rename"|"/fork" if !can.conversations=>self.notice(&format!("[conversations] {}",crate::tui::app::not_kept())),
  "/resume"|"/conversations"=>{let words=string::trim(command.strip_prefix(verb).unwrap_or("")).to_string();self.resume_command(&words).await?;},
@@ -1317,6 +1325,38 @@ impl PlainTerminal {
             return None;
         }
         self.session().op(op::Instant { text: input.into() }).await.ok().flatten()
+    }
+    async fn effort_command(&self, argument: Option<&str>) -> Result<(), RuntimeError> {
+        let session = self.session();
+        if argument == Some("default") {
+            session.op(op::SetEffort { effort: None }).await?;
+            self.notice("[effort] default.");
+            return Ok(());
+        }
+        let Some(provider) = self.current_model().and_then(|current| current.provider) else {
+            self.notice("[effort] Choose a model with /model first.");
+            return Ok(());
+        };
+        session.op(op::Models { provider, refresh: true }).await?;
+        let Some(current) = self.current_model() else { return Ok(()) };
+        if current.efforts.is_empty() {
+            self.notice("[effort] No effort levels listed for this model. It uses its default.");
+            return Ok(());
+        }
+        let levels = current.efforts.iter().map(|level| level.effort.as_str()).collect::<Vec<_>>().join(", ");
+        let choices = format!("Choose one of {levels} or default.");
+        if let Some(argument) = argument {
+            if let Some(level) = current.efforts.iter().find(|level| level.effort.as_str() == argument) {
+                session.op(op::SetEffort { effort: Some(level.effort) }).await?;
+                self.notice(&format!("[effort] {argument}."));
+            } else {
+                self.notice(&format!("[effort] {choices}"));
+            }
+        } else {
+            let now = current.effort.map(|e| e.as_str()).unwrap_or("the model's default");
+            self.notice(&format!("[effort] {now}. {choices}"));
+        }
+        Ok(())
     }
     async fn model_command(&self, argument: Option<&str>) -> Result<(), RuntimeError> {
         let session = self.session();
@@ -1870,6 +1910,11 @@ impl Terminal for PlainTerminal {
                     ));
                 }
             }
+            "remembered" if kumi_agent::core::study::is_study(str_(&value["note"]["id"])) => self.notice(&format!(
+                "[memory] Saved and verified · {} · /study show {}",
+                str_(&value["note"]["text"]),
+                str_(&value["note"]["id"])
+            )),
             "remembered" => self.notice(&format!(
                 "[memory] {} {}: {}{}",
                 if value.get("replaced").is_some_and(|v| !v.is_null()) { "Updated a note" } else { "Noted" },

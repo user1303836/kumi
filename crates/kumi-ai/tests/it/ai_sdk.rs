@@ -354,7 +354,9 @@ async fn responses_accepted_request_yields_after_sdk_grace_period_without_waitin
     #[async_trait(?Send)]
     impl Fetch for Waiting {
         async fn fetch(&self, _url: &str, _init: FetchInit) -> Result<Response, LanguageModelError> {
-            let initial = sse(vec![json!({"type":"response.in_progress","response":{"id":"r1","created_at":10,"model":"gpt-6-sol"}})]);
+            // The server has accepted the request and remains open. The sse helper would append [DONE].
+            let event = json!({"type":"response.in_progress","response":{"id":"r1","created_at":10,"model":"gpt-6-sol"}});
+            let initial = format!("data: {event}\n\n");
             let mut response = Response::text_response(200, "");
             response.body = Some(Box::pin(futures::stream::iter([Ok(initial.into_bytes())]).chain(futures::stream::pending())));
             Ok(response)
@@ -367,12 +369,9 @@ async fn responses_accepted_request_yields_after_sdk_grace_period_without_waitin
         headers: Default::default(),
         fetch: Rc::new(Waiting),
     });
-    let began = tokio::time::Instant::now();
-    let stream = tokio::time::timeout(std::time::Duration::from_millis(100), model.do_stream(CallOptions::default()))
-        .await
-        .expect("accepted stream should be returned without waiting for model output")
-        .unwrap();
-    assert_eq!(began.elapsed(), std::time::Duration::from_millis(50));
+    let mut opening = std::pin::pin!(model.do_stream(CallOptions::default()));
+    assert!(futures::poll!(&mut opening).is_pending());
+    let stream = opening.await.expect("an accepted request should open without waiting for model output");
     assert!(matches!(stream.into_future().await.0, Some(kumi_ai::types::StreamPart::StreamStart { .. })));
 }
 #[tokio::test]

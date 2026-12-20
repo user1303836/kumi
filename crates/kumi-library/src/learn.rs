@@ -609,23 +609,24 @@ pub async fn learn(options: LearnOptions) -> Result<LearnProgress, RuntimeError>
         )
         .map_err(io_error)?;
     }
-    let (mut sounds, mut presets, mut sets) = tokio::join!(
-        logs.sounds.load(),
+    let (mut sounds, mut presets, mut sets) = tokio::try_join!(
+        logs.sounds.try_load(),
         async {
             if kinds.presets {
-                logs.presets.load().await
+                logs.presets.try_load().await
             } else {
-                Entries::default()
+                Ok(Entries::default())
             }
         },
         async {
             if kinds.sets {
-                logs.sets.load().await
+                logs.sets.try_load().await
             } else {
-                Entries::default()
+                Ok(Entries::default())
             }
         }
-    );
+    )
+    .map_err(io_error)?;
     let progress = Progress {
         value: RefCell::new(LearnProgress {
             sounds: Counts { known: sounds.len(), ..Default::default() },

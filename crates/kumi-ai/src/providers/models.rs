@@ -34,6 +34,10 @@ pub struct ModelInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub efforts: Vec<EffortInfo>,
+    /// Only a provider response from this run can explicitly rule out a saved effort. A partial
+    /// response (a server answered /models but its details failed) must leave the preference alone.
+    #[serde(skip)]
+    pub effort_listed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<Effort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +74,17 @@ pub struct ModelInfo {
     /// Where its facts come from: its provider's list, models.dev, or a guess from its name (unverified).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts_from: Option<FactsFrom>,
+}
+impl ModelInfo {
+    pub fn supports_effort(&self, effort: Effort) -> bool {
+        self.efforts.iter().any(|level| level.effort == effort)
+    }
+    /// Keep provider order and descriptions. A default outside the usable levels isn't a choice either.
+    pub(super) fn normalize_efforts(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.efforts.retain(|level| seen.insert(level.effort));
+        self.default_effort = self.default_effort.filter(|level| self.supports_effort(*level));
+    }
 }
 /// What a model takes beside words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +196,26 @@ async fn get_json(url: &str, mut headers: Headers, options: &Transport, provider
 fn text(value: &Value, max: usize) -> Option<String> {
     value.as_str().map(trim).filter(|v| !v.is_empty()).map(|v| head(v, max))
 }
+/// Some compatible servers supply the same model metadata as ChatGPT. An explicit empty list
+/// also answers the question, and takes precedence over the catalog.
+pub(super) fn reasoning_levels(row: &Value) -> Option<(Vec<EffortInfo>, Option<Effort>)> {
+    let efforts = row["supported_reasoning_levels"]
+        .as_array()?
+        .iter()
+        .filter_map(|level| {
+            Some(EffortInfo {
+                effort: Effort::parse(level["effort"].as_str().or_else(|| level.as_str())?)?,
+                description: text(&level["description"], 200),
+            })
+        })
+        .collect();
+    Some((efforts, row["default_reasoning_level"].as_str().and_then(Effort::parse)))
+}
+pub(super) fn anthropic_efforts(row: &Value) -> Option<Vec<EffortInfo>> {
+    let effort = &row["capabilities"]["effort"];
+    let enabled = effort["supported"].as_bool()?;
+    Some(levels(&EFFORTS.into_iter().filter(|e| enabled && effort[e.as_str()]["supported"] == true).collect::<Vec<_>>()))
+}
 fn levels(efforts: &[Effort]) -> Vec<EffortInfo> {
     efforts.iter().map(|effort| EffortInfo { effort: *effort, description: None }).collect()
 }
@@ -251,18 +286,8 @@ pub async fn list_models(provider: ProviderId, options: ListOptions) -> Result<V
                 let model = row["slug"].as_str().unwrap();
                 let mut info = named(provider, model, text(&row["display_name"], 60));
                 info.description = text(&row["description"], 200);
-                info.efforts = row["supported_reasoning_levels"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|level| {
-                        Some(EffortInfo {
-                            effort: Effort::parse(level["effort"].as_str()?)?,
-                            description: text(&level["description"], 200),
-                        })
-                    })
-                    .collect();
-                info.default_effort = row["default_reasoning_level"].as_str().and_then(Effort::parse);
+                info.effort_listed = row["supported_reasoning_levels"].is_array();
+                (info.efforts, info.default_effort) = reasoning_levels(row).unwrap_or_default();
                 info.service_tiers = row["service_tiers"]
                     .as_array()
                     .into_iter()
@@ -355,17 +380,16 @@ async fn list_with_key(provider: ProviderId, key: &str, options: &Transport) -> 
         .into_iter()
         .filter_map(|listed| {
             let anthropic = listing == Listing::Anthropic;
-            let info = named(provider, listed["id"].as_str().unwrap(), if anthropic { text(&listed["display_name"], 60) } else { None });
-            if !anthropic {
-                return with_facts(row, Listed::named(info), &catalog);
-            }
-            // Anthropic's list says which effort levels each model takes, where it says anything.
-            let effort = &listed["capabilities"]["effort"];
-            let said = effort["supported"].as_bool();
-            let mut listed = Listed { info, efforts: said.is_some(), described: said.is_some() };
-            if said == Some(true) {
-                listed.info.efforts = levels(&EFFORTS.into_iter().filter(|e| effort[e.as_str()]["supported"] == true).collect::<Vec<_>>());
-            }
+            let mut info =
+                named(provider, listed["id"].as_str().unwrap(), if anthropic { text(&listed["display_name"], 60) } else { None });
+            let supplied = if anthropic { anthropic_efforts(listed).map(|levels| (levels, None)) } else { reasoning_levels(listed) };
+            let listed = if let Some(levels) = supplied {
+                (info.efforts, info.default_effort) = levels;
+                info.effort_listed = true;
+                Listed { info, efforts: true, described: true }
+            } else {
+                Listed::named(info)
+            };
             with_facts(row, listed, &catalog)
         })
         .collect())
@@ -374,7 +398,7 @@ async fn list_with_key(provider: ProviderId, key: &str, options: &Transport) -> 
 fn named_efforts(values: &Value, default: &Value) -> (Vec<EffortInfo>, Option<Effort>) {
     let named: Vec<&str> = values.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let efforts = levels(&EFFORTS.into_iter().filter(|effort| named.contains(&effort.as_str())).collect::<Vec<_>>());
-    let default = default.as_str().and_then(Effort::parse).filter(|effort| efforts.iter().any(|level| level.effort == *effort));
+    let default = default.as_str().and_then(Effort::parse);
     (efforts, default)
 }
 /// Dollars per million tokens, from a price per token as OpenRouter writes it ("0.000002").
@@ -396,6 +420,7 @@ fn openrouter_model(provider: ProviderId, listed: &Value) -> Option<Listed> {
     let parameters: Vec<&str> = listed["supported_parameters"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     info.tools = Some(parameters.contains(&"tools"));
     let reasoning = &listed["reasoning"];
+    info.effort_listed = reasoning["supported_efforts"].is_array();
     (info.efforts, info.default_effort) = named_efforts(&reasoning["supported_efforts"], &reasoning["default_effort"]);
     info.reasoning = Some(parameters.contains(&"reasoning") || !info.efforts.is_empty());
     info.inputs = architecture["input_modalities"]
@@ -429,6 +454,7 @@ fn venice_model(provider: ProviderId, listed: &Value) -> Option<Listed> {
     let mut info = named(provider, listed["id"].as_str()?, text(&spec["name"], 60));
     info.tools = capabilities["supportsFunctionCalling"].as_bool();
     info.reasoning = capabilities["supportsReasoning"].as_bool();
+    info.effort_listed = capabilities["supportsReasoningEffort"].is_boolean();
     if capabilities["supportsReasoningEffort"] == true {
         (info.efforts, info.default_effort) =
             named_efforts(&capabilities["reasoningEffortOptions"], &capabilities["defaultReasoningEffort"]);

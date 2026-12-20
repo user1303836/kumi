@@ -3,7 +3,7 @@
 //! renders and hears takes before they're shown, and answers a line per take; the DAW's backend reads, writes, finds and renders.
 //! A plugin host's (CC-24) keeps its sets in its own folder and has its own rules: a preview draws the takes without writing,
 //! and its dispatch writes exactly the takes the preview drew, into empty places only, never over a take edited since.
-use super::backend::{found, gone, Recipe, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
+use super::backend::{found, gone, ReadTake, Recipe, RestoreTake, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
 use super::heard::{db_text, Fault, Heard};
 use super::{
     bolder_or_milder, check, kept_name, roll, seed_of, take_name, Bounds, Material, Purpose, Rng, Take, TakeSet, TakeState, TRIES,
@@ -32,9 +32,27 @@ pub struct Drawn<M> {
     pub distance: Option<f64>,
 }
 
+// A request works on a copy of a set. Let it finish publishing that copy
+// before applying native undo or redo events, including on error or cancellation.
+type Transitions = RefCell<Vec<Box<dyn FnOnce() -> Option<(usize, usize)>>>>;
+struct Reconcile<'a>(&'a Transitions);
+impl Reconcile<'_> {
+    fn drain(&self) -> Vec<(usize, usize)> {
+        self.0.take().into_iter().filter_map(|apply| apply()).collect()
+    }
+}
+impl Drop for Reconcile<'_> {
+    fn drop(&mut self) {
+        self.drain();
+    }
+}
+
 /// The variations of the project the DAW has open, with the DAW's backend.
 pub struct Variations<B: VariationsBackend> {
     backend: B,
+    owner: std::rc::Weak<Self>,
+    running: tokio::sync::Mutex<()>,
+    transitions: Transitions,
     home: PathBuf,
     sets: RefCell<Vec<Set<B>>>,
     /// The highest number given to takes of each name (a set's short), kept past the sets Kumi lets go of: a take's name never
@@ -65,7 +83,10 @@ impl<B: VariationsBackend + 'static> Variations<B> {
 
     fn with(backend: B, home: PathBuf, hosted: bool) -> Rc<Self> {
         let words = backend.words();
-        Rc::new(Variations {
+        Rc::new_cyclic(|owner| Variations {
+            owner: owner.clone(),
+            running: tokio::sync::Mutex::new(()),
+            transitions: RefCell::default(),
             description: description(words),
             schema: schema(words),
             backend,
@@ -82,24 +103,66 @@ impl<B: VariationsBackend + 'static> Variations<B> {
     }
 
     async fn run(&self, input: JsonObject, signal: Signal) -> Result<Value, String> {
+        let _run = self.running.lock().await;
+        let reconcile = Reconcile(&self.transitions);
         let action = input.get("action").and_then(Value::as_str).unwrap_or("");
         // (the project's sets, as Kumi kept them: a restart of Kumi forgets nothing kept)
         let project = self.backend.project_key(&signal).await;
+        // Process any pending undo on the preceding project before switching.
+        reconcile.drain();
         self.load(project.as_deref());
-        if self.hosted {
-            return self.run_hosted(action, &input, &signal).await;
-        }
-        let answer = match action {
-            "make" => self.make(&input, &signal).await,
-            "change" => self.change(&input, &signal).await,
-            "keep" => self.keep(&input, &signal).await,
-            "drop" => self.drop(&input, &signal).await,
-            "extract" if self.backend.words().extract.is_some() => return self.backend.extract(&input, &signal).await,
-            "list" => return self.list(&input),
-            _ => return Err(format!("action is {}", actions(self.backend.words()).join(", "))),
+        let mut answer = if self.hosted {
+            self.run_hosted(action, &input, &signal).await
+        } else {
+            match action {
+                "make" => self.make(&input, &signal).await,
+                "change" => self.change(&input, &signal).await,
+                "keep" => self.keep(&input, &signal).await,
+                "drop" => self.drop(&input, &signal).await,
+                "extract" if self.backend.words().extract.is_some() => return self.backend.extract(&input, &signal).await,
+                "list" => return self.list(&input),
+                _ => return Err(format!("action is {}", actions(self.backend.words()).join(", "))),
+            }
         };
-        self.save();
+        let restored = reconcile.drain();
+        if !self.hosted {
+            self.save();
+        }
+        if !restored.is_empty() {
+            if let Ok(reply) = &mut answer {
+                self.reflect_history(action, reply, &restored);
+            }
+        }
         answer
+    }
+
+    /// An undo can land while another take is being written or heard. Reflect it in the
+    /// answer too, without changing the action's reply format or claiming earlier takes.
+    fn reflect_history(&self, action: &str, reply: &mut Value, restored: &[(usize, usize)]) {
+        let sets = self.sets.borrow();
+        let Some(set) = sets.iter().find(|s| reply["set"] == s.id && restored.iter().any(|(id, _)| *id == s.id)) else { return };
+        if action == "make" {
+            if let Some(rows) = reply.get_mut("takes").and_then(Value::as_array_mut) {
+                for row in rows {
+                    if let Some(take) = set.takes.iter().find(|take| row["take"] == format!("V{}", take.number)) {
+                        row["line"] = json!(take.line);
+                    }
+                }
+            }
+        } else if reply.get("takes").is_some() {
+            reply["takes"] = json!(set.lines());
+        }
+        if let Some(changed) = reply.get_mut("changed").and_then(Value::as_array_mut) {
+            changed.retain(|line| {
+                !restored.iter().any(|&(id, n)| {
+                    id == set.id && line["take"] == format!("V{n}") && set.take(n).is_none_or(|take| line["line"] != take.line)
+                })
+            });
+        }
+        if let Some(fields) = reply.as_object_mut() {
+            fields.remove("heard");
+        }
+        reply["history"] = json!("Undo or redo changed the takes during this request. Check the current list before continuing.");
     }
 
     fn list(&self, input: &JsonObject) -> Result<Value, String> {
@@ -226,6 +289,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         let (mut set, continued) = self.set_for(source, seed, signal).await;
         let mut refs = BTreeMap::new();
         let mut written: BTreeMap<usize, Recipe> = BTreeMap::new();
+        let mut stopped = false;
         let mut skipped = Vec::new();
         let mut used: Vec<String> = recipes.iter().map(|recipe| recipe.direction.clone()).collect();
         for mut recipe in recipes {
@@ -264,13 +328,14 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                 Err((why, stops)) => {
                     skipped.push(format!("V{number} ({}) wasn't made: {why}", direction_of(&recipe)));
                     if stops {
+                        stopped = true;
                         break;
                     }
                 }
             }
         }
         let numbers: Vec<usize> = written.keys().copied().collect();
-        let heard = self.listen(&mut set, &numbers, &written, &bounds, input, signal).await;
+        let heard = if stopped { Vec::new() } else { self.listen(&mut set, &numbers, &written, &bounds, input, signal).await };
         let answer_lines: Vec<Value> = numbers
             .iter()
             .filter_map(|n| set.take(*n))
@@ -369,32 +434,71 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         Ok((numbers, set, recipes, used))
     }
 
+    fn restore_take(&self, set: &Set<B>, number: usize) -> RestoreTake {
+        let owner = self.owner.clone();
+        let project = self.loaded.borrow().clone();
+        let id = set.id;
+        let prior = set.take(number).expect("a take being rewritten").clone();
+        let previous = prior.change.clone();
+        let other = RefCell::new(prior);
+        let apply = Rc::new(move |change: &str, undone: bool| {
+            let owner = owner.upgrade()?;
+            if *owner.loaded.borrow() != project {
+                return None;
+            }
+            {
+                let mut sets = owner.sets.borrow_mut();
+                let take = sets.iter_mut().find(|s| s.id == id).and_then(|s| s.take_mut(number))?;
+                let expected = if undone { Some(change) } else { previous.as_deref() };
+                let mut other = other.borrow_mut();
+                if take.state == TakeState::Dropped
+                    || take.change.as_deref() != expected
+                    || (!undone && other.change.as_deref() != Some(change))
+                {
+                    return None;
+                }
+                // Swap only what was written. Keep where the DAW last found
+                // the take and whether the producer kept it.
+                std::mem::swap(&mut take.material, &mut other.material);
+                std::mem::swap(&mut take.digest, &mut other.digest);
+                std::mem::swap(&mut take.direction, &mut other.direction);
+                std::mem::swap(&mut take.change, &mut other.change);
+                std::mem::swap(&mut take.line, &mut other.line);
+            }
+            owner.save();
+            Some((id, number))
+        });
+        let weak = self.owner.clone();
+        RestoreTake(Box::new(move |change, undone| {
+            let Some(owner) = weak.upgrade() else { return };
+            if owner.running.try_lock().is_err() {
+                let apply = apply.clone();
+                let change = change.to_owned();
+                owner.transitions.borrow_mut().push(Box::new(move || apply(&change, undone)));
+            } else {
+                apply(change, undone);
+            }
+        }))
+    }
+
     async fn change(&self, input: &JsonObject, signal: &Signal) -> Result<Value, String> {
         let force = input.get("force") == Some(&Value::Bool(true));
         let (numbers, mut set, recipes, mut used) = self.change_plan(input, force)?;
         let bounds = bounds_of(input);
-        let rows = self.backend.find(&mut set, &numbers, signal).await?;
         let mut lines_out = Vec::new();
+        let mut stopped = false;
         let mut skipped = Vec::new();
         let mut rewritten = BTreeMap::new();
-        for ((number, mut recipe), row) in numbers.iter().copied().zip(recipes).zip(rows) {
-            let take = set.take(number).expect("a picked take").clone();
-            if !found(&row) {
-                skipped.push(format!("V{number} isn't in the {} any more", self.backend.words().app));
-                continue;
-            }
-            // (a take that can't be read now is left: the takes rewritten before it stay told)
-            let current = match self.backend.current(&set, &row, signal).await {
-                Ok(current) => current,
+        for (number, mut recipe) in numbers.iter().copied().zip(recipes) {
+            // Live can return the notes with the location. A look before the
+            // preceding write would leave us comparing a stale copy.
+            let (row, current) = match self.unchanged_take(&mut set, number, signal).await {
+                Ok(found) => found,
                 Err(why) => {
-                    skipped.push(format!("V{number} wasn't changed: Kumi couldn't read it ({why})"));
+                    skipped.push(why);
                     continue;
                 }
             };
-            if self.backend.digest(&current) != take.digest {
-                skipped.push(format!("{}: left as it is", edited_line(&self.backend, number, &current)));
-                continue;
-            }
             // (a take of a source with nothing in it varies itself)
             if recipe.from.is_none() && set.source.material.is_none() {
                 recipe.from = Some(number);
@@ -406,7 +510,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                     continue;
                 }
             };
-            match self.backend.rewrite(&set, &row, &current, &drawn.material, signal).await {
+            match self.backend.rewrite(&set, &row, &current, &drawn.material, self.restore_take(&set, number), signal).await {
                 Ok(done) => {
                     rewritten.insert(number, recipe);
                     let (change, material, line) = holding(&drawn, done);
@@ -423,13 +527,14 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                 Err((why, stops)) => {
                     skipped.push(format!("V{number} wasn't changed: {why}"));
                     if stops {
+                        stopped = true;
                         break;
                     }
                 }
             }
         }
         let changed: Vec<usize> = rewritten.keys().copied().collect();
-        let heard = self.listen(&mut set, &changed, &rewritten, &bounds, input, signal).await;
+        let heard = if stopped { Vec::new() } else { self.listen(&mut set, &changed, &rewritten, &bounds, input, signal).await };
         for line in &mut lines_out {
             let number: Option<usize> = line["take"].as_str().and_then(|take| take.trim_start_matches('V').parse().ok());
             if let Some(take) = number.and_then(|n| set.take(n)) {
@@ -521,8 +626,8 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                 skipped.push(format!("Kumi can't find V{number} where it left it, nor by its name: left as it is"));
                 continue;
             }
-            let current = self.backend.current(&set, &row, signal).await?;
-            if self.backend.digest(&current) != set.take(number).expect("a picked take").digest {
+            let ReadTake { material: current, other_edits } = self.backend.current(&set, &row, signal).await?;
+            if other_edits || self.backend.digest(&current) != set.take(number).expect("a picked take").digest {
                 if !named.contains(&number) {
                     skipped.push(format!("{}: left as it is (name it to drop it anyway)", edited_line(&self.backend, number, &current)));
                     continue;
@@ -545,12 +650,20 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         }
         let mut change = Value::Null;
         if !dropping.is_empty() {
-            let (id, applied) = self.backend.drop(&set, &dropping, signal).await?;
-            for (number, _) in &dropping {
+            let result = self.backend.drop(&set, &dropping, signal).await;
+            let done = result.as_ref().map_or_else(|(_, count)| *count, |_| dropping.len());
+            for (number, _) in dropping.iter().take(done) {
                 if let Some(take) = set.take_mut(*number) {
                     take.state = TakeState::Dropped;
                 }
             }
+            let (id, applied) = match result {
+                Ok(changed) => changed,
+                Err((why, _)) => {
+                    self.put_back(set);
+                    return Err(why);
+                }
+            };
             change = json!({"change": id, "title": applied.pointer("/display/title").cloned().unwrap_or(Value::Null),
                 "note": applied.pointer("/display/note").cloned().unwrap_or(Value::Null)});
         }
@@ -796,7 +909,12 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                             }
                             again.push(number);
                         }
-                        Err(why) => notes.push(format!("V{number} {} in the render, and turning it down failed: {why}", fault.words())),
+                        Err((why, stop)) => {
+                            notes.push(format!("V{number} {} in the render, and turning it down failed: {why}", fault.words()));
+                            if stop {
+                                return notes;
+                            }
+                        }
                     },
                     (Some(fault), _, Some(recipe)) if !unmoved => match self.redraw(set, number, recipe, bounds, round, signal).await {
                         Ok(()) => {
@@ -805,7 +923,12 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                             }
                             again.push(number);
                         }
-                        Err(why) => notes.push(format!("V{number} {} in the render, and drawing it again failed: {why}", fault.words())),
+                        Err((why, stop)) => {
+                            notes.push(format!("V{number} {} in the render, and drawing it again failed: {why}", fault.words()));
+                            if stop {
+                                return notes;
+                            }
+                        }
                     },
                     (Some(fault), quieter, _) => {
                         let why = match quieter.and_then(Result::err) {
@@ -832,6 +955,21 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         notes
     }
 
+    /// Listening and earlier writes give the producer time to edit or move a take.
+    /// Check it again and use the DAW's current material for undo.
+    async fn unchanged_take(&self, set: &mut Set<B>, number: usize, signal: &Signal) -> Result<(Value, B::Material), String> {
+        let unreadable = |why: String| format!("V{number} wasn't changed: Kumi couldn't read it ({why})");
+        let row = self.backend.find(set, &[number], signal).await.map_err(unreadable)?.into_iter().next().unwrap_or(Value::Null);
+        if !found(&row) {
+            return Err(format!("V{number} isn't in the {} any more", self.backend.words().app));
+        }
+        let ReadTake { material: current, other_edits } = self.backend.current(set, &row, signal).await.map_err(unreadable)?;
+        if other_edits || self.backend.digest(&current) != set.take(number).ok_or("the take is gone")?.digest {
+            return Err(format!("{}: left as it is", edited_line(&self.backend, number, &current)));
+        }
+        Ok((row, current))
+    }
+
     /// Draws take `number` again from another seed after its render failed, and rewrites it (one change).
     async fn redraw(
         &self,
@@ -841,16 +979,12 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         bounds: &Bounds,
         round: u32,
         signal: &Signal,
-    ) -> Result<(), String> {
+    ) -> Result<(), (String, bool)> {
         let mut salted = set.clone();
         salted.seed = seed_of(set.seed, number, 100 + round);
-        let before = set.take(number).map(|take| take.material.clone()).ok_or("the take is gone")?;
-        let redrawn = self.draw(&salted, number, recipe, bounds)?;
-        let row = self.backend.find(set, &[number], signal).await?.into_iter().next().unwrap_or(Value::Null);
-        if !found(&row) {
-            return Err(format!("it isn't in the {} any more", self.backend.words().app));
-        }
-        let done = self.backend.rewrite(set, &row, &before, &redrawn.material, signal).await.map_err(|(why, _)| why)?;
+        let redrawn = self.draw(&salted, number, recipe, bounds).map_err(|why| (why, false))?;
+        let (row, before) = self.unchanged_take(set, number, signal).await.map_err(|why| (why, false))?;
+        let done = self.backend.rewrite(set, &row, &before, &redrawn.material, self.restore_take(set, number), signal).await?;
         let (change, material, line) = holding(&redrawn, done);
         if let Some(take) = set.take_mut(number) {
             take.digest = self.backend.digest(&material);
@@ -869,13 +1003,9 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         number: usize,
         quieter: B::Material,
         signal: &Signal,
-    ) -> Result<(String, Option<String>), String> {
-        let before = set.take(number).map(|take| take.material.clone()).ok_or("the take is gone")?;
-        let row = self.backend.find(set, &[number], signal).await?.into_iter().next().unwrap_or(Value::Null);
-        if !found(&row) {
-            return Err(format!("it isn't in the {} any more", self.backend.words().app));
-        }
-        let (change, instead) = self.backend.rewrite(set, &row, &before, &quieter, signal).await.map_err(|(why, _)| why)?;
+    ) -> Result<(String, Option<String>), (String, bool)> {
+        let (row, before) = self.unchanged_take(set, number, signal).await.map_err(|why| (why, false))?;
+        let (change, instead) = self.backend.rewrite(set, &row, &before, &quieter, self.restore_take(set, number), signal).await?;
         let (material, partly) = match instead {
             Some((holds, why)) => (holds, Some(why)),
             None => (quieter, None),
@@ -1047,18 +1177,18 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                 skipped.push(format!("V{number} isn't in the {app} any more"));
                 continue;
             }
-            let current = match self.backend.current(&set, &row, signal).await {
+            let ReadTake { material: current, other_edits } = match self.backend.current(&set, &row, signal).await {
                 Ok(current) => current,
                 Err(why) => {
                     skipped.push(format!("V{number} wasn't changed: Kumi couldn't read it ({why})"));
                     continue;
                 }
             };
-            if self.backend.digest(&current) != set.take(number).expect("a picked take").digest {
+            if other_edits || self.backend.digest(&current) != set.take(number).expect("a picked take").digest {
                 edited.push(changed_since(&self.backend, number, &current));
                 continue;
             }
-            named.push((number, recipe, row, current));
+            named.push((number, recipe));
         }
         // (a take the producer changed since Kumi made it is never written over: the whole change is refused, 24-r1)
         if !edited.is_empty() {
@@ -1068,7 +1198,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         // (each take drawn against the others as they'll be, as `change` draws them)
         let mut drawing = set.clone();
         let mut planned = Vec::new();
-        for (number, mut recipe, row, current) in named {
+        for (number, mut recipe) in named {
             if recipe.from.is_none() && drawing.source.material.is_none() {
                 recipe.from = Some(number);
             }
@@ -1077,7 +1207,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                     if let Some(held) = drawing.take_mut(number) {
                         held.material = take.material.clone();
                     }
-                    planned.push((row, current, take));
+                    planned.push(take);
                 }
                 Err(why) => skipped.push(format!("V{number} wasn't changed: {why}")),
             }
@@ -1085,7 +1215,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         if planned.is_empty() {
             return Err(format!("no take could be changed: {}", skipped.join("; ")));
         }
-        let drawn: Vec<&Drawn<B::Material>> = planned.iter().map(|(_, _, take)| take).collect();
+        let drawn: Vec<&Drawn<B::Material>> = planned.iter().collect();
         let digest = self.digest_of(&drawn, &skipped);
         if previewing {
             return Ok(json!({"state": "preview", "seed": set.seed, "source": set.source.label, "takes": preview_lines(&drawn),
@@ -1096,10 +1226,20 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         }
         let mut lines_out = Vec::new();
         let mut planned = planned.into_iter();
-        while let Some((row, current, take)) = planned.next() {
+        while let Some(take) = planned.next() {
             let number = take.number;
-            match self.backend.rewrite(&set, &row, &current, &take.material, signal).await {
-                Ok(done) => {
+            let written = async {
+                let (row, current) = self.unchanged_take(&mut set, number, signal).await.map_err(|why| (why, true))?;
+                let done = self
+                    .backend
+                    .rewrite(&set, &row, &current, &take.material, self.restore_take(&set, number), signal)
+                    .await
+                    .map_err(|(why, stops)| (format!("V{number} wasn't changed: {why}"), stops))?;
+                Ok((row, done))
+            }
+            .await;
+            match written {
+                Ok((row, done)) => {
                     let (change, material, line) = holding(&take, done);
                     let reference = row.get("ref").and_then(Value::as_str).unwrap_or("");
                     lines_out.push(json!({"take": format!("V{number}"), "ref": self.backend.short(reference), "line": line}));
@@ -1112,9 +1252,9 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                     }
                 }
                 Err((why, stops)) => {
-                    skipped.push(format!("V{number} wasn't changed: {why}"));
+                    skipped.push(why);
                     if stops {
-                        for (_, _, rest) in planned.by_ref() {
+                        for rest in planned.by_ref() {
                             skipped.push(format!("V{} wasn't changed: Kumi stopped at V{number}", rest.number));
                         }
                     }

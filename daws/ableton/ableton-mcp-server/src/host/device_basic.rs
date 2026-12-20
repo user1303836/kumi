@@ -14,6 +14,22 @@ fn fence(reference: &Value, authority: &Value) -> String {
 fn device_authority(row: &DeviceRow, reference: &Value) -> Value {
     json!({"ref":reference,"expectedObjectIdentity":row.device["objectIdentity"],"expectedOwnerRef":row.owner_ref,"expectedOwnerIdentity":row.owner_identity,"expectedSiblings":row.siblings,"expectedTrackRef":row.track["ref"],"expectedTrackIdentity":row.track["objectIdentity"]})
 }
+/// Device refs name slots, so compare the original identity order after the
+/// one move. An insertion can invalidate the undo even if the device stayed put.
+fn move_order(payload: &Value, before: &Value, after: &Value, siblings: &[Value]) -> bool {
+    let (Some(rows), Some(from), Some(to)) = (payload["expectedSiblings"].as_array(), before.as_u64(), after.as_u64()) else {
+        return false;
+    };
+    if from >= rows.len() as u64 || to >= rows.len() as u64 || rows.len() != siblings.len() {
+        return false;
+    }
+    let mut expected: Vec<_> = rows.iter().map(|row| &row["objectIdentity"]).collect();
+    let moved = expected.remove(from as usize);
+    expected.insert(to as usize, moved);
+    *moved == payload["expectedObjectIdentity"]
+        && expected.into_iter().zip(siblings).all(|(id, row)| id.is_string() && *id == row["objectIdentity"])
+}
+
 fn enable_revision(value: &Value) -> Result<String, LiveError> {
     Ok(hex::encode(Sha256::digest(canonical_mutation_identity(&json!({"enabled":value}))?)))
 }
@@ -262,6 +278,15 @@ impl McpHost {
                         return Err(LiveError::error(moved));
                     }
                 }
+                if action == "move" {
+                    let expected = if reconciliation { &t["prior"]["index"] } else { &t["created"]["index"] };
+                    if located.owner_identity != t["payload"]["expectedOwnerIdentity"]
+                        || located.track["objectIdentity"] != t["payload"]["expectedTrackIdentity"]
+                        || !move_order(&t["payload"], &t["prior"]["index"], expected, &located.siblings)
+                    {
+                        return Err(LiveError::error("the device chain changed since the move; undo refused"));
+                    }
+                }
                 if reconciliation {
                     if action == "enable" && located.device["enabled"] != t["prior"]["enabled"] {
                         return Err(LiveError::error("device-enable undo replay did not restore prior state"));
@@ -320,5 +345,21 @@ impl McpHost {
             record.borrow_mut()["state"] = json!("uncertain");
             adapter_tool_error(id, &e, "Device undo is uncertain; inspect the exact device hierarchy.")
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_moved_device_at_the_same_index_can_have_different_neighbors() {
+        let chain = |ids: &str| ids.chars().enumerate().map(|(i, id)| json!({"ref":i,"objectIdentity":id})).collect::<Vec<_>>();
+        let payload = json!({"expectedObjectIdentity":"C","expectedSiblings":chain("ABC")});
+        assert!(move_order(&payload, &json!(2), &json!(0), &chain("CAB")));
+        assert!(move_order(&payload, &json!(2), &json!(2), &chain("ABC")));
+        for current in ["CAXB", "CBA", "CA", "CXB"] {
+            assert!(!move_order(&payload, &json!(2), &json!(0), &chain(current)), "{current}");
+        }
     }
 }

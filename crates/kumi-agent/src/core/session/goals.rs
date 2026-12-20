@@ -99,7 +99,7 @@ impl Session {
     fn persist_goal(&self, place: &str, state: &GoalState) {
         if let Some(store) = self.0.options.goals.clone() {
             let (place, kept) = (place.to_owned(), state.clone());
-            self.enqueue(async move { store.save(&place, &kept).await });
+            self.enqueue("goal progress", async move { store.save(&place, &kept).await });
         }
     }
     fn goal_event(
@@ -317,6 +317,7 @@ impl Session {
         let mut silent_runs = 0;
         let mut open = true;
         let mut closed_notes = vec![];
+        let mut close_failed = None;
         op.linger.set(180_000);
         let searching = async {
             sync(&mut state, &evolution, started);
@@ -402,9 +403,14 @@ impl Session {
                 if since >= budget.leap_every || (stalled && since >= budget.stall_generations) || (structural.is_some() && since >= 2) {
                     last_leap = evolution.generation;
                     self.0.state.borrow_mut().heard_last = None;
-                    let closing = rig.close().await.unwrap_or_default();
                     open = false;
-                    closed_notes.extend(closing);
+                    match rig.close_for_writes(self.0.options.profile.vocab.render_leftovers).await {
+                        Ok(notes) => closed_notes.extend(notes),
+                        Err(error) => {
+                            close_failed = Some(error);
+                            break;
+                        }
+                    }
 
                     let best = leader.as_ref().and_then(|l| l.score.map(|score| Best { label: l.label.clone(), score: round(score) }));
                     let structural = structural.cloned();
@@ -494,22 +500,54 @@ impl Session {
         let leader = reported(&evolution, &full, screening);
         let mut notes = closed_notes;
         if open {
-            notes.extend(rig.close().await.unwrap_or_else(|_| vec![self.0.options.profile.vocab.render_leftovers.into()]));
+            match rig.close_for_writes(self.0.options.profile.vocab.render_leftovers).await {
+                Ok(closing) => notes.extend(closing),
+                Err(error) => close_failed = Some(error),
+            }
         }
-        if state.status == GoalRun::Done {
+        // A DAW may still be recording. Even moving a candidate back or
+        // duplicating a previous winner can change what is being recorded.
+        if let Some(error) = close_failed {
+            state.status = GoalRun::Paused;
+            state.best_track = None;
+            state.why = Some(cut(&error.message(), 200).to_owned());
+            notes.push(error.message());
+            let warning = format!("Goal paused. {} Check the project before resuming.", notes.join(" "));
+            self.notice(warning.clone());
+            sync(&mut state, &evolution, started);
+            self.persist_goal(&place, &state);
+            self.goal_event(GoalPhase::Paused, Some(&state), None, started, Some(&evolution), &full, screening);
+            let mut current = self.0.state.borrow_mut();
+            current.goal_state = Some((place, state));
+            current.next_note = Some(current.next_note.take().unwrap_or_default() + "\n\n[Kumi] " + &warning);
+            return Ok(Some(TurnResult {
+                stop_reason: if op.signal.is_cancelled() { StopReason::Cancelled } else { StopReason::Completed },
+                usage: Some(usage),
+            }));
+        }
+        // A previous best may still be on the project, but it is not proof the latest result was
+        // saved. Leave the original tracks alone until the bridge confirms there is a replacement.
+        state.best_track = None;
+        if let Some(leader) = leader.as_ref().filter(|l| l.score.is_some()) {
+            if state.status == GoalRun::Done {
+                rig.will_tidy();
+            }
+            match rig.keep_best(&leader.name, &leader.knobs, &leader.elite, cleanup.clone()).await {
+                Ok(kept) if kept.starts_with("Kumi · Goal best") => {
+                    state.best_track = Some(kept);
+                    notes.extend(rig.kept_only());
+                }
+                Ok(why) if !why.is_empty() => notes.push(format!("Its best wasn't kept: {}.", why.trim_end_matches('.'))),
+                _ => notes.push("Kumi couldn't confirm that the best was kept. Check the candidates in the project.".into()),
+            }
+        }
+        if state.status == GoalRun::Done && state.best_track.is_some() {
             let mut ranked = evolution.slots.iter().filter(|s| s.score.is_some()).collect::<Vec<_>>();
             ranked.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
             let top = ranked.iter().take(2).map(|s| s.name.clone()).collect::<Vec<_>>();
-            notes.extend(rig.tidy(&top, cleanup.clone()).await.unwrap_or_default());
-        }
-        if let Some(leader) = leader.as_ref().filter(|l| l.score.is_some()) {
-            let kept = rig.keep_best(&leader.name, &leader.knobs, &leader.elite, cleanup.clone()).await.unwrap_or_default();
-            if kept.starts_with("Kumi · Goal best") {
-                state.best_track = Some(kept);
-                notes.extend(rig.kept_only());
-            } else if !kept.is_empty() {
-                // (its name, or why not: a long search's result doesn't go with no word)
-                notes.push(format!("Its best wasn't kept: {}.", kept.trim_end_matches('.')));
+            match rig.tidy(&top, cleanup.clone()).await {
+                Ok(tidied) => notes.extend(tidied),
+                Err(_) => notes.push("Kumi couldn't finish muting the other candidates. They may be playing beside the best.".into()),
             }
         }
         notes.extend(rig.put_back(cleanup).await);

@@ -4,8 +4,8 @@
   "label": "Inference-only — No Live access",
   "context": "{\"observedAt\":\"<observed at>\",\"mode\":\"inference-only\",\"access\":\"No Live access; do not describe remembered Set data as current. Kumi reconnects on its own when Live is back, and the conversation carries on.\"}",
   "instructions": {
-    "bytes": 22833,
-    "sha256": "f99db5714a38f888886745bd933eb66a9326a9da19c9ca120f45752696977562"
+    "bytes": 23047,
+    "sha256": "41bf16e9c94488e0105598e16e97eb480a3c80708bd1ed87a9c26c055c330c33"
   },
   "tools": [],
   "project": null,

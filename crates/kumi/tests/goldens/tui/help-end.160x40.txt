@@ -1,13 +1,12 @@
   Kumi  ·  Night Drive                                                                                                                                  ● Live
 
                                                                                                                   ╭─ FOCUS ────────────────────────────────────╮
-╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↑ 51 more ─╮            │ Night Drive                                │
+╭─ Keys and commands ──────────────────────────────────────────────────────────────────── ↑ 52 more ─╮            │ Night Drive                                │
 │                                                                                                    │            │ Your selection will show here              │
-│                        back into the box, and ctrl+- takes it back                                 │            │                                            │
 │    ctrl+s              Put the draft aside, with its files; in an empty box, bring it back         │            │                                            │
-│                                                                                                    │            ├─ NOW ──────────────────────────────────────┤
-│  Stop and take back                                                                                │            │ Ready                                      │
-│    esc                 Stop Kumi's answer: the steps it finished stay, and waiting messages go     │            │                                            │
+│                                                                                                    │            │                                            │
+│  Stop and take back                                                                                │            ├─ NOW ──────────────────────────────────────┤
+│    esc                 Stop Kumi's answer: the steps it finished stay, and waiting messages go     │            │ Ready                                      │
 │                        back into the box                                                           │            │                                            │
 │    ctrl+c              Stop Kumi; when it isn't working, clear the box (↑ or ctrl+- brings the     │            │                                            │
 │                        words back), then quit                                                      │            │                                            │
@@ -19,9 +18,9 @@
 │    /                   Commands and their words: ↑↓ choose, tab completes, enter runs, esc closes  │            │                                            │
 │    @                   Name a track, a device, a sound, a palette or a technique exactly: ↑↓       │            │                                            │
 │                        choose, tab or enter puts it in, esc closes                                 │            │                                            │
-│    ?                   This help, from an empty box                                                │            ├─ HISTORY ──────────────────────────────────┤
-│    + /new              Start a fresh conversation (the last one is kept); /new <name> names it     │            │ Nothing changed yet                        │
-│    ↶ /undo             Undo Kumi's last change                                                     │            │                                            │
+│    ?                   This help, from an empty box                                                │            │                                            │
+│    + /new              Start a fresh conversation (the last one is kept); /new <name> names it     │            ├─ HISTORY ──────────────────────────────────┤
+│    ↶ /undo             Undo Kumi's last change                                                     │            │ Nothing changed yet                        │
 │    ↻ /refresh          Read your Live Set again                                                    │            │                                            │
 │    ❐ /copy             Copy Kumi's last answer                                                     │            │                                            │
 │    ↧ /export           This conversation as a file: choose, or /export copy, md, html or json      │            │                                            │
@@ -29,6 +28,7 @@
 │    ↗ /share            Save this conversation as a web page that opens anywhere, to send           │            │                                            │
 │    ∞ /loop             Listen, judge and adjust in rounds until the goal is met: /loop <what>,     │            │                                            │
 │                        then stop                                                                   │            │                                            │
+│    ◌ /readonly         Inspect without changing the project or capturing audio                     │            │                                            │
 │    ⊙ /status           What Kumi is connected to                                                   │            │                                            │
 │    ¶ /changelog        What's new in Kumi                                                          │            │                                            │
 │    ? /help             Keys and commands                                                           │            │                                            │

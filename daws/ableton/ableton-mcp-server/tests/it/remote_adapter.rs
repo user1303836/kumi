@@ -620,8 +620,13 @@ async fn unknown_signed_response_and_event_sequence_fail_closed() {
 async fn state_digest_consumed_once_and_old_transactions_retired() {
     LocalSet::new()
         .run_until(async {
-            let mut peer = Server::start(vec!["track.create", "authority.digest"], |r, _| {
+            let second = Rc::new(tokio::sync::Notify::new());
+            let seen_second = second.clone();
+            let mut peer = Server::start(vec!["track.create", "authority.digest"], move |r, _| {
                 if r["method"] == "retire" {
+                    if r["transactionId"] == "second-transaction" {
+                        seen_second.notify_one();
+                    }
                     Reply::Value(json!({"retired":1}))
                 } else if r["operation"] == "authority.digest" {
                     Reply::Value(json!({"stateDigest":"a".repeat(64),"epoch":1}))
@@ -638,7 +643,8 @@ async fn state_digest_consumed_once_and_old_transactions_retired() {
             adapter.invoke_async(&invocation, Some(&context("first-transaction"))).await.unwrap();
             adapter.invoke_async(&invocation, Some(&context("second-transaction"))).await.unwrap();
             adapter.invoke_async(&invocation, Some(&context("third-transaction"))).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            // Retirement runs in a separate task. Inspect the requests only once the peer saw both.
+            second.notified().await;
             let seen = peer.seen.borrow();
             let mutations: Vec<_> = seen.iter().filter(|r| r["method"] == "mutate").collect();
             assert_eq!(mutations[0]["stateDigest"], "a".repeat(64));

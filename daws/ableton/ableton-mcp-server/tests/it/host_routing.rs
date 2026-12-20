@@ -401,14 +401,50 @@ fn deadline_polls(value: &Value) -> Value {
 #[tokio::test]
 async fn an_input_from_main_is_refused_since_it_crashes_live() {
     // #195: Live 12.4 crashed, losing the producer's unsaved work, when an audio track's input was set to Main.
-    let host = McpHost::new(Rc::new(DeterministicLiveSimulator::new()), McpHostOptions::default()).unwrap();
-    for input in ["Main", "Master", " Main "] {
+    let adapter = Rc::new(Adapter::new());
+    {
+        let mut state = adapter.sim.state.borrow_mut();
+        let main = state["tracks"].as_array_mut().unwrap().last_mut().unwrap();
+        main["kind"] = json!("main");
+        main["name"] = json!("メイン");
+    }
+    let host = McpHost::new(adapter.clone(), McpHostOptions::default()).unwrap();
+    for input in ["Main", "Master", " Main ", "メイン"] {
         let result = host.live_routing_preview_async(&json!(1), &json!({"trackRef":"track:track-1","inputType":input})).await.unwrap();
         assert_eq!(result["result"]["isError"], true, "{result}");
         let body: Value = serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert!(body["reason"].as_str().unwrap().starts_with("Live crashes when a track's input is set to Main"), "{body}");
         assert_eq!(body["remediation"], "Record the mix with inputType \"Resampling\" instead.");
     }
+    // A rename can make a previously valid input unsafe between preview, apply and undo.
+    let target = json!({"trackRef":"track:track-1","inputType":"Bus"});
+    let preview = host.live_routing_preview_async(&json!(1), &target).await.unwrap();
+    let body: Value = serde_json::from_str(preview["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let tx = &body["transactionId"];
+    let record = host.transaction_record(tx.as_str().unwrap()).unwrap();
+    let rename = |name: &str| adapter.sim.state.borrow_mut()["tracks"].as_array_mut().unwrap().last_mut().unwrap()["name"] = json!(name);
+    let mut results = Vec::new();
+    let mut states = Vec::new();
+    rename("Bus");
+    perform(&host, "apply", "apply-renamed", tx, &mut results, &mut states, &record).await;
+    assert!(results[0].to_string().contains("Live crashes"), "{results:?}");
+    assert!(!adapter.after_invoke.get());
+    // If the prior input now names Main, even a failed apply could write it on rollback.
+    rename(body["prior"]["inputType"].as_str().unwrap());
+    let unsafe_before = host.live_routing_preview_async(&json!(1), &target).await.unwrap();
+    assert!(unsafe_before.to_string().contains("Live crashes"), "{unsafe_before}");
+    perform(&host, "apply", "unsafe-rollback", tx, &mut results, &mut states, &record).await;
+    assert!(results[1].to_string().contains("Live crashes"), "{results:?}");
+    assert!(!adapter.after_invoke.get());
+    rename("メイン");
+    perform(&host, "apply", "apply-ok", tx, &mut results, &mut states, &record).await;
+    assert!(adapter.after_invoke.get(), "{results:?}");
+    adapter.after_invoke.set(false);
+    rename(body["prior"]["inputType"].as_str().unwrap());
+    perform(&host, "undo", "undo-renamed", tx, &mut results, &mut states, &record).await;
+    assert!(results[3].to_string().contains("Live crashes"), "{results:?}");
+    assert!(!adapter.after_invoke.get());
+
     // An output to Main is a track's usual output, and fine.
     let output = host.live_routing_preview_async(&json!(1), &json!({"trackRef":"track:track-1","outputType":"Main"})).await.unwrap();
     assert!(!output.to_string().contains("crashes"), "{output}");

@@ -90,13 +90,13 @@ supported yet.
 released today is there without a Kumi update; typing narrows the list. With no
 model chosen, Kumi uses the first model of the first provider you're signed in
 to (in the order of the table) and says which. `/effort` sets how hard the model
-thinks, from the levels that model offers (`none` to `max`); lower answers
-sooner. Both apply from your next message and are kept for next time. Changing
+thinks. It shows only levels listed for that model by its provider or the
+[models.dev](https://models.dev) catalog. If the list drops your choice, Kumi
+uses the model's default. Both settings apply from your next message and are kept for next time. Changing
 model keeps the conversation, except the earlier model's private reasoning,
 which belongs to that model.
 
-What Kumi knows of each model (its effort levels, whether it can use tools, what
-it takes beside words) comes from its provider's list first, then from
+Other information (whether it can use tools, what it takes beside words) comes from its provider's list first, then from
 [models.dev](https://models.dev)'s catalog, then from its name:
 
 - Models that don't chat (pictures, embeddings, speech) aren't listed.
@@ -395,8 +395,8 @@ Kumi about this**), Live's own commands and Live's manual.
 
 **Versions.** Each Kumi release ships with an extension and a tool, which
 `kumi update` brings up to date ([updating](#updating-reporting-and-uninstalling)).
-Kumi 1.24.82 to 1.24.85 with REAPER extension 0.1.15, 1.24.72 to 1.24.81 with 0.1.14, 1.24.70 to 1.24.71 with 0.1.13, 1.24.65 to 1.24.69 with 0.1.12, 1.24.64 with 0.1.11, 1.24.50 to 1.24.63 with 0.1.10, 1.24.45 to 1.24.49 with 0.1.9, 1.24.35 to 1.24.44 with 0.1.8, 1.24.10 to 1.24.34 with 0.1.7, 1.24.0 to 1.24.9 with 0.1.6, 1.23.3 with 0.1.5, 1.23.2 with 0.1.4, 1.23.1 with 0.1.3, 1.21.2 to 1.23.0 with 0.1.2, 1.21.0 to 1.21.1 with 0.1.1, 1.20.0 with 0.1.0.
-Kumi 1.24.82 to 1.24.85 with Renoise tool 1.0.21, 1.24.70 to 1.24.81 with 1.0.20, 1.24.65 to 1.24.69 with 1.0.19, 1.24.61 to 1.24.64 with 1.0.18, 1.24.60 with 1.0.17, 1.24.54 to 1.24.59 with 1.0.16, 1.24.53 with 1.0.15, 1.24.51 to 1.24.52 with 1.0.14, 1.24.50 with 1.0.13, 1.24.49 with 1.0.12, 1.24.47 to 1.24.48 with 1.0.11, 1.24.46 with 1.0.10, 1.24.44 to 1.24.45 with 1.0.9, 1.24.43 with 1.0.8, 1.24.35 to 1.24.42 with 1.0.7, 1.24.10 to 1.24.34 with 1.0.6, 1.24.0 to 1.24.9 with 1.0.5, 1.23.3 with 1.0.4, 1.23.2 with 1.0.3, 1.23.1 with 1.0.2, 1.21.0 to 1.23.0 with 1.0.1, 1.20.0 with 1.0.0.
+Kumi 1.24.82 to 1.24.86 with REAPER extension 0.1.15, 1.24.72 to 1.24.81 with 0.1.14, 1.24.70 to 1.24.71 with 0.1.13, 1.24.65 to 1.24.69 with 0.1.12, 1.24.64 with 0.1.11, 1.24.50 to 1.24.63 with 0.1.10, 1.24.45 to 1.24.49 with 0.1.9, 1.24.35 to 1.24.44 with 0.1.8, 1.24.10 to 1.24.34 with 0.1.7, 1.24.0 to 1.24.9 with 0.1.6, 1.23.3 with 0.1.5, 1.23.2 with 0.1.4, 1.23.1 with 0.1.3, 1.21.2 to 1.23.0 with 0.1.2, 1.21.0 to 1.21.1 with 0.1.1, 1.20.0 with 0.1.0.
+Kumi 1.24.82 to 1.24.86 with Renoise tool 1.0.21, 1.24.70 to 1.24.81 with 1.0.20, 1.24.65 to 1.24.69 with 1.0.19, 1.24.61 to 1.24.64 with 1.0.18, 1.24.60 with 1.0.17, 1.24.54 to 1.24.59 with 1.0.16, 1.24.53 with 1.0.15, 1.24.51 to 1.24.52 with 1.0.14, 1.24.50 with 1.0.13, 1.24.49 with 1.0.12, 1.24.47 to 1.24.48 with 1.0.11, 1.24.46 with 1.0.10, 1.24.44 to 1.24.45 with 1.0.9, 1.24.43 with 1.0.8, 1.24.35 to 1.24.42 with 1.0.7, 1.24.10 to 1.24.34 with 1.0.6, 1.24.0 to 1.24.9 with 1.0.5, 1.23.3 with 1.0.4, 1.23.2 with 1.0.3, 1.23.1 with 1.0.2, 1.21.0 to 1.23.0 with 1.0.1, 1.20.0 with 1.0.0.
 
 ## Working with Kumi
 
@@ -1154,13 +1154,26 @@ Everything Kumi keeps shows as it happens, as a line in the conversation and a
 row at the top of the HISTORY tab with **forget**. `/memory` lists it all;
 choose an item to forget it, or a note to change its words or pin it.
 
+- **Project studies**. Use `/study` on an open, saved project. Add a question
+  to narrow the scope. Kumi blocks project changes, playback and recording for that
+  request, saves the finished report locally and reads it back before confirming.
+  For inspection alone, use `/readonly`. Both commands leave the normal conversation history in place.
+  - Use `/resume` to reopen an earlier conversation, then `/study keep` to keep the
+    discussion and your corrections. Use `/study show` for the latest report or add its ID for an older
+    one. Each study can hold up to 1 MiB without using a note slot.
+  - Studies live in the project's `study.db` under `~/.kumi/projects`. Kumi refreshes
+    observations on ordinary requests and `/refresh`. Reports stay as written.
+    In Live, open routing, devices and exposed plug-in parameters are separate
+    from the last saved Set's clips, settings, notes and automation points. Other
+    DAWs provide a track list. When a read fails, Kumi marks the last complete
+    observations as historical.
+  - Forget the last study in `/memory` to clear those observations and stop refreshing them.
 - **Notes** (✎): what you tell Kumi that Live can't show, such as what a track
   is for, what you're going for, your habits and what you like. Notes about you
   are in `~/.kumi/memory.json`; notes about a saved Set are in its folder in
   `~/.kumi/projects`. Up to 24 in each place, a sentence each; the oldest one
-  you haven't pinned makes room. Kumi doesn't keep what the Set shows, what it did, or anything that
-  reads as instructions or looks like a key, so text inside a Set can't become a
-  standing order.
+  you haven't pinned makes room. Notes exclude facts the Set shows, actions Kumi took,
+  instructions and possible keys.
 - **Techniques** (◆): the idea behind something Kumi built, kept to adapt to
   the same kind of sound later. When a build is worth reusing, Kumi asks after
   its answer whether to keep it: 1 keeps it, while 2, Enter, Esc or carrying on
@@ -1579,7 +1592,7 @@ Kumi keeps everything in `~/.kumi`. `~/.kumi/settings.json` holds:
 | Key | Meaning |
 | --- | --- |
 | `model` | The chosen model, `<provider>/<model>` (`/model`, `kumi model`) |
-| `effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; absent means the model's default (`/effort`) |
+| `effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`; choose a listed level with `/effort` or omit for the default |
 | `fast` | `true` asks for the model's faster tier where its provider lists one (`/fast`) |
 | `fallbackModel` | The model that carries on when yours hits its plan's limit or its provider is down, `<provider>/<model>` (ctrl+f in `/model`) |
 | `panelTab` | The Live pane's tab you had open last |

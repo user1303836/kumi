@@ -306,7 +306,7 @@ pub async fn resolve_model(options: ResolveModelOptions) -> Result<ModelBinding,
                 if let Some(tier) = &service_tier {
                     extra.insert("serviceTier".into(), json!(tier));
                 }
-                if reasons {
+                if reasons || effort.is_some() {
                     extra.insert("forceReasoning".into(), json!(true));
                 }
                 let mut options = responses_request(request, extra);

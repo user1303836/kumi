@@ -23,6 +23,49 @@ fn said(text: &str, at: i64) -> SavedConversation {
     .unwrap()
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_large_tool_result_cant_make_a_successful_save_lose_the_latest_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = create_conversation_store(dir.path());
+    let id = "mv66me0m3fa91c";
+    store.save(A, id, &said("earlier", 1)).await.unwrap();
+    let mut next = said("Study the routing", 2);
+    next.checkpoint.messages.truncate(1);
+    next.checkpoint.messages.extend([
+        json!({"role":"assistant","content":[{"type":"text","text":"Checking the rack."},{"type":"tool-call","toolName":"read","toolCallId":"c1","input":{}}]}),
+        json!({"role":"tool","content":[{"type":"tool-result","toolName":"read","toolCallId":"c1","output":{"type":"text","value":"r".repeat(1_100_000)}}]}),
+        json!({"role":"assistant","content":[{"type":"text","text":"The clip controls the decay."}]}),
+    ]);
+    store.save(A, id, &next).await.unwrap();
+    drop(store);
+    let reopened = create_conversation_store(dir.path());
+    let saved = reopened.current(A).await.unwrap().unwrap().conversation;
+    assert_eq!(saved.saved_at, 2, "a save must not say it succeeded while the previous answer is still current");
+    let messages = saved.checkpoint.messages;
+    let stored = serde_json::to_string(&messages).unwrap();
+    assert!(stored.len() < 4096 && stored.contains("Study the routing") && stored.contains("The clip controls the decay."));
+    assert!(!stored.contains("tool-result") && !stored.contains("tool-call"));
+    assert!(serde_json::from_value::<Vec<kumi_ai::types::Message>>(Value::Array(messages)).is_ok());
+    // A model reconnect is part of the same exchange, even when only the tail fits.
+    let mut resumed = next.clone();
+    resumed.checkpoint.messages.extend([
+        json!({"role":"user","content":[{"type":"text","text":kumi_agent::kernel::agent::CARRY_ON_NOTE}]}),
+        json!({"role":"assistant","content":[{"type":"text","text":"Keep it."}]}),
+    ]);
+    reopened.save(A, id, &resumed).await.unwrap();
+    let continued = reopened.current(A).await.unwrap().unwrap().conversation;
+    let words = serde_json::to_string(&continued.checkpoint.messages).unwrap();
+    assert!(words.contains("Study the routing") && words.contains("The clip controls the decay.") && words.contains("Keep it."), "{words}");
+    // If even the words don't fit, say so and preserve the previous readable file.
+    next.saved_at = 3;
+    next.checkpoint.messages[3]["content"][0]["text"] = json!("y".repeat(1_100_000));
+    assert!(reopened.save(A, id, &next).await.is_err());
+    let copy = "copyfailed01";
+    assert!(reopened.create(A, copy, &next, Some("Another take"), Some(id)).await.is_err());
+    assert!(!dir.path().join(A).join("conversations").join(format!("{copy}.meta")).exists());
+    assert_eq!(reopened.current(A).await.unwrap().unwrap().conversation.saved_at, 2);
+}
+
 fn age(file: &Path, ago: Duration) {
     let file = std::fs::OpenOptions::new().write(true).open(file).unwrap();
     file.set_modified(SystemTime::now() - ago).unwrap();
@@ -390,6 +433,23 @@ async fn where_the_file_system_cant_lock_the_lock_file_names_the_kumi_that_has_i
     // As on a network drive without locks: taking the system's lock fails.
     let store = create_conversation_store(dir.path());
     store.without_file_locks();
+    // Even on a drive without system locks, a fresh import reserves its
+    // original ID immediately. A second import cannot take that name.
+    let original = "abc01234";
+    let competing = create_conversation_store(dir.path());
+    competing.without_file_locks();
+    let (ours, _) = store.reserve_import_id(Some(original)).await.unwrap();
+    assert_eq!(ours, original);
+    let (theirs, _) = competing.reserve_import_id(Some(original)).await.unwrap();
+    assert_ne!(theirs, ours);
+    let imported = dir.path().join(kumi_types::place::IMPORTED).join("conversations");
+    let named = |id: &str| imported.join(format!("{id}.lock"));
+    let lock: Value = serde_json::from_slice(&std::fs::read(named(&ours)).unwrap()).unwrap();
+    assert_eq!(lock["pid"], std::process::id());
+    drop(competing);
+    assert!(!named(&theirs).exists() && named(&ours).exists());
+    store.release(kumi_types::place::IMPORTED, &ours);
+    assert!(!named(&ours).exists());
     store.save(A, "mv66me0m3fa91c", &said("make the bass wider", 10)).await.unwrap();
     let lock = dir.path().join(A).join("conversations/mv66me0m3fa91c.lock");
     // Another Kumi that couldn't lock either named itself, and still runs: it has the conversation, for a Kumi that can

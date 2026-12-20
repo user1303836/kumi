@@ -84,6 +84,7 @@ pub struct AgentKernelOptions {
 }
 
 struct StepResult {
+    truncated: bool,
     content: Vec<AssistantPart>,
     calls: Vec<(ToolCall, Option<JsonObject>)>,
     usage: ModelUsage,
@@ -196,6 +197,7 @@ struct Running {
 }
 
 struct Inner {
+    last_answer_truncated: Cell<bool>,
     /// The DAW the conversation is about, for the words Kumi's own notes use: Live's until the session says.
     profile: Cell<DawProfile>,
     /// The binding answering now: the producer's model, or their fallback while that one can't.
@@ -309,6 +311,7 @@ pub fn create_agent_kernel(options: AgentKernelOptions) -> Result<AgentKernel, R
     let binding = Rc::new(binding);
     Ok(AgentKernel {
         inner: Rc::new(Inner {
+            last_answer_truncated: Cell::new(false),
             profile: Cell::new(DawProfile::ABLETON),
             binding: RefCell::new(binding.clone()),
             primary: binding,
@@ -600,6 +603,9 @@ impl AgentKernel {
 
 #[async_trait(?Send)]
 impl Kernel for AgentKernel {
+    fn last_answer_truncated(&self) -> bool {
+        self.inner.last_answer_truncated.get()
+    }
     async fn run(&self, input: &str, signal: Signal, emit: KernelEmit) -> Result<TurnResult, RuntimeError> {
         AgentKernel::run(self, input, signal, emit).await
     }
@@ -785,6 +791,7 @@ async fn turn(inner: Rc<Inner>, first: Message, signal: Signal, emit: KernelEmit
                 }
                 Err(error) => return Err(error),
             };
+            inner.last_answer_truncated.set(result.truncated);
             add(&mut usage.borrow_mut(), &result.usage);
             reported.set(true);
             // Each call's own, as it finishes: how full the model's context is now.
@@ -1591,7 +1598,7 @@ async fn consume(
             }
         }
     }
-    Ok(StepResult { content, calls, usage })
+    Ok(StepResult { content, calls, usage, truncated: finish_reason.unified == FinishReasonUnified::Length })
 }
 
 fn parse_arguments(raw: &str) -> Option<JsonObject> {

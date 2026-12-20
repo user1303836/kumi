@@ -442,10 +442,12 @@ impl TuiApp {
                     MemoryScope::Set if pending => format!("about {set}, kept once it's saved"),
                     MemoryScope::Set => format!("about {set}"),
                 };
-                self.memory_line(
-                    MemoryKind::Note,
-                    &format!("{} {about}: {}", if replaced.is_some() { "Updated a note" } else { "Noted" }, note.text),
-                );
+                let line = if kumi_agent::core::study::is_study(&note.id) {
+                    format!("Saved and verified for {set} · {} · /study show {}", note.text, note.id)
+                } else {
+                    format!("{} {about}: {}", if replaced.is_some() { "Updated a note" } else { "Noted" }, note.text)
+                };
+                self.memory_line(MemoryKind::Note, &line);
                 let key = format!("note:{}:{}{}", scope_key(scope), if pending { "pending:" } else { "" }, note.id);
                 self.keep(key, MemoryKind::Note, &note.text, Forget::Note(note.id));
             }
@@ -778,7 +780,11 @@ impl TuiApp {
                 // Shown as the box showed it, a long paste as its chip.
                 let shown = {
                     let mut state = self.0.state.borrow_mut();
-                    match state.held.iter().position(|h| h.when == "now" && h.taken && h.text == text) {
+                    // The steer event itself confirms delivery, even before the reply
+                    // to the request reaches us. Match the text the kernel delivers.
+                    match state.held.iter().position(|h| {
+                        h.delivery.get() != Delivery::Waiting && (h.text == text || kumi_agent::core::hidden::unhidden(&h.text) == text)
+                    }) {
                         Some(at) => state.held.remove(at).shown,
                         None => text.clone(),
                     }
@@ -940,7 +946,7 @@ impl TuiApp {
         if self.replaying() {
             return;
         }
-        if at_work && self.0.state.borrow().held.iter().any(|h| h.when == "now" && !h.taken && !h.asked) {
+        if at_work && self.0.state.borrow().held.iter().any(|h| h.when == "now" && h.delivery.get() == Delivery::Waiting) {
             self.steer_held();
         }
         if carry_on {
@@ -984,7 +990,7 @@ impl TuiApp {
     }
     /// A kept conversation's words, as a conversation without a log comes back: what the producer asked, and each
     /// answer with the steps its tools took.
-    fn resumed_words(&self, lines: Vec<TranscriptLine>) {
+    pub(super) fn resumed_words(&self, lines: Vec<TranscriptLine>) {
         let mut answer: Option<EntryRef> = None;
         for line in lines {
             let text = self.clean(&line.text, usize::MAX);
@@ -1128,7 +1134,7 @@ impl TuiApp {
         }
     }
     pub(super) fn hold(&self, raw: String, shown: String, words: Composed, when: &'static str) {
-        self.0.state.borrow_mut().held.push(Held { text: raw, shown, words, when, taken: false, asked: false });
+        self.0.state.borrow_mut().held.push(Held { text: raw, shown, words, when, delivery: Rc::new(Cell::new(Delivery::Waiting)) });
         if when == "now" {
             self.steer_held();
         }
@@ -1152,28 +1158,31 @@ impl TuiApp {
         }
     }
     fn steer_held(&self) {
-        if !self.can().steer {
+        if self.0.state.borrow().starting || !self.can().steer {
             return;
         }
-        let held = self.0.state.borrow().held.clone();
-        for (index, item) in held.into_iter().enumerate() {
-            if item.when == "now" && !item.taken && !item.asked {
-                // Asked until the answer says: a session on a thread of its own answers after the events meanwhile, and
-                // one that didn't take it is asked again at the next.
-                if let Some(current) = self.0.state.borrow_mut().held.get_mut(index) {
-                    current.asked = true;
-                }
-                self.when_answered(op::Steer { text: item.text.clone() }, move |app, taken| {
-                    if let Some(current) = app.0.state.borrow_mut().held.get_mut(index).filter(|h| h.text == item.text) {
-                        current.taken = taken.unwrap_or(false);
-                        current.asked = false;
-                    }
-                });
-            }
+        let pending: Vec<_> = self
+            .0
+            .state
+            .borrow()
+            .held
+            .iter()
+            .filter(|h| h.when == "now" && h.delivery.get() == Delivery::Waiting)
+            .map(|h| {
+                h.delivery.set(Delivery::Asked);
+                (h.text.clone(), h.delivery.clone())
+            })
+            .collect();
+        for (text, delivery) in pending {
+            self.when_answered(op::Steer { text }, move |_, taken| {
+                delivery.set(if taken.unwrap_or(false) { Delivery::Accepted } else { Delivery::Waiting });
+            });
         }
     }
     pub(super) fn after_busy(&self) {
-        if self.replaying() {
+        // The first Idle can arrive before Start returns. Let the Start reply
+        // release the queue when the session really can accept a request.
+        if self.replaying() || self.0.state.borrow().starting {
             return;
         }
         let next = {

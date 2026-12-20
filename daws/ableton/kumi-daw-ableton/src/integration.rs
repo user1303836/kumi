@@ -880,6 +880,17 @@ impl Integration for Ableton {
     async fn observe(&self, signal: Signal, hints: Option<ObserveHints>) -> Result<Observation, RuntimeError> {
         self.observer.observe(self, signal, hints).await
     }
+    async fn study_facts(
+        &self,
+        observation: &Observation,
+        saved_revision: Option<&str>,
+        signal: Signal,
+    ) -> Vec<kumi_agent::core::study::Capture> {
+        // Cleanup from a cancelled listen can outlive the wait between turns.
+        // Never turn the temporary listening setup into durable observations.
+        let Ok(_live) = self.rendering.hold(&signal).await else { return Vec::new() };
+        crate::study::read(&self.connection, observation, saved_revision, signal).await
+    }
     async fn reference_candidates(&self, _: Signal) -> Result<Vec<kumi_agent::core::references::Candidate>, RuntimeError> {
         // From the Set's model as the last look built it: no read of its own.
         Ok(crate::pins::candidates(&self.observer.model(), self.observer.selected_track().as_deref()))
@@ -949,9 +960,20 @@ impl Integration for Ableton {
         let outcome = outcome?;
         let refused = guard.take_refusal();
         match outcome.record {
-            Some(record) => {
+            Some(mut record) => {
                 if record.state == ChangeState::Undone {
                     guard.forget(id);
+                } else if record.state == ChangeState::Unsure {
+                    // Serve only sees the record. Keep Live's explanation for the audit
+                    // row, without copying the rest of the transaction into history.
+                    if let Ok(body) = serde_json::from_str::<Value>(&outcome.text) {
+                        if let Some(reason) = body["reason"].as_str().or_else(|| body["message"].as_str()) {
+                            let line = kumi_agent::core::recall::plain(reason, 420);
+                            if !line.is_empty() && !kumi_types::notes::suspect_note(&line) {
+                                record.note = Some(format!("Live didn't confirm the undo. {line}"));
+                            }
+                        }
+                    }
                 }
                 Ok(Ok(record))
             }

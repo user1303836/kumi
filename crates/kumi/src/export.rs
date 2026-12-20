@@ -597,21 +597,10 @@ pub async fn import_command(file: &str, env: &Env, out: &dyn TtyOutput, err: &dy
     };
     let store = kept(env)?;
     // The file's id, unless a conversation here has it (or had it): then another, saying why.
-    let (taken, before) = match &imported.id {
-        Some(id) => match store.find(id).await? {
-            ConversationMatch::Gone => (true, false),
-            ConversationMatch::One(row) if row.id == *id => (true, row.place == IMPORTED),
-            ConversationMatch::Several(rows) if rows.iter().any(|row| row.id == *id) => (true, false),
-            _ => (false, false),
-        },
-        None => (false, false),
-    };
-    let id = match imported.id.clone().filter(|_| !taken) {
-        Some(id) => id,
-        None => store.new_id().await,
-    };
+    let (id, before) = store.reserve_import_id(imported.id.as_deref()).await?;
+    let taken = imported.id.as_ref().is_some_and(|asked| asked != &id);
     // A name runs to 60 characters, with the mark.
-    let name = format!("{} (imported)", head(&imported.title, 49));
+    let name = format!("{} (imported)", kumi_agent::core::text::cut(&imported.title, 49));
     store.create(IMPORTED, &id, &imported.conversation, Some(name.as_str()), None).await?;
     // The store keeps the latest part of a long conversation; one whose last exchange alone is too long, it can't. What
     // it can't read back goes too: nothing's left of a refused import.

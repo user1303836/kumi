@@ -103,6 +103,8 @@ struct Record {
     listeners: RefCell<Vec<ConnectionListener>>,
     /// The integration offers an undo, which doesn't finish.
     undo_fails: Cell<bool>,
+    can_hear: Cell<bool>,
+    captures: Cell<usize>,
     goal_rig: RefCell<Option<Rc<dyn GoalRig>>>,
     /// The integration comes wrapped in a fallback, as the app has it.
     wrapped: Cell<bool>,
@@ -155,6 +157,13 @@ impl Integration for TestIntegration {
     }
     fn words(&self) -> (&'static str, &'static str) {
         ("Live", "Set")
+    }
+    fn has_hear(&self) -> bool {
+        self.record.can_hear.get()
+    }
+    async fn hear(&self, _: &HearRequest, _: Signal) -> Result<Result<Vec<HeardTake>, String>, RuntimeError> {
+        self.record.captures.set(self.record.captures.get() + 1);
+        Ok(Err("capture failed".into()))
     }
     fn has_undo(&self) -> bool {
         self.record.undo_fails.get()
@@ -394,6 +403,31 @@ local_test!(another_set_opening_says_these_notices, {
     texts.insert("continuing".into(), json!(h.notices()[before..]));
     h.session.close().await.unwrap();
     golden_texts("set_changed.json", texts);
+});
+
+local_test!(a_read_only_study_cannot_start_a_capture_even_when_playback_is_allowed, {
+    let record = Rc::new(Record::default());
+    record.can_hear.set(true);
+    let r = record.clone();
+    let run: Run = Rc::new(move |_, signal, _| {
+        let tool = r.created.borrow().last().unwrap().tools.iter().find(|t| t.name() == "listen").cloned();
+        async move {
+            if let Some(tool) = tool {
+                let _ =
+                    tool.execute(json!({"tracks":["Bass","Drums"],"from_beat":32,"beats":8}).as_object().unwrap().clone(), signal).await?;
+            }
+            Ok(complete())
+        }
+        .boxed_local()
+    });
+    let h = harness_with(record.clone(), Some(run), |o| o.listen = true);
+    live(&h, Some(SET_A));
+    h.session.start().await.unwrap();
+    h.session.submit("This is a read only task. Study the project. You are free to play the track, but do not modify the project under any circumstances.", None).await.unwrap();
+    assert_eq!(record.captures.get(), 0, "capture prepares tracks and devices before playback");
+    h.session.submit("Now listen to Bass and Drums together", None).await.unwrap();
+    assert_eq!(record.captures.get(), 1);
+    h.session.close().await.unwrap();
 });
 
 local_test!(undo_reconnect_and_listening_without_live_say_these_texts, {

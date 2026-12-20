@@ -658,7 +658,7 @@ impl TuiApp {
             // With nothing waiting, alt+↑ is ↑.
             "composer.take-back-waiting" => {
                 let mut state = self.0.state.borrow_mut();
-                let Some(at) = state.held.iter().rposition(|h| !h.taken) else { return false };
+                let Some(at) = state.held.iter().rposition(|h| h.delivery.get() == Delivery::Waiting) else { return false };
                 let item = state.held.remove(at);
                 state.editor.put_back(&[item.words]);
                 state.recall = None;
@@ -1298,7 +1298,20 @@ impl TuiApp {
                 self.0.scheduler.request();
                 return Ok(());
             }
-            Effect::Loop => {
+            Effect::KeepStudy => {
+                self.clear_editor();
+                session.op(op::KeepStudy {}).await?;
+                return Ok(());
+            }
+            Effect::ShowStudy { id } => {
+                self.clear_editor();
+                let text = session.op(op::ReadStudy { id }).await?;
+                self.resumed_words(vec![TranscriptLine { role: TranscriptRole::Assistant, text, tools: None }]);
+                self.0.state.borrow_mut().view.follow();
+                self.0.scheduler.request();
+                return Ok(());
+            }
+            Effect::Loop | Effect::Inspect => {
                 self.clear_editor();
                 self.send(&raw).await;
                 return Ok(());

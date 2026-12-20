@@ -44,6 +44,7 @@ pub fn answer(op: Op) -> Result<Reply, RuntimeError> {
         Op::ConversationLines(_) => Reply::ConversationLines(vec![]),
         Op::ConversationToExport(_) => Reply::ConversationToExport(None),
         Op::Memory(_) => Reply::Memory(None),
+        Op::KeepStudy(_) | Op::ReadStudy(_) => return Err(absent()),
         Op::Remembered(_) => Reply::Remembered(None),
         Op::Taste(_) => Reply::Taste(vec![]),
         Op::ForgetTaste(_) => Reply::ForgetTaste(false),

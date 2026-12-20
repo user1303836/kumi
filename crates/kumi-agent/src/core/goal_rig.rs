@@ -74,7 +74,7 @@ pub fn last_best_stays(best: &str, why: &str, after: &str) -> String {
 
 /// A last best left where it is, with why, and where the new one is: why there are two.
 pub fn last_best_beside(last: &str, why: &str, new: &str) -> String {
-    format!("The last “{last}” stays where it is ({why}), so the new best is beside it on “{new}”.")
+    format!("The last “{last}” stays where it is ({why}). The new best is on “{new}”. Both may play together. Mute “{last}” and unmute “{new}” to hear the new take on its own.")
 }
 
 /// A safety limiter that couldn't come off a candidate.
@@ -126,8 +126,8 @@ pub trait GoalDaw {
     async fn track_names(&self) -> Option<Vec<String>>;
     /// The slot's track as it is now (read again for each slot); None when it can't be found.
     async fn track_of(&self, slot: &str) -> Option<String>;
-    /// Mutes the track, whatever comes of it.
-    async fn mute(&self, track: &str);
+    /// Whether the DAW confirmed it muted this candidate.
+    async fn mute(&self, track: &str) -> bool;
     /// The applied change that made the slot's track (the model added it for the search), by its id.
     fn made_by_kumi(&self, slot: &str) -> Option<String>;
     /// Takes that change back (dropping what it made); whether it went.
@@ -150,17 +150,26 @@ fn tidy_order(mut slots: Vec<String>, tracks: Option<Vec<String>>) -> Vec<String
 pub async fn tidy(daw: &dyn GoalDaw, slots: Vec<String>, top: &[String]) -> Vec<String> {
     let mut said = vec![];
     for slot in tidy_order(slots, daw.track_names().await) {
-        let Some(track) = daw.track_of(&slot).await else { continue };
-        if top.contains(&slot) {
-            daw.mute(&track).await;
+        let missing = || format!("Kumi couldn't find “{slot}” to mute it. Check whether it's still playing.");
+        let Some(mut track) = daw.track_of(&slot).await else {
+            said.push(missing());
             continue;
-        }
-        let taken_back = match daw.made_by_kumi(&slot) {
-            Some(id) => daw.take_back(&id).await,
-            None => false,
         };
-        if !taken_back {
-            daw.mute(&track).await;
+        let ranked = top.contains(&slot);
+        if let Some(id) = (!ranked).then(|| daw.made_by_kumi(&slot)).flatten() {
+            if daw.take_back(&id).await {
+                continue;
+            }
+            // An unconfirmed removal may have changed positions anyway.
+            let Some(current) = daw.track_of(&slot).await else {
+                said.push(missing());
+                continue;
+            };
+            track = current;
+        }
+        if !daw.mute(&track).await {
+            said.push(format!("Kumi couldn't confirm “{slot}” was muted. It may be playing beside the best."));
+        } else if !ranked {
             said.push(format!("“{slot}” stays, muted."));
         }
     }

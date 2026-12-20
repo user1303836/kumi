@@ -46,6 +46,7 @@ irm https://github.com/user1303836/kumi/releases/latest/download/install.ps1 | i
 
 ## 你可以让 Kumi 做什么
 
+- **分析工程。** 试试 `/study 梳理路由和自动化`，Kumi 会按工程保存报告。只想查看而不保存报告时，用 `/readonly`。
 - **照着教程做出声音。** 粘贴一个 YouTube 链接：Kumi 会观看视频，并在新轨道上搭建出其中展示的内容。
 - **修正混音。** 问一句“贝斯是不是太浑？”，Kumi 会聆听、找出打架的部分并修正，每次修改后都重新聆听。
 - **匹配参考曲。** 给它一首你喜欢的曲子：Kumi 会尝试几个版本，逐一与它对比打分，再精修最好的那个。
@@ -102,6 +103,8 @@ Kumi 是免费的开源软件（MIT）。模型由你选择：
 - **本地：** Ollama、LM Studio，或 llama.cpp、vLLM 等兼容 OpenAI 的服务器；所用硬件要能以较长的上下文（Kumi 会请求约 57k token）运行支持工具调用的模型。
 - **音频模型：** 每次创建 Mirelo 任务都会消耗你自己的积分，与聊天费用分开，并逐项显示积分通知。仅有 API 密钥不会启用付费使用。自托管模型有各自的硬件成本和许可。
 
+输入 `/effort` 可以查看所选模型在当前提供方支持的思考级别。
+
 </details>
 
 <details>
@@ -122,7 +125,7 @@ Kumi 在本地分析音频，并为素材库和音乐收藏建立索引。对话
 
 ## 当前状态
 
-Kumi 1.24.85 已在 macOS 的 Ableton Live 12.4（测试版）中验证。
+Kumi 1.24.86 已在 macOS 的 Ableton Live 12.4（测试版）中验证。
 在 Windows 上，安装和升级已经过验证，但与 Live 一起使用还是新的。
 出问题时请发送 `kumi report`。
 REAPER 7.82 和 Renoise 3.5.4 已在 macOS 上验证。在 Windows 和 Linux 上，CI 验证了装入 Kumi 的扩展和工具以及加载该扩展，但在那里配合 REAPER 和 Renoise 使用还是新的。
