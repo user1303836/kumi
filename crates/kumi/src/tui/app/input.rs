@@ -91,9 +91,7 @@ impl TuiApp {
         if let Some(voice) = &self.0.voice {
             match &event {
                 InputEvent::Key { repeat, .. } if !busy_panel && self.talks(&event) => {
-                    self.close_to_editor();
-                    self.0.state.borrow_mut().tree_cursor = None;
-                    self.0.tabs.leave();
+                    self.prepare_dictation();
                     voice.press(*repeat);
                     self.0.scheduler.request();
                     return;
@@ -117,7 +115,7 @@ impl TuiApp {
         }
         let typed = matches!(event, InputEvent::Text { .. });
         match event {
-            InputEvent::Paste { text } if self.can().attachments && attach::pasted_files(&text).is_some() => {
+            InputEvent::Paste { text } if !self.searching() && self.can().attachments && attach::pasted_files(&text).is_some() => {
                 // Files dragged in arrive as their paths: they go with the next message instead.
                 let files: Vec<Attachment> =
                     attach::pasted_files(&text).unwrap_or_default().iter().filter_map(|path| attach::attachment(path)).collect();
@@ -251,13 +249,13 @@ impl TuiApp {
         self.0.tabs.leave();
         let mut state = self.0.state.borrow_mut();
         state.tree_cursor = None;
-        let clean = sanitize_text(text, &[]);
-        // While looking back through what was sent, they're what to find.
+        // While looking back through what was sent, the search cleans its own query.
         if state.search.is_some() {
             drop(state);
-            self.search_type(&clean);
+            self.search_type(text);
             return;
         }
+        let clean = sanitize_text(text, &[]);
         let began = state.editor.is_empty();
         if typed {
             state.editor.type_text(&clean);
@@ -508,7 +506,16 @@ impl TuiApp {
             return;
         }
         if self.searching() {
-            if self.act_in(Scope::Search, &chord) {
+            let arrows = matches!(name, "up" | "down") && mods == Modifiers::NONE;
+            // With no result, bare arrows can still reach the draft's command menu. Other
+            // browsing keys must never fall through and edit the draft.
+            if self
+                .0
+                .keymap
+                .actions(Scope::Search, &chord)
+                .into_iter()
+                .any(|id| self.act(id) || (!arrows && matches!(id, "search.older" | "search.newer")))
+            {
                 return;
             }
             // Visiting help or settings leaves the draft and the search exactly where they were.
@@ -617,7 +624,8 @@ impl TuiApp {
             }
             // While looking back through what was sent.
             "search.back" => self.search_back(),
-            "search.erase" => self.search_erase(),
+            "search.older" | "search.newer" => return self.step_search(id == "search.older"),
+            "search.clear" | "search.erase" => self.search_erase(id == "search.clear"),
             "search.take" => self.search_end(true),
             "search.cancel" => self.search_end(false),
             // The conversation in detail: from the tabs too, which it leaves, and from the tree, whose cursor it keeps.
@@ -861,21 +869,24 @@ impl TuiApp {
     fn remember_sent(&self, raw: &str, words: &Composed) {
         let Some(history) = &self.0.options.history else { return };
         history.borrow_mut().add(raw);
-        if !words.has_chips() {
+        let history = history.borrow();
+        let Some(entry) = history.entries().last() else { return };
+        let mut state = self.0.state.borrow_mut();
+        state.sent_words.retain(|(kept, _)| kept != entry);
+        // A paste must never restore anything that input history removed, including a secret
+        // inside the chip. In that case ↑ and Ctrl-R bring back only the safe history text.
+        if !words.has_chips() || string::trim(raw) != entry {
             return;
         }
-        let Some(entry) = history.borrow().entries().last().cloned() else { return };
         // What it named with @ comes back as words, to be named again, and fresh.
         let words = words.without_references();
-        if !words.has_chips() {
+        if !words.has_chips() || string::trim(&words.expanded()) != entry {
             return;
         }
-        let mut state = self.0.state.borrow_mut();
-        state.sent_words.retain(|(kept, _)| *kept != entry);
         if state.sent_words.len() >= SENT_WORDS_KEPT {
             state.sent_words.remove(0);
         }
-        state.sent_words.push((entry, words));
+        state.sent_words.push((entry.clone(), words));
     }
     /// Whether a message is past what the session takes at once: then it's said so, and the box keeps it.
     fn too_long(&self, raw: &str) -> bool {

@@ -796,7 +796,7 @@ impl TuiApp {
         } else if let Some(hint) = overlay_hint {
             hint
         } else if state.search.is_some() {
-            self.keys_hint(super::composer::SEARCH_HINT)
+            self.search_hint(width)
         } else if let Some(hint) = menu.hint(self, width) {
             hint
         } else if let Some(voice) = &voice {

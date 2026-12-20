@@ -1514,6 +1514,10 @@ case!(help_search_finds_keys_and_commands_and_leaves_the_draft_and_scroll_in_pla
     h.type_text("\x7f").await;
     h.wait_for("Find: /quit▏").await;
     h.has("Close Kumi");
+    // Redact the whole paste before limiting the query, even at the cut.
+    h.type_text(&format!("\x15\x1b[200~{}private-token\x1b[201~", "x".repeat(245))).await;
+    h.wait_for("[redacted]").await;
+    assert!(!has(&h.screen(), "private-tok"));
     h.escape().await;
     h.wait_for("Keys and commands").await;
     assert_eq!(help_scrolled(&h), before);

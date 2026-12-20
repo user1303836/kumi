@@ -361,9 +361,7 @@ impl Overlay<TuiApp> for AudioFieldPanel {
                                         return Ok(());
                                     }
                                     if field.secret() {
-                                        let mut state = app.0.state.borrow_mut();
-                                        state.secrets.push(value.clone());
-                                        state.stream.add_secret(value);
+                                        app.add_secret(value);
                                     }
                                     let was_open = app.0.state.borrow().overlays.is_top(&panel);
                                     if let Some(editor) = panel.borrow_mut().downcast_mut::<AudioFieldPanel>() {

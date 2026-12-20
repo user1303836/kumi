@@ -341,7 +341,8 @@ case!(taking_a_message_back_keeps_edits_to_recalled_words, async {
 });
 
 case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
-    let (_tmp, history) = with_history(&["make the kick punchier", "add reverb to the snare", "make the kick shorter"]);
+    let (_tmp, history) =
+        with_history(&["make the kick shorter", "make the kick punchier", "add reverb to the snare", "make the kick shorter"]);
     let h = Harness::with(120, 36, Rc::new(Control::default()), |o| {
         o.history = Some(history);
         o.keys = Some(Ok(serde_json::json!({ "app.help": "f7 f8" })));
@@ -352,13 +353,23 @@ case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
     // Looking starts at the newest; words narrow it; ctrl+r again goes older, and stays on the oldest found.
     h.type_text("\x12").await;
     assert!(has(&composer(&h), "search:") && has(&composer(&h), "make the kick shorter"));
-    h.has("ctrl+r older · enter uses it · esc goes back");
+    h.has("↑↓ browse · ctrl+r older · enter uses it · esc goes back");
+    h.has("1 of 3");
     h.type_text("kick").await;
     assert!(has(&composer(&h), "search: kick") && has(&composer(&h), "make the kick shorter"));
     h.type_text("\x12").await;
     assert!(has(&composer(&h), "make the kick punchier"));
     h.type_text("\x12").await;
     assert!(has(&composer(&h), "make the kick punchier"));
+    h.has("2 of 2");
+    h.type_text("\x1b[B").await;
+    h.wait_for("1 of 2").await;
+    h.has("make the kick shorter");
+    h.type_text("\x1b[A").await;
+    h.wait_for("2 of 2").await;
+    h.has("make the kick punchier");
+    h.type_text("\x0e").await;
+    h.wait_for("1 of 2").await;
     h.type_text("zz").await;
     assert!(has(&composer(&h), "Nothing sent has these words"));
     h.type_text("\x7f\x7f").await;
@@ -389,6 +400,34 @@ case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
     h.type_text("\x15/").await;
     h.type_text("\x12").await;
     assert!(!has(&h.screen(), "Start a fresh conversation"));
+    h.close().await;
+});
+
+case!(search_shows_the_matching_lines_and_a_file_path_pasted_into_it_stays_a_query, async {
+    let message = "Drums\nOverheads\nRoom\nBass\nGuitars\nKeys\nSängerin\nVocals\nEffects";
+    let (tmp, history) = with_history(&["piano", message]);
+    let h = Harness::with(32, 13, Rc::new(Control::default()), |o| o.history = Some(history));
+    h.start().await;
+    h.connect();
+    h.type_text("mix draft\x12SÄNGER").await;
+    h.wait_for("Sängerin").await;
+    h.has("1/1");
+    h.type_text("👩‍🎤").await;
+    h.wait_until_hidden("Sängerin").await;
+    h.type_text("\x7f").await;
+    h.wait_for("Sängerin").await;
+    h.type_text("\x15").await;
+    h.wait_for("1/2").await;
+    h.has("Drums");
+    let file = tmp.path().join("kick.wav");
+    std::fs::write(&file, b"kick").unwrap();
+    h.type_text(&format!("\x1b[200~{}\x1b[201~", file.display())).await;
+    h.wait_for("kick.wav").await;
+    h.has("Nothing sent has these");
+    h.escape().await;
+    h.wait_for("mix draft").await;
+    h.type_text("\r").await;
+    h.wait_for_call("submit:mix draft").await;
     h.close().await;
 });
 
@@ -816,6 +855,14 @@ case!(a_sent_paste_comes_back_from_up_and_ctrl_r_as_its_chip, async {
     assert!(has(&composer(&h), "look [pasted 500 lines]"), "{:?}", composer(&h));
     h.type_text("\r").await;
     assert_eq!(h.calls().iter().filter(|call| **call == format!("submit:look {log}")).count(), 2, "{:?}", h.calls());
+    // A match inside the paste is visible in context, without expanding the whole log into the box.
+    h.type_text("\x12error 473").await;
+    h.wait_for("error 473: the bus clipped").await;
+    assert!(!has(&h.screen(), "error 500: the bus clipped"));
+    h.type_text("\r").await;
+    h.wait_until_hidden("search:").await;
+    assert!(has(&composer(&h), "look [pasted 500 lines]"));
+    h.type_text("\x15").await;
     // ctrl+r finds it by its words and shows its chip, and enter puts it in the box so.
     h.type_text("\x12look").await;
     assert!(has(&composer(&h), "look [pasted 500 lines]"), "{:?}", composer(&h));
@@ -1281,6 +1328,36 @@ fn end_of(h: &Harness, text: &str) -> (i32, i32) {
     let at = line.find(text).unwrap() + text.len();
     (kumi::tui::width::text_width(&line[..at]), row as i32)
 }
+
+case!(a_paste_in_history_cannot_restore_what_history_removed, async {
+    let (_tmp, history) = with_history(&[]);
+    let h = Harness::with(120, 36, Rc::new(Control::default()), |o| {
+        o.history = Some(history.clone());
+        o.keys = Some(Ok(serde_json::json!({ "search.older": "delete" })));
+    });
+    h.start().await;
+    h.connect();
+    let lines = "level ok\n".repeat(12);
+    let raw = format!("password=example-only {lines}token=also-fake");
+    h.type_text(&format!("password=example-only \x1b[200~{lines}token=also-fake\x1b[201~\r")).await;
+    h.wait_for_call(&format!("submit:{raw}")).await;
+    let safe = history.borrow().entries().last().unwrap().clone();
+    assert!(safe.contains("password=[redacted]") && safe.contains("token=[redacted]"));
+    h.type_text("draft\x01\x12\x1b[200~private-token\x1b[201~").await;
+    h.wait_for("search: [redacted]").await;
+    h.type_text("\x7f").await;
+    assert!(!has(&composer(&h), "private-toke"));
+    h.type_text("\x15missing\x1b[3~").await;
+    h.wait_for("search: missing").await;
+    h.escape().await;
+    h.wait_for("draft").await;
+    h.type_text("\x05\x15\x12password").await;
+    h.wait_for("password=[redacted]").await;
+    h.type_text("\r\r").await;
+    h.wait_for_call(&format!("submit:{safe}")).await;
+    assert_eq!(h.calls().iter().filter(|c| c.starts_with("submit:password=example-only")).count(), 1);
+    h.close().await;
+});
 
 case!(an_input_method_opens_just_past_what_ctrl_r_looks_for, async {
     let (_tmp, history) = with_history(&["make the kick punchier", "add reverb to the snare"]);

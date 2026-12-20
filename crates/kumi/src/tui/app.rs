@@ -1208,6 +1208,21 @@ impl TuiApp {
     fn busy(&self) -> bool {
         matches!(self.session().status().state, TurnState::Running | TurnState::Cancelling)
     }
+    /// A key saved from a panel gets the same protection as one loaded at startup.
+    fn add_secret(&self, secret: String) {
+        if secret.is_empty() {
+            return;
+        }
+        if let Some(history) = &self.0.options.history {
+            history.borrow_mut().add_secret(&secret);
+        }
+        let mut state = self.0.state.borrow_mut();
+        state.search = None;
+        state.sent_words.retain(|(text, _)| !text.contains(&secret));
+        state.secrets.push(secret.clone());
+        state.stream.add_secret(secret);
+    }
+
     fn clean(&self, text: &str, max: usize) -> String {
         head(&sanitize_text(text, &self.0.state.borrow().secrets), max)
     }
@@ -1610,6 +1625,16 @@ pub(crate) fn continue_hint(now: Option<ConversationNow>) -> Option<String> {
 const CHANGE_FLASH_MS: f64 = 4000.;
 /// Steps the conversation doesn't show: what Kumi keeps on its own, and finding a tool that wasn't sent up front.
 const QUIET_TOOLS: &[&str] = &["remember", "forget", "save_recipe", "forget_recipe", "reaction", "find_tools"];
+/// Search fields erase whole joined characters. Keep joiners for editing only when those
+/// are the sole difference, and never keep text behind a redaction for Backspace to expose.
+fn clean_query(typed: &mut String, secrets: &[String]) -> String {
+    let clean = sanitize_text(typed, secrets);
+    if clean != *typed && !typed.chars().filter(|c| *c != '\u{200d}').eq(clean.chars()) {
+        typed.clone_from(&clean);
+    }
+    clean
+}
+
 fn head(text: &str, count: usize) -> String {
     String::from_utf16_lossy(&text.encode_utf16().take(count).collect::<Vec<_>>())
 }

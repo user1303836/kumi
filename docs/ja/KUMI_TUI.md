@@ -182,13 +182,13 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | Ctrl-K / Ctrl-U | 行の末尾 / 先頭まで切り取る |
 | Ctrl-Y | 最後に切り取ったものを戻す（Ctrl-W を 2 回など、続けて切り取った分はまとめて戻る）。直後の Alt-Y で、その前に切り取ったものと入れ替える |
 | Ctrl-- (Ctrl-_) | 入力欄で元に戻す。続けて入力・削除した分、貼り付け、切り取り、話した内容をそれぞれ 1 回で戻す。Ctrl-- でターミナルが縮小表示になる環境（Windows Terminal、GNOME Terminal、Konsole）では Ctrl-_（Ctrl-Shift--）を使う |
-| Ctrl-R | 送ったメッセージを、入力した言葉で遡って探す。もう一度 Ctrl-R でさらに前のもの、Enter で入力欄に入れ、Esc で下書きに戻る |
+| Ctrl-R | 送信履歴を検索し、重複を省いて新しい順に表示する。↑、Ctrl-P、Ctrl-R で古い候補へ、↓、Ctrl-N で新しい候補へ移動。Ctrl-U で検索語を消し、Enter または Tab で入力欄に入れ、Esc で下書きに戻る |
 | Ctrl-G | 下書きを、VISUAL か EDITOR で指定した自分のエディタで開く（ウインドウで開くエディタは閉じるまで待つ指定が要る：`code --wait`）。保存した内容が入力欄に戻り、Ctrl-- で元に戻せる |
 | Ctrl-S | 下書きを添付ファイルごと脇に置く。入力欄が空のときの Ctrl-S で戻す（入力欄に文字があれば入れ替わる） |
 | Ctrl-T | 入力の代わりに話す：もう一度押すと止まり、押したまま話すこともできる。話した内容はカーソル位置に入る。Enter で止めてすぐ送り、Esc で破棄する |
 | Ctrl-V | クリップボードの画像（スクリーンショットなど）を次のメッセージに添える。ウインドウにドラッグしたファイルも同じように添えられる |
 | `@` | トラック、デバイス、インストゥルメント、自分のサウンド・パレット・テクニックを正確に指す。`@` の後に打つと候補が出て、Tab か Enter で選んだものが入る（`@Drums`）。Kumi にはまさにそれが伝わる。Backspace でまるごと消え、↑ と Ctrl-G では言葉として戻るので、もう一度指し直す |
-| 長い貼り付け | 10 行または 1,000 文字を超える貼り付けは `[pasted 41 lines]` のような 1 つのチップになる。Backspace でまるごと消え、Kumi には全文が届き、会話にはチップと最初の行の冒頭が出る。Kumi の作業中に待たせたメッセージ、Alt-↑ で戻したもの、停止後に戻ったもの、↑ や Ctrl-R で呼び戻したものもチップのまま。1 つのメッセージは 256 KB まで：それより長いと入力欄の下にそう出て、Enter を押しても欄に残る。履歴ファイルには長いメッセージの最初の 4,096 文字が `…` 付きで残る。Kumi の起動後に送ったものは ↑ で全文が戻る |
+| 長い貼り付け | 10 行または 1,000 文字を超える貼り付けは `[pasted 41 lines]` のような 1 つのチップになる。Backspace でまるごと消え、Kumi には全文が届き、会話にはチップと最初の行の冒頭が出る。Kumi の作業中に待たせたメッセージ、Alt-↑ で戻したもの、停止後に戻ったもの、↑ や Ctrl-R で呼び戻したものもチップのまま。1 つのメッセージは 256 KB まで：それより長いと入力欄の下にそう出て、Enter を押しても欄に残る。履歴ファイルには長いメッセージの最初の 4,096 文字が `…` 付きで残る。起動後の履歴は ↑ で全文が戻る。Ctrl-R では貼り付けの中で一致した箇所の前後を表示する。履歴で秘密情報を伏せた場合は、↑ と Ctrl-R でも伏せたままの文が戻る |
 | 空の入力欄で Backspace | 最後に添えたファイルを取り消す |
 | F1、空の入力欄で `?` | 下書きを残したままヘルプを開く。メッセージを `?` で始めるには、先にスペースを入力するか、貼り付ける |
 
@@ -235,7 +235,7 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | Kumi | `app.stop`（esc）、`app.take-back`（空の入力欄での esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（f1）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | ペイン | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）。タブでは `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）。ツリーでは `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
 | `/` と `@` のメニュー | `menu.up`、`menu.down`、`list.page-up`、`list.page-down`、`menu.complete`（tab）、`menu.run`（enter。`@` では tab と同じく選んだものを入れる）、`menu.close`（esc） |
-| 振り返り（ctrl+r） | `search.back`（ctrl+r）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
+| 振り返り（ctrl+r） | `search.back`（ctrl+r）、`search.older`（↑、ctrl+p）、`search.newer`（↓、ctrl+n）、`search.clear`（ctrl+u）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
 | 聴いている間 | `voice.send`（enter）、`voice.drop`（esc、ctrl+c） |
 | 選択したテキスト | `selection.copy`（ctrl+c）、`selection.clear`（esc） |
 | ヘルプ | `help.up`、`help.down`、`help.page-up`、`help.page-down`、`help.top`（home）、`help.end`（end）、`help.close`（esc、enter、ctrl+c、`?`、f1）、`help.find`（ctrl+f）、`help.search-erase`、`help.search-clear`（ctrl+u）、`help.search-drop`（esc、ctrl+f、enter、ctrl+c） |

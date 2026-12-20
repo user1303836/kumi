@@ -76,12 +76,17 @@ impl Composed {
 
     /// Each chip's whole paste in its place: what's sent.
     pub fn expanded(&self) -> String {
-        whole(&self.chars, &self.chips)
+        with_chips(&self.chars, &self.chips, |chip| &chip.text)
     }
 
     /// Each chip as its label and the start of its first line: what the conversation shows.
     pub fn shown(&self) -> String {
         shown(&self.chars, &self.chips)
+    }
+
+    /// The words visible in the box, without expanding pasted blocks.
+    pub(super) fn labels(&self) -> String {
+        with_chips(&self.chars, &self.chips, |chip| &chip.label)
     }
 
     /// What its chips name with `@`, in the order they come, each once.
@@ -125,13 +130,13 @@ fn chip_of<'a>(chips: &'a [Chip], grapheme: &'a str) -> Option<(&'a Chip, &'a st
     chips.get(at).map(|chip| (chip, &grapheme[first.len_utf8()..]))
 }
 
-/// Characters with each chip's whole paste in its place.
-fn whole(graphemes: &[String], chips: &[Chip]) -> String {
+/// Characters with each chip's text or its label in place.
+fn with_chips(graphemes: &[String], chips: &[Chip], render: fn(&Chip) -> &str) -> String {
     let mut text = String::new();
     for grapheme in graphemes {
         match chip_of(chips, grapheme) {
             Some((chip, rest)) => {
-                text.push_str(&chip.text);
+                text.push_str(render(chip));
                 text.push_str(rest);
             }
             None => text.push_str(grapheme),
@@ -735,7 +740,7 @@ impl Editor {
 
     /// Characters of the box with each chip's whole paste in its place.
     fn whole(&self, graphemes: &[String]) -> String {
-        whole(graphemes, &self.chips)
+        with_chips(graphemes, &self.chips, |chip| &chip.text)
     }
 
     /// Replaces characters `from..to` with `text`, leaving the cursor just after it. The text stays split into the
