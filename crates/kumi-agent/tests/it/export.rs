@@ -420,6 +420,35 @@ fn export_then_import_shows_the_same_words_and_carries_on_with_any_model() {
     }
 }
 
+#[test]
+fn reused_provider_ids_still_pair_each_exported_result_with_its_own_step() {
+    let mut conversation = conversation();
+    let call = |id: &str, name: &str| json!({"type":"tool-call","toolCallId":id,"toolName":name,"input":{}});
+    let result = |id: &str, text: &str| json!({"type":"tool-result","toolCallId":id,"output":{"type":"text","value":text}});
+    conversation.checkpoint.messages = vec![
+        json!({"role":"user","content":"Read the routing"}),
+        json!({"role":"assistant","content":[call("one","remember"),call("two","read_clips")]}),
+        json!({"role":"tool","content":[result("one","private note"),result("two","clips here")]}),
+        json!({"role":"assistant","content":[call("one","read_devices"),call("two","read_tracks")]}),
+        json!({"role":"tool","content":[result("two","tracks here"),result("one","devices here")]}),
+        json!({"role":"assistant","content":[call("one","read_notes"),call("two","read_routes")]}),
+        json!({"role":"tool","content":[result("two","routes here"),result("one","notes here")]}),
+    ];
+    let source =
+        Source { id: "k3x9a1b2", conversation: &conversation, title: "Read it", place: None, words: ("Live", "Set"), created: NOW - 100 };
+    let full = options(true);
+    let saved = json(&source, &full);
+    let doc: Value = serde_json::from_str(&saved).unwrap();
+    assert_paired(doc["messages"].as_array().unwrap());
+    assert_paired(&import(&saved, NOW, "kumi").unwrap().conversation.checkpoint.messages);
+    for output in [saved, markdown(&source, &full), html(&source, &full)] {
+        assert!(!output.contains("private note"));
+        for what in ["clips", "tracks", "devices", "routes", "notes"] {
+            assert_eq!(output.matches(&format!("{what} here")).count(), 1, "{what}");
+        }
+    }
+}
+
 /// Each call answered right after its message, once, and every result answering a call.
 fn assert_paired(messages: &[Value]) {
     let mut open: Vec<String> = Vec::new();

@@ -3,6 +3,7 @@
 //! observations, the producer's notes, Kumi's notes to the model or the model's reasoning. Every word passes the
 //! redactor on its way out, and an import takes its file as untrusted.
 
+use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -136,10 +137,16 @@ enum Said {
 }
 
 struct Step {
-    id: String,
     label: String,
     input: Option<String>,
     result: Option<String>,
+}
+
+#[derive(Default)]
+struct Calls {
+    count: usize,
+    pending: HashMap<String, Call>,
+    left_out: HashSet<String>,
 }
 
 /// A call as the export keeps it: its new id, the name it goes by, and whether its result stays out.
@@ -460,11 +467,15 @@ fn clean(messages: &[Value], options: &Options) -> Cleaned {
     let mut out: Vec<Value> = Vec::new();
     let mut earlier = Vec::new();
     let mut partial = false;
-    let mut calls: HashMap<String, Call> = HashMap::new();
-    let mut left_out: HashSet<String> = HashSet::new();
+    let mut calls = Calls::default();
     let mut carried_on = false;
     for message in messages {
         let parts = parts_of(message);
+        if message["role"] != "tool" {
+            // Providers can start numbering again on every response.
+            calls.pending.clear();
+            calls.left_out.clear();
+        }
         match message.get("role").and_then(Value::as_str) {
             Some("user") => {
                 let pictures = parts.iter().filter(|part| kind(part) == "file").count();
@@ -488,8 +499,8 @@ fn clean(messages: &[Value], options: &Options) -> Cleaned {
                                 content.push(json!({"type": "text", "text": text}));
                             }
                         }
-                        "tool-call" => content.extend(call_of(part, options, &mut calls, &mut left_out)),
-                        "tool-result" => ran.extend(result_of(part, options, &calls, &left_out)),
+                        "tool-call" => content.extend(call_of(part, options, &mut calls)),
+                        "tool-result" => ran.extend(result_of(part, options, &calls)),
                         _ => {}
                     }
                 }
@@ -503,11 +514,8 @@ fn clean(messages: &[Value], options: &Options) -> Cleaned {
                 }
             }
             Some("tool") => {
-                let content: Vec<Value> = parts
-                    .iter()
-                    .filter(|part| kind(part) == "tool-result")
-                    .filter_map(|part| result_of(part, options, &calls, &left_out))
-                    .collect();
+                let content: Vec<Value> =
+                    parts.iter().filter(|part| kind(part) == "tool-result").filter_map(|part| result_of(part, options, &calls)).collect();
                 if !content.is_empty() {
                     add(&mut out, "tool", content, true);
                 }
@@ -657,16 +665,17 @@ fn framed<'a>(text: &'a str, setup: &str) -> Option<&'a str> {
 
 /// A call as the export keeps it: under its tool's own name with nothing of its input, or as it was (redacted) in a full
 /// export. None for a tool whose calls never leave Kumi.
-fn call_of(part: &Value, options: &Options, calls: &mut HashMap<String, Call>, left_out: &mut HashSet<String>) -> Option<Value> {
+fn call_of(part: &Value, options: &Options, calls: &mut Calls) -> Option<Value> {
     let id = part.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
     let name = part.get("toolName").and_then(Value::as_str).unwrap_or("");
     let input = part.get("input").filter(|input| !input.is_null()).or_else(|| part.get("args")).cloned().unwrap_or(Value::Null);
     let (tool, _) = shown(name, &input);
     if NEVER.contains(&tool) {
-        left_out.insert(id);
+        calls.left_out.insert(id);
         return None;
     }
-    let number = format!("call_{}", calls.len() + 1);
+    calls.count += 1;
+    let number = format!("call_{}", calls.count);
     // The name call_tool ran is the model's words: it passes the redactor too.
     let (kept, input) = if options.full {
         let named = options.redacted.then(|| named_secrets_out(&input));
@@ -674,18 +683,18 @@ fn call_of(part: &Value, options: &Options, calls: &mut HashMap<String, Call>, l
     } else {
         ((options.redact)(tool), json!({}))
     };
-    calls.insert(id, Call { id: number.clone(), name: kept.clone(), step_only: STEP_ONLY.contains(&tool) });
+    calls.pending.insert(id, Call { id: number.clone(), name: kept.clone(), step_only: STEP_ONLY.contains(&tool) });
     Some(json!({"type": "tool-call", "toolCallId": number, "toolName": kept, "input": input}))
 }
 
 /// A result as the export keeps it: as words (redacted) in a full export, else that it was left out. None without its
 /// call.
-fn result_of(part: &Value, options: &Options, calls: &HashMap<String, Call>, left_out: &HashSet<String>) -> Option<Value> {
+fn result_of(part: &Value, options: &Options, calls: &Calls) -> Option<Value> {
     let id = part.get("toolCallId").and_then(Value::as_str).unwrap_or("");
-    if left_out.contains(id) {
+    if calls.left_out.contains(id) {
         return None;
     }
-    let call = calls.get(id)?;
+    let call = calls.pending.get(id)?;
     let text = if options.full && !call.step_only {
         let output = part.get("output").filter(|output| !output.is_null()).or_else(|| part.get("result")).cloned().unwrap_or(Value::Null);
         let text = (options.redact)(&result_text(&output, options.redacted));
@@ -705,6 +714,7 @@ fn result_of(part: &Value, options: &Options, calls: &HashMap<String, Call>, lef
 /// message between them starts a new paragraph.
 fn said_of(messages: &[Value], options: &Options) -> Vec<Said> {
     let mut said: Vec<Said> = Vec::new();
+    let mut positions = HashMap::new();
     for message in messages {
         let parts = parts_of(message);
         match message.get("role").and_then(Value::as_str) {
@@ -734,8 +744,11 @@ fn said_of(messages: &[Value], options: &Options) -> Vec<Said> {
                             let name = part.get("toolName").and_then(Value::as_str).unwrap_or("");
                             let input = part.get("input").cloned().unwrap_or(Value::Null);
                             let (tool, inner) = shown(name, &input);
+                            if options.full {
+                                let id = part["toolCallId"].as_str().unwrap_or_default();
+                                positions.insert(id.to_owned(), steps.len());
+                            }
                             steps.push(Step {
-                                id: part.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string(),
                                 label: (options.redact)(&(options.label)(tool)),
                                 input: options.full.then(|| stringify_pretty(inner, 2)),
                                 result: None,
@@ -748,7 +761,10 @@ fn said_of(messages: &[Value], options: &Options) -> Vec<Said> {
             Some("tool") => {
                 let Some(Said::Kumi { steps, .. }) = said.last_mut() else { continue };
                 for part in parts.iter().filter(|part| kind(part) == "tool-result") {
-                    attach(steps, part, options);
+                    let id = part["toolCallId"].as_str().unwrap_or_default();
+                    if let Some(step) = positions.remove(id).and_then(|at| steps.get_mut(at)) {
+                        step.result = part["output"]["value"].as_str().map(str::to_string);
+                    }
                 }
             }
             _ => {}
@@ -760,17 +776,6 @@ fn said_of(messages: &[Value], options: &Options) -> Vec<Said> {
         }
     }
     said
-}
-
-/// A step's result, beside its call, in a full export.
-fn attach(steps: &mut [Step], part: &Value, options: &Options) {
-    if !options.full {
-        return;
-    }
-    let id = part.get("toolCallId").and_then(Value::as_str).unwrap_or("");
-    if let Some(step) = steps.iter_mut().rev().find(|step| step.id == id) {
-        step.result = part.get("output").and_then(|output| output.get("value")).and_then(Value::as_str).map(str::to_string);
-    }
 }
 
 /// A message's parts: older saves keep a message's words as a string.
@@ -1772,18 +1777,22 @@ fn renumbered(mut messages: Vec<Value>) -> Vec<Value> {
 /// Every call followed by its result, as models want them: a call whose result is missing gets one saying it was left
 /// out, right after it, and a result without its call goes.
 fn pair(messages: Vec<Value>) -> Vec<Value> {
-    fn close(out: &mut Vec<Value>, open: &mut Vec<(String, String)>) {
+    fn close(out: &mut Vec<Value>, open: &mut IndexMap<String, Option<String>>) {
         if open.is_empty() {
             return;
         }
         let results: Vec<Value> = open
             .drain(..)
+            .filter_map(|(id, name)| name.map(|name| (id, name)))
             .map(|(id, name)| json!({"type": "tool-result", "toolCallId": id, "toolName": name, "output": {"type": "text", "value": LEFT_OUT}}))
             .collect();
-        add(out, "tool", results, true);
+        if !results.is_empty() {
+            add(out, "tool", results, true);
+        }
     }
     let mut out: Vec<Value> = Vec::with_capacity(messages.len());
-    let mut open: Vec<(String, String)> = Vec::new();
+    // Keep call order for missing results, but find each incoming result by id.
+    let mut open = IndexMap::<String, Option<String>>::new();
     for message in messages {
         let role = message.get("role").and_then(Value::as_str).unwrap_or("").to_string();
         if role == "tool" {
@@ -1791,13 +1800,7 @@ fn pair(messages: Vec<Value>) -> Vec<Value> {
                 .into_iter()
                 .filter(|part| {
                     let id = part.get("toolCallId").and_then(Value::as_str).unwrap_or("");
-                    match open.iter().position(|(call, _)| call == id) {
-                        Some(at) => {
-                            open.remove(at);
-                            true
-                        }
-                        None => false,
-                    }
+                    open.get_mut(id).and_then(Option::take).is_some()
                 })
                 .collect();
             if !content.is_empty() {
@@ -1810,7 +1813,7 @@ fn pair(messages: Vec<Value>) -> Vec<Value> {
             for part in parts_of(&message).iter().filter(|part| kind(part) == "tool-call") {
                 let id = part.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_string();
                 let name = part.get("toolName").and_then(Value::as_str).unwrap_or("").to_string();
-                open.push((id, name));
+                open.insert(id, Some(name));
             }
         }
         out.push(message);
