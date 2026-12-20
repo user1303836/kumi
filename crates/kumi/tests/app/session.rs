@@ -1169,8 +1169,11 @@ local_test!(queued_conversation_write_reports_failure_and_the_next_save_can_succ
     assert!(!h.notice(&dir.path().to_string_lossy()));
     std::fs::remove_dir(&blocker).unwrap();
     h.session.submit("this too", None).await.unwrap();
-    h.session.close().await.unwrap();
+    // Let the retry finish while notices still reach the user. Shutdown carries
+    // forward the first error if it starts with a failed save still in the queue.
+    assert!(h.session.conversation_to_export().await.is_some());
     assert_eq!(store.current(SET_A).await.unwrap().unwrap().conversation.turns, Some(2));
+    h.session.close().await.unwrap();
 });
 local_test!(saved_conversation_restart_new_and_explicit_resume, {
     let dir = tempfile::tempdir().unwrap();
