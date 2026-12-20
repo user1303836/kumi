@@ -34,14 +34,16 @@ pub struct Drawn<M> {
 
 // A request works on a copy of a set. Let it finish publishing that copy
 // before applying native undo or redo events, including on error or cancellation.
-type Transitions = RefCell<Vec<Box<dyn FnOnce()>>>;
+type Transitions = RefCell<Vec<Box<dyn FnOnce() -> Option<(usize, usize)>>>>;
 struct Reconcile<'a>(&'a Transitions);
+impl Reconcile<'_> {
+    fn drain(&self) -> Vec<(usize, usize)> {
+        self.0.take().into_iter().filter_map(|apply| apply()).collect()
+    }
+}
 impl Drop for Reconcile<'_> {
     fn drop(&mut self) {
-        let pending = self.0.take();
-        for apply in pending {
-            apply();
-        }
+        self.drain();
     }
 }
 
@@ -102,15 +104,17 @@ impl<B: VariationsBackend + 'static> Variations<B> {
 
     async fn run(&self, input: JsonObject, signal: Signal) -> Result<Value, String> {
         let _run = self.running.lock().await;
-        let _reconcile = Reconcile(&self.transitions);
+        let reconcile = Reconcile(&self.transitions);
         let action = input.get("action").and_then(Value::as_str).unwrap_or("");
         // (the project's sets, as Kumi kept them: a restart of Kumi forgets nothing kept)
         let project = self.backend.project_key(&signal).await;
+        // Process any pending undo on the preceding project before switching.
+        reconcile.drain();
         self.load(project.as_deref());
         if self.hosted {
             return self.run_hosted(action, &input, &signal).await;
         }
-        let answer = match action {
+        let mut answer = match action {
             "make" => self.make(&input, &signal).await,
             "change" => self.change(&input, &signal).await,
             "keep" => self.keep(&input, &signal).await,
@@ -119,7 +123,29 @@ impl<B: VariationsBackend + 'static> Variations<B> {
             "list" => return self.list(&input),
             _ => return Err(format!("action is {}", actions(self.backend.words()).join(", "))),
         };
+        let restored = reconcile.drain();
         self.save();
+        // The producer can undo while a take is rendering. Report the current
+        // list and discard measurements made on the superseded version.
+        if !restored.is_empty() {
+            if let Ok(reply) = &mut answer {
+                if let Some(set) = self.sets.borrow().iter().find(|s| reply["set"] == s.id && restored.iter().any(|(id, _)| *id == s.id)) {
+                    reply["takes"] = json!(set.lines());
+                    if let Some(changed) = reply.get_mut("changed").and_then(Value::as_array_mut) {
+                        changed.retain(|line| {
+                            !restored.iter().any(|&(id, n)| {
+                                id == set.id && line["take"] == format!("V{n}") && set.take(n).is_none_or(|take| line["line"] != take.line)
+                            })
+                        });
+                    }
+                    if let Some(fields) = reply.as_object_mut() {
+                        fields.remove("heard");
+                    }
+                    reply["history"] =
+                        json!("Undo or redo changed the takes during this request. Check the current list before continuing.");
+                }
+            }
+        }
         answer
     }
 
@@ -400,20 +426,20 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         let previous = prior.change.clone();
         let other = RefCell::new(prior);
         let apply = Rc::new(move |change: &str, undone: bool| {
-            let Some(owner) = owner.upgrade() else { return };
+            let owner = owner.upgrade()?;
             if *owner.loaded.borrow() != project {
-                return;
+                return None;
             }
             {
                 let mut sets = owner.sets.borrow_mut();
-                let Some(take) = sets.iter_mut().find(|s| s.id == id).and_then(|s| s.take_mut(number)) else { return };
+                let take = sets.iter_mut().find(|s| s.id == id).and_then(|s| s.take_mut(number))?;
                 let expected = if undone { Some(change) } else { previous.as_deref() };
                 let mut other = other.borrow_mut();
                 if take.state == TakeState::Dropped
                     || take.change.as_deref() != expected
                     || (!undone && other.change.as_deref() != Some(change))
                 {
-                    return;
+                    return None;
                 }
                 // Swap only what was written. Keep where the DAW last found
                 // the take and whether the producer kept it.
@@ -424,6 +450,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                 std::mem::swap(&mut take.line, &mut other.line);
             }
             owner.save();
+            Some((id, number))
         });
         let weak = self.owner.clone();
         RestoreTake(Box::new(move |change, undone| {

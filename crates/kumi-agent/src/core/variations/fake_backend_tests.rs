@@ -520,8 +520,11 @@ async fn a_native_undo_while_listening_survives_the_working_copy_being_saved() {
     run(&tool, json!({"action":"make","source":{"steps":BEAT},"count":2,"seed":5,"listen":false})).await.unwrap();
     let previous = run(&tool, json!({"action":"list"})).await.unwrap()["takes"][0].clone();
     *daw.undo_during_render.borrow_mut() = Some(daw.takes.borrow()[&1].1.clone());
-    run(&tool, json!({"action":"change","names":["V1"]})).await.unwrap();
+    let result = run(&tool, json!({"action":"change","names":["V1"]})).await.unwrap();
     assert!(daw.undo_during_render.borrow().is_none());
+    assert_eq!(result["takes"][0], previous, "{result}");
+    assert_eq!(result["changed"], json!([]), "{result}");
+    assert!(result.get("heard").is_none(), "{result}");
     drop(tool);
     let restarted = kumi(&daw, home.path());
     assert_eq!(run(&restarted, json!({"action":"list"})).await.unwrap()["takes"][0], previous);
