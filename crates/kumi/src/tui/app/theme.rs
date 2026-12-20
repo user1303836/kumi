@@ -14,9 +14,6 @@ impl TuiApp {
     /// What the terminal answered while Kumi runs: its look turned dark or light (mode 2031's report), or its
     /// background, asked for again.
     pub(super) fn terminal_replied(&self, reply: &Reply) {
-        if self.0.options.theme.is_some() {
-            return;
-        }
         let theme = match reply {
             // A report says the terminal's look changed, but in some it's the system's light or dark rather than the
             // terminal's own colours (Ghostty's report under a system set to Auto, with one dark theme): its background is
@@ -30,12 +27,15 @@ impl TuiApp {
             Reply::Color { which: 11, rgb: Some(background) } => style::for_background(Some(*background)),
             _ => return,
         };
-        self.switch_theme(theme);
+        self.0.system_theme.set(theme);
+        if self.0.preferences.get().theme.is_none() {
+            self.switch_theme(theme);
+        }
     }
 
     /// The screen in another theme: what was drawn in the last one's colours (a change's pictures, the map's points) is
     /// drawn again, and the renderer writes the whole screen anew.
-    fn switch_theme(&self, theme: &'static Theme) {
+    pub(super) fn switch_theme(&self, theme: &'static Theme) {
         if style::theme().name == theme.name {
             return;
         }

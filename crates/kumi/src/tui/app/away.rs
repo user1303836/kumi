@@ -7,7 +7,7 @@ use super::*;
 use kumi_ai::failure::reset_words;
 
 /// What the producer chose about being told while away (settings.json).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AwaySettings {
     /// A desktop notification (or the bell) while Kumi's window is behind another: `"notifications"`.
     pub notifications: bool,
@@ -228,7 +228,7 @@ impl TuiApp {
         if self.0.state.borrow().replaying {
             return;
         }
-        let settings = &self.0.options.away;
+        let settings = self.0.preferences.get().away;
         let notifying = settings.notifications && self.0.profile.notify != NotifyChannel::None;
         if !notifying && !settings.live_status_bar {
             return;
@@ -280,7 +280,7 @@ impl TuiApp {
     }
 
     fn send_alert(&self, alert: Alert) {
-        let settings = self.0.options.away.clone();
+        let settings = self.0.preferences.get().away;
         let channel = self.0.profile.notify;
         self.task(move |app| async move {
             if !app.looking_away().await {

@@ -132,10 +132,18 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | `/voice` | 说话功能：开始或停止、“停止后直接发送”、你说的语言和麦克风 |
 | `/update` | 获取最新的 Kumi：它会先询问，然后关闭、更新，再以同一段对话重新打开 |
 | `/changelog` | Kumi 的新功能：自你更新前的版本以来的全部条目（没有则显示最近三个版本），以及完整历史所在的位置 |
+| `/settings [filter]` | 更改主题、进度提示、通知等。按 F2 打开设置可保留草稿。试试 `/settings theme` |
 | `/help` | 按键和命令，分节显示在可滚动的面板中；在空输入框中按 `?` 也能打开 |
 | `/quit` | 关闭 Kumi |
 
 `/new`、`/reconnect`、`/refresh`、`/undo` 和 `/takeback` 只在 Kumi 没有在回答时有效；在回答过程中使用时，Kumi 会说明这一点，并保持原状。
+
+### 更改设置
+
+- 输入文字可筛选，用 ↑ ↓ 或滚轮移动。按 ← → 切换选项。按 Enter 或单击可更改设置或打开选择列表。
+- 更改会立即保存到 `~/.kumi/settings.json`。**On next start** 中的设置在下次启动 Kumi 时生效。
+- 按 Esc 可清除筛选、从选择列表返回或关闭设置。Ctrl+U 只清除筛选。
+- 关闭 **Progress line** 可隐藏长任务的实时进度摘要（`"progressLine": false`）。步骤之间的回复仍会显示。
 
 ## 即时短语
 
@@ -224,7 +232,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | 位置 | 动作与 Kumi 自己的按键 |
 | --- | --- |
 | 输入框 | `composer.send`（enter）、`composer.send-after`（Kumi 工作时的 tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.take-back-file`（输入框为空时的 backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
-| Kumi | `app.stop`（esc）、`app.take-back`（输入框为空时的 esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.help`（没有自己的按键：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
+| Kumi | `app.stop`（esc）、`app.take-back`（输入框为空时的 esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（没有自己的按键：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | 窗格 | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）；标签页里有 `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）；设备树里有 `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
 | `/` 和 `@` 菜单 | `menu.up`、`menu.down`、`menu.complete`（tab）、`menu.run`（enter；在 `@` 中与 tab 一样放入选中的那一项）、`menu.close`（esc） |
 | 回看（ctrl+r） | `search.back`（ctrl+r）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
@@ -233,6 +241,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | 帮助 | `help.up`、`help.down`、`help.page-up`、`help.page-down`、`help.top`（home）、`help.end`（end）、`help.close`（esc、enter、ctrl+c、`?`） |
 | 旁问回答（`/btw`） | `aside.up`、`aside.down`、`aside.page-up`、`aside.page-down`、`aside.earlier`（←）、`aside.later`（→）、`aside.copy`（c）、`aside.close`（esc、enter、space、ctrl+c） |
 | 任务详情 | `job.up`、`job.down`、`job.page-up`、`job.page-down`、`job.stop`（x）、`job.again`（r）、`job.copy`（c）、`job.close`（esc、enter、space、ctrl+c） |
+| 设置 | `settings.previous`（←）、`settings.next`（→）、`list.first`（home）、`list.last`（end）、`list.page-up`、`list.page-down`、`list.clear`（ctrl+u） |
 | 列表 | `list.up`、`list.down`（↓、tab）、`list.next-tab`（有标签页的列表里的 tab）、`list.erase`（backspace）、`list.choose`（enter）、`list.choose-other`（ctrl+f）、`list.close`（esc、ctrl+c） |
 | 密钥输入框 | `key.check`（enter）、`key.erase`（backspace）、`key.clear`（ctrl+u）、`key.cancel`（esc、ctrl+c） |
 | ChatGPT 登录 | `chatgpt.copy`（c）、`chatgpt.by-code`（d）、`chatgpt.by-browser`（b）、`chatgpt.cancel`（esc、ctrl+c） |
@@ -249,7 +258,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 - `/model [provider/model]`、`/effort [level|default]` 和 `/logout <provider>` 在全屏应用中会打开面板，在这里则直接跟上参数。
 - `/export [md|html|json]` 和 `/share` 都会保存文件并告诉你位置。
 - `/pin <id>`、`/unpin <id>` 和 `/forget <id>` 用来保留或忘记 `/memory` 中的笔记。
-- `/audio`、`/voice`、`/map`、`/palette`、`/copy`、`/recipe` 和 `/takeback` 只在全屏应用中可用，纯文本模式会这样告诉你。
+- `/settings`、`/audio`、`/voice`、`/map`、`/palette`、`/copy`、`/recipe` 和 `/takeback` 只在全屏应用中可用，纯文本模式会这样告诉你。
 - `/resume` 先为本工程的对话编号，再为其他工程的对话编号；Kumi 关于其他工程对话的提问用 1、2 或 3 回答（等待回答时命令照常可用，输入其他内容会再问一次）。
 - 后台任务开始和结束时会告诉你，你的请求所需要的任务会在 Kumi 空闲时接着进行。
 - 请在 shell 中用 `kumi login` 登录。Ctrl-C 停止回答，空闲时则退出。

@@ -491,6 +491,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
         options.transcript_on_quit = transcript_on_quit;
         options.full_repaint = full_repaint;
         options.context_meter = context_meter;
+        options.settings_file = Some(settings_file.clone());
         options.keys = read_keys(&load_keys_file(&io.env)?);
         options.theme = theme;
         options.next_time = install::next_time(&io.env);
@@ -542,9 +543,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
             save: {
                 let settings_file = settings_file.clone();
                 Rc::new(move |id| {
-                    let mut settings = read_settings(&settings_file);
-                    settings.panel_tab = Some(id.into());
-                    let _ = write_settings(&settings_file, &serde_json::to_value(&settings).unwrap());
+                    let _ = crate::config::write_preference(&settings_file, "panelTab", Some(id.into()));
                 })
             },
         });
@@ -557,9 +556,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
             save: {
                 let settings_file = settings_file.clone();
                 Rc::new(move |on| {
-                    let mut settings = read_settings(&settings_file);
-                    settings.map_hover = Some(on);
-                    let _ = write_settings(&settings_file, &serde_json::to_value(&settings).unwrap());
+                    let _ = crate::config::write_preference(&settings_file, "mapHover", (!on).then_some(false.into()));
                 })
             },
         });

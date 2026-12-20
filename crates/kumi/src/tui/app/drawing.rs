@@ -118,7 +118,9 @@ impl TuiApp {
         let boxed = Self::box_columns(pane, left);
         let text = Self::box_text(boxed);
         let layout = self.composer_layout(text);
-        let visible = layout.rows.len().min(5) as i32;
+        // Even in an eight-line window, leave at least one visible choice above a multiline draft.
+        let draft_rows = if self.0.state.borrow().overlays.is_empty() { 5 } else { (rows - 7).clamp(1, 5) };
+        let visible = (layout.rows.len() as i32).min(draft_rows);
         // Its top edge, then its rows: the last one is on its bottom edge.
         let box_height = visible + 1;
         let box_top = rows - 1 - box_height;
@@ -213,7 +215,7 @@ impl TuiApp {
     fn selection_words(&self) -> String {
         let key = |id: &str| self.0.keymap.key(id).map(|key| capitalized(&key));
         let clear = |words: &str| key("selection.clear").map(|key| format!(" · {key} {words}")).unwrap_or_default();
-        if self.0.options.copy_on_select {
+        if self.0.preferences.get().copy_on_select {
             format!("Selecting · view paused · let go to copy{}", clear("cancels"))
         } else {
             let copy = key("selection.copy").map(|key| format!("{key}/")).unwrap_or_default();

@@ -92,6 +92,11 @@ impl Renderer {
         Renderer { full_repaint: on, ..self }
     }
 
+    pub(super) fn set_full_repaint(&mut self, on: bool) {
+        self.full_repaint = on;
+        self.invalidate();
+    }
+
     /// Whether blanks may be erased (EL, ECH): not where the terminal erases in its own colours instead of the ones set.
     pub fn erasing(self, on: bool) -> Renderer {
         Renderer { erase: on, ..self }

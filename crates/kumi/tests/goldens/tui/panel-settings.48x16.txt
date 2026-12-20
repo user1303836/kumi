@@ -1,0 +1,16 @@
+  Kumi  ·  Night Drive    GPT-6 Astra   ● Live
+╭─ Settings ─────────── type to filter · 1/16 ─╮
+│                                              │
+│  Appearance                                  │
+│  › Theme                         ‹ System ›  │
+│    Context meter                       Auto  │
+│    Progress line                         On  │
+│    Full repaint                        Auto  │
+│                                              │
+│  System follows your terminal. Color blind   │
+│  improves red-green contrast.                │
+╰──────────────────────────────────────────────╯
+
+╭──────────── ↑↓ move · ←→ change · esc close ─╮
+╰─ Ask Kumi about your Set                    ─╯
+

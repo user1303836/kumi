@@ -143,7 +143,14 @@ fn plain_about(name: &str) -> Option<String> {
 fn full_screen_only(effect: &Effect) -> bool {
     matches!(
         effect,
-        Effect::Audio | Effect::Voice | Effect::Map | Effect::Palette | Effect::Copy | Effect::Recipe | Effect::TakeBack { .. }
+        Effect::Audio
+            | Effect::Voice
+            | Effect::Map
+            | Effect::Palette
+            | Effect::Copy
+            | Effect::Recipe
+            | Effect::TakeBack { .. }
+            | Effect::Settings { .. }
     )
 }
 /// A command in the table that only the full-screen app runs, whatever this session has or is doing.
@@ -988,9 +995,14 @@ impl PlainTerminal {
             Effect::Slots => self.slots(&words).await,
             Effect::Music => self.music(&words).await,
             // (the effects `full_screen_only` names)
-            Effect::Audio | Effect::Voice | Effect::Map | Effect::Palette | Effect::Copy | Effect::Recipe | Effect::TakeBack { .. } => {
-                self.notice(&format!("[plain] {verb} isn't available in plain mode: the full-screen app has it."))
-            }
+            Effect::Audio
+            | Effect::Voice
+            | Effect::Map
+            | Effect::Palette
+            | Effect::Copy
+            | Effect::Recipe
+            | Effect::TakeBack { .. }
+            | Effect::Settings { .. } => self.notice(&format!("[plain] {verb} isn't available in plain mode: the full-screen app has it.")),
             Effect::Refused(Why::NotKept) => self.notice(&format!("[conversations] {}", crate::tui::app::not_kept())),
             Effect::Refused(Why::ReadsOnly { verb }) => {
                 self.notice(&format!("[{}] {}", verb.trim_start_matches('/'), crate::tui::app::reads_only(&verb)))
@@ -2207,7 +2219,7 @@ mod registry_tests {
         declined.sort();
         assert_eq!(
             declined,
-            ["/audio", "/copy", "/map", "/palette", "/recipe", "/takeback", "/voice"],
+            ["/audio", "/copy", "/map", "/palette", "/recipe", "/settings", "/takeback", "/voice"],
             "what plain mode leaves to the full-screen app"
         );
     }

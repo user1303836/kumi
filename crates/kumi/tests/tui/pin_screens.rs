@@ -876,6 +876,14 @@ scene!(panel_model_long, |width, height| {
     finish(h).await
 });
 
+scene!(panel_settings, [(48, 16), (80, 30), (120, 36)], |width, height| {
+    let fake = models::FakeModels::catalog();
+    let h = open(width, height, Control::with_models(fake)).await;
+    h.type_text("/settings\r").await;
+    h.wait_for("Theme").await;
+    finish(h).await
+});
+
 scene!(notice_help, HELP_SIZES, |width, height| {
     let h = open(width, height, Rc::new(Control::default())).await;
     h.type_text("/help\r").await;

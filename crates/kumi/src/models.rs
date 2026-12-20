@@ -969,10 +969,7 @@ impl ModelController for ModelControl {
                 return Err(KumiError::new(FailureKind::Config, format!("{model} isn't a model Kumi knows how to reach.")).into());
             }
         }
-        // Everything else as it is (model, effort and fast are written only as given); null clears it.
-        let mut settings = serde_json::to_value(read_settings(&self.inner.options.settings_file)).unwrap_or_else(|_| json!({}));
-        settings["fallbackModel"] = json!(model);
-        write_settings(&self.inner.options.settings_file, &settings)?;
+        crate::config::write_preference(&self.inner.options.settings_file, "fallbackModel", model.clone().map(serde_json::Value::String))?;
         self.inner.state.borrow_mut().fallback = model;
         // The next kernel carries it.
         (self.inner.options.changed)().await

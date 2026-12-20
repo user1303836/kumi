@@ -19,6 +19,53 @@ macro_rules! case {
         }
     };
 }
+case!(settings_returns_to_the_same_filtered_row_after_the_model_picker, async {
+    let h = model_harness(FakeModels::catalog(), 120);
+    h.start().await;
+    h.connect();
+    h.type_text("/settings conversation model\r").await;
+    h.wait_for("Conversation model").await;
+    h.type_text("\r").await;
+    h.wait_for("Sign in to Anthropic").await;
+    h.type_text("anthropic\r").await;
+    h.wait_for("Paste your Anthropic API key").await;
+    h.type_text("\x1b[200~fixture-123456789\x1b[201~\r").await;
+    h.wait_for("Choose a model").await;
+    h.escape().await;
+    h.wait_for("Conversation model").await;
+    assert!(!has(&h.screen(), "Context meter"));
+    h.type_text("\x15\x1b[F").await;
+    h.has("Models and voice");
+    h.type_text("\x1b[H").await;
+    h.has("› Theme");
+    h.close().await;
+});
+
+case!(changing_an_audio_option_returns_to_the_settings_filter, async {
+    use kumi_ai::audio::{Config, Task};
+    let c = Rc::new(Control::default());
+    let initial = Config::default();
+    let on = initial.task(Task::TextToSfx).auto_mirelo;
+    c.set("audioModels", json!(initial));
+    let h = Harness::with(120, 36, c.clone(), |_| {});
+    h.start().await;
+    h.connect();
+    h.type_text("/settings audio\r").await;
+    h.wait_for("Audio models").await;
+    h.type_text("\r").await;
+    h.wait_for("Text to sound effects").await;
+    h.type_text("\x1b[B\x1b[B\r").await;
+    h.wait_for("Audio · Text to sound effects").await;
+    h.type_text("\r").await;
+    h.wait_for(if on { "Allow Mirelo: Off" } else { "Allow Mirelo: On" }).await;
+    assert_ne!(c.get::<Config>("audioModels").unwrap().task(Task::TextToSfx).auto_mirelo, on);
+    h.escape().await;
+    h.wait_for("Settings").await;
+    h.has("Audio models");
+    assert!(!has(&h.screen(), "Context meter"));
+    h.close().await;
+});
+
 fn model_harness(m: Rc<FakeModels>, width: i32) -> Harness {
     Harness::with(width, 40, Control::with_models(m), |_| {})
 }
@@ -1376,7 +1423,8 @@ case!(the_help_pages_to_its_end_at_every_size, async {
         for wanted in ["Send and steer", "Move around", "The pane", "Edit", "Stop and take back", "Commands"] {
             assert!(seen.contains(wanted), "{wanted} isn't in the help at {width}×{height}");
         }
-        let offered = ["/new", "/undo", "/refresh", "/copy", "/export", "/share", "/loop", "/status", "/changelog", "/help", "/quit"];
+        let offered =
+            ["/new", "/undo", "/refresh", "/copy", "/export", "/share", "/loop", "/status", "/settings", "/changelog", "/help", "/quit"];
         for command in offered {
             assert!(seen.contains(&format!("{command}  ")), "{command} isn't in the help at {width}×{height}");
         }

@@ -274,11 +274,19 @@ message, not a command.
 | `/voice` | Talking instead of typing: start or stop, "Send when you stop", the language you speak and the microphone |
 | `/update` | Get the newest Kumi: it asks, closes, updates and opens again with the same conversation |
 | `/changelog` | What's new in Kumi: every note since the version you updated from, or the latest three releases, and where the whole history is |
+| `/settings [filter]` | Change the theme, progress line, notifications and more. F2 opens settings with your draft intact. Try `/settings theme` |
 | `/help` | The keys and commands, in sections, in a panel that scrolls; `?` on an empty box opens it too |
 | `/quit` | Close Kumi |
 
 `/new`, `/reconnect`, `/refresh`, `/undo` and `/takeback` work only while Kumi
 isn't answering; during an answer, Kumi says so and leaves things as they are.
+
+### Changing settings
+
+- Type to filter, then use ↑ and ↓ or the wheel to move. Press ← or → to cycle through values. Enter or a click changes a value or opens its picker.
+- Changes save immediately in `~/.kumi/settings.json`. The **On next start** section takes effect when you reopen Kumi.
+- Esc clears a filter, goes back from a picker or closes settings. Ctrl+U clears just the filter.
+- Turn **Progress line** off to hide the live summary on longer tasks (`"progressLine": false`). Replies still appear between steps.
 
 ## Instant phrases
 
@@ -407,7 +415,7 @@ it):
 | Where | Actions, with Kumi's own keys |
 | --- | --- |
 | The box | `composer.send` (enter), `composer.send-after` (tab, while Kumi works), `composer.take-back-waiting` (alt+↑), `composer.new-line` (ctrl+j, alt+enter, shift+enter), `composer.up`, `composer.down`, `composer.left`, `composer.right`, `composer.word-left` (alt+←, ctrl+←, alt+b), `composer.word-right` (alt+→, ctrl+→, alt+f), `composer.line-start` (home, ctrl+a), `composer.line-end` (end, ctrl+e), `composer.backspace`, `composer.take-back-file` (backspace, in an empty box), `composer.delete` (delete, ctrl+d), `composer.cut-word` (ctrl+w, alt+backspace, ctrl+backspace), `composer.cut-to-end` (ctrl+k), `composer.cut-to-start` (ctrl+u), `composer.yank` (ctrl+y), `composer.yank-earlier` (alt+y), `composer.undo` (ctrl+-, ctrl+_), `composer.history-search` (ctrl+r), `composer.editor` (ctrl+g), `composer.stash` (ctrl+s) |
-| Kumi | `app.stop` (esc), `app.take-back` (esc esc, in an empty box), `app.interrupt` (ctrl+c), `app.quit` (ctrl+d), `app.background` (ctrl+b), `app.paste-picture` (ctrl+v), `app.redraw` (ctrl+l), `app.help` (none of its own: `?`), `voice.talk` (ctrl+t), `conversation.page-up`, `conversation.page-down`, `conversation.start` (ctrl+home), `conversation.latest` (ctrl+end), `conversation.details` (ctrl+o) |
+| Kumi | `app.stop` (esc), `app.take-back` (esc esc, in an empty box), `app.interrupt` (ctrl+c), `app.quit` (ctrl+d), `app.background` (ctrl+b), `app.paste-picture` (ctrl+v), `app.redraw` (ctrl+l), `app.settings` (f2), `app.help` (none of its own: `?`), `voice.talk` (ctrl+t), `conversation.page-up`, `conversation.page-down`, `conversation.start` (ctrl+home), `conversation.latest` (ctrl+end), `conversation.details` (ctrl+o) |
 | The pane | `pane.toggle` (ctrl+\\), `pane.tabs` (shift+tab), `pane.tree` (tab); in the tabs, `tabs.up`, `tabs.down`, `tabs.page-up`, `tabs.page-down`, `tabs.open` (enter), `tabs.next` (shift+tab), `tabs.leave` (esc, tab); in the tree, `tree.up`, `tree.down`, `tree.pin` (enter), `tree.leave` (esc, tab) |
 | The `/` and `@` menus | `menu.up`, `menu.down`, `menu.complete` (tab), `menu.run` (enter; after `@`, it puts in the one chosen, as tab does), `menu.close` (esc) |
 | Looking back (ctrl+r) | `search.back` (ctrl+r), `search.erase` (backspace), `search.take` (enter, tab), `search.cancel` (esc, ctrl+c) |
@@ -416,6 +424,7 @@ it):
 | The help | `help.up`, `help.down`, `help.page-up`, `help.page-down`, `help.top` (home), `help.end` (end), `help.close` (esc, enter, ctrl+c, `?`) |
 | A side answer (`/btw`) | `aside.up`, `aside.down`, `aside.page-up`, `aside.page-down`, `aside.earlier` (←), `aside.later` (→), `aside.copy` (c), `aside.close` (esc, enter, space, ctrl+c) |
 | A job's details | `job.up`, `job.down`, `job.page-up`, `job.page-down`, `job.stop` (x), `job.again` (r), `job.copy` (c), `job.close` (esc, enter, space, ctrl+c) |
+| Settings | `settings.previous` (←), `settings.next` (→), `list.first` (home), `list.last` (end), `list.page-up`, `list.page-down`, `list.clear` (ctrl+u) |
 | A list | `list.up`, `list.down` (↓, tab), `list.next-tab` (tab, where the list has tabs), `list.erase` (backspace), `list.choose` (enter), `list.choose-other` (ctrl+f), `list.close` (esc, ctrl+c) |
 | The key box | `key.check` (enter), `key.erase` (backspace), `key.clear` (ctrl+u), `key.cancel` (esc, ctrl+c) |
 | ChatGPT's sign-in | `chatgpt.copy` (c), `chatgpt.by-code` (d), `chatgpt.by-browser` (b), `chatgpt.cancel` (esc, ctrl+c) |
@@ -437,7 +446,7 @@ text, and `/help` lists those this session has.
   words here, where the full-screen app opens a panel.
 - `/export [md|html|json]` and `/share` each save a file and say where.
 - `/pin <id>`, `/unpin <id>` and `/forget <id>` keep or forget a note from `/memory`.
-- `/audio`, `/voice`, `/map`, `/palette`, `/copy`, `/recipe` and `/takeback` are only in the
+- `/settings`, `/audio`, `/voice`, `/map`, `/palette`, `/copy`, `/recipe` and `/takeback` are only in the
   full-screen app, and plain mode says so.
 - `/resume` numbers this Set's conversations, then other Sets'. Kumi's question about
   another Set's conversation takes 1, 2 or 3 (commands still run while it waits, and

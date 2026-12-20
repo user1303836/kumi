@@ -25,7 +25,7 @@ Each Set's conversations are kept: its latest continues next time, and /resume g
 [help] /changelog: What's new in Kumi
 [help] /help: Keys and commands
 [help] /quit: Close Kumi
-[help] Only in the full-screen app: /copy
+[help] Only in the full-screen app: /copy, /settings
 [help] Ctrl-C: cancel work; idle: exit. EOF exits. Sign in with: cargo run -p kumi -- login <provider>.
 [status] idle; MCP/Live: connected; turns 0/30; No current Live observation; Your library: 1,020 sounds · 40 presets · 3 Sets
 [status] Conversation: Bass ideas · now001

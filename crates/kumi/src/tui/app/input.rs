@@ -86,9 +86,7 @@ impl TuiApp {
         if let Some(voice) = &self.0.voice {
             match &event {
                 InputEvent::Key { repeat, .. } if !busy_panel && self.talks(&event) => {
-                    if panel.is_some() {
-                        self.close_panel();
-                    }
+                    self.close_to_editor();
                     self.0.state.borrow_mut().tree_cursor = None;
                     self.0.tabs.leave();
                     voice.press(*repeat);
@@ -173,6 +171,7 @@ impl TuiApp {
             .or_else(|| is(Scope::Aside, top.downcast_ref::<AsidePanel>().is_some()))
             .or_else(|| is(Scope::Job, top.downcast_ref::<super::jobs::JobPanel>().is_some()))
             .or_else(|| is(Scope::List, top.downcast_ref::<super::panels::PickPanel>().is_some()))
+            .or_else(|| is(Scope::List, top.downcast_ref::<super::settings::SettingsPanel>().is_some()))
             .or_else(|| is(Scope::KeyBox, top.downcast_ref::<super::panels::KeyPanel>().is_some()))
             .or_else(|| is(Scope::ChatGpt, top.downcast_ref::<super::panels::ChatGptPanel>().is_some()))
             .or_else(|| top.downcast_ref::<super::details::DetailsPanel>().map(|details| details.scope()))
@@ -315,7 +314,7 @@ impl TuiApp {
                     if !selection.moved {
                         state.selection = None;
                         None
-                    } else if self.0.options.copy_on_select {
+                    } else if self.0.preferences.get().copy_on_select {
                         // Copied as the button comes up; the view goes on at once.
                         state.selection.take().map(|s| s.text())
                     } else {
@@ -430,6 +429,11 @@ impl TuiApp {
         }
         if self.searching() {
             if self.act_in(Scope::Search, &chord) {
+                return;
+            }
+            // A visit to settings leaves the draft and the search exactly where they were.
+            if self.0.keymap.actions(Scope::Box, &chord).first() == Some(&"app.settings") {
+                self.open_settings("");
                 return;
             }
             self.search_end(true);
@@ -704,6 +708,9 @@ impl TuiApp {
             }
             "app.redraw" => self.0.renderer.borrow_mut().invalidate(),
             "app.help" => self.open_help(),
+            "app.settings" => {
+                self.open_settings("");
+            }
             // Keys pressed one after another, in an empty box where requests can be taken back. While esc has something
             // to stop or unpin (a turn begun between the two), that comes first.
             "app.take-back"
@@ -813,6 +820,12 @@ impl TuiApp {
             Effect::Quit => {
                 self.clear_editor();
                 self.finish(0, None).await;
+                return Ok(());
+            }
+            Effect::Settings { filter } => {
+                if self.open_settings(&filter) {
+                    self.clear_editor();
+                }
                 return Ok(());
             }
             Effect::Help => {
@@ -1509,7 +1522,7 @@ impl TuiApp {
     /// answer says what changed, marked instant, and the change is in HISTORY with its undo. Anything else, or a phrase
     /// Kumi can't run as asked (a track it can't tell for sure), goes to the model as written.
     async fn instant(&self, raw: &str) -> bool {
-        if !self.0.options.instant
+        if !self.0.preferences.get().instant
             || !self.can().instant
             || !self.0.state.borrow().attachments.is_empty()
             || kumi_agent::core::phrases::parse(raw).is_none()

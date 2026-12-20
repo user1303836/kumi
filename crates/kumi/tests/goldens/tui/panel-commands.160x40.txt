@@ -18,18 +18,18 @@
                                           ░▒▓████████████████████████▓▒░                                          │                                            │
                                                                                                                   │                                            │
                                              Kumi can see Night Drive.                                            │                                            │
-                                                                                                                  │                                            │
-╭────────────────────────────────────────────────────────────────────────╮                                        ├─ HISTORY ──────────────────────────────────┤
-│  + /new            Start a fresh conversation (the last one is kept)…  │                                        │ Nothing changed yet                        │
-│  ⇄ /reconnect                                                          │                                        │                                            │
-│  ↶ /undo                                                               │”                                       │                                            │
-│  ↻ /refresh                                                            │                                        │                                            │
-│  ❐ /copy                                                               │ goes back to one.                      │                                            │
-│  ↧ /export                                                             │                                        │                                            │
+╭────────────────────────────────────────────────────────────────────────╮                                        │                                            │
+│  + /new            Start a fresh conversation (the last one is kept)…  │                                        ├─ HISTORY ──────────────────────────────────┤
+│  ⇄ /reconnect                                                          │                                        │ Nothing changed yet                        │
+│  ↶ /undo                                                               │                                        │                                            │
+│  ↻ /refresh                                                            │”                                       │                                            │
+│  ❐ /copy                                                               │                                        │                                            │
+│  ↧ /export                                                             │ goes back to one.                      │                                            │
 │  ↗ /share                                                              │                                        │                                            │
 │  ∞ /loop                                                               │                                        │                                            │
 │  ◌ /readonly                                                           │                                        │                                            │
 │  ⊙ /status                                                             │                                        │                                            │
+│  ⚙ /settings                                                           │                                        │                                            │
 │  ¶ /changelog                                                          │                                        │                                            │
 │  ? /help                                                               │                                        │                                            │
 │  ⊗ /quit                                                               │                                        │                                            │

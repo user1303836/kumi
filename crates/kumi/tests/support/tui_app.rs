@@ -621,6 +621,15 @@ impl Control {
         }
         Ok(match op {
             Op::Start(op::Start {}) => Reply::Start(self.start().await?),
+            Op::AudioStatus(op::AudioStatus {}) if self.enabled("audioModels") => Reply::AudioStatus(kumi_ai::audio::Status {
+                config: self.get("audioModels").unwrap(),
+                mirelo_configured: false,
+                key_source: None,
+            }),
+            Op::ConfigureAudio(op::ConfigureAudio { config }) if self.enabled("audioModels") => {
+                self.set("audioModels", serde_json::json!(config));
+                Reply::ConfigureAudio(())
+            }
             // Only a message with references takes the way for them, as a session's.
             Op::Submit(op::Submit { input, pinned, attachments, references }) => Reply::Submit(if !references.is_empty() {
                 self.submit_with_references(&input, pinned, attachments, references).await?
@@ -757,6 +766,7 @@ impl SessionHandle for Control {
             map: self.map.borrow().is_some(),
             slots: self.slots.borrow().is_some(),
             models: self.models.borrow().is_some(),
+            audio_models: self.enabled("audioModels"),
             take_back: self.enabled("take-back"),
             reads_only: self.enabled("reads-only"),
             // Watching, the goal's numbers, lessons and reconfiguring: none.

@@ -282,6 +282,7 @@ pub(super) fn help_sections(has: Has, keymap: &Keymap, app: &str, tabs: &[String
         row("?", "This help, from an empty box"),
         // `?` is a character typed; keys.json can give the help keys as well (f1).
         keyed(&["app.help"], "", ""),
+        keyed(&["app.settings"], "f2", "Open settings without losing the draft"),
     ];
     listed.extend(commands.into_iter().map(|command| vec![command]));
     let section = |title, rows: Vec<Vec<(String, String)>>| HelpSection { title, rows: rows.into_iter().flatten().collect() };

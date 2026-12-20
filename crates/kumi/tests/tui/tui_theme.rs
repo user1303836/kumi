@@ -112,3 +112,77 @@ case!(a_theme_the_producer_chose_stays_as_the_terminals_colours_change, async {
     assert_eq!(ground_of(&h), ground(&DARK));
     h.close().await;
 });
+
+case!(settings_keep_the_draft_and_save_only_the_changed_preference, async {
+    use serde_json::{json, Value};
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("settings.json");
+    let h = Harness::with(120, 36, Rc::new(Control::default()), |o| {
+        o.terminal = Some(TerminalProfile { background: Some([250; 3]), ..TerminalProfile::quiet() });
+        o.settings_file = Some(file.display().to_string());
+        o.away.answer_after = 45;
+    });
+    h.start().await;
+    h.connect();
+    h.type_text("a softer snare").await;
+    h.type_text("\x1bOQ").await;
+    h.wait_for("Theme").await;
+    // Another writer updated the file after the panel opened.
+    let initial = json!({"model":"local/one","effort":"high","audioModels":{"future":false},"future":[1,2],"answerAfter":45});
+    std::fs::write(&file, initial.to_string()).unwrap();
+    let saved = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+    h.type_text("\x1b[C").await;
+    assert_eq!(ground_of(&h), ground(&DARK));
+    assert_eq!(saved()["theme"], "dark");
+    h.type_text("\x1b]11;rgb:1e1e/1e1e/1e1e\x07\x1b[D").await;
+    assert_eq!(ground_of(&h), ground(&DARK), "system follows the latest terminal reply");
+    assert_eq!(saved(), initial);
+    h.type_text("no match").await;
+    h.has("No matching settings");
+    h.escape().await;
+    h.has("Progress line");
+    let lines = h.screen();
+    let row = lines.iter().position(|line| line.contains("Progress line")).unwrap();
+    h.type_text(&click(&lines, row, "Progress line")).await;
+    assert_eq!(saved()["progressLine"], false);
+    h.type_text("progressLine\r").await;
+    assert_eq!(saved(), initial);
+    h.type_text("\x15answerAfter\x1b[C\x1b[D").await;
+    assert_eq!(saved(), initial, "a custom delay stays in the cycle");
+    h.type_text("\x15mouse\r").await;
+    h.has("Saved for next start");
+    assert_eq!(saved()["mouse"], "off");
+    h.escape().await;
+    h.escape().await;
+    h.has("a softer snare");
+    assert!(!has(&h.screen(), "Settings"));
+    h.close().await;
+});
+
+case!(a_failed_settings_save_keeps_the_file_and_screen_as_they_were, async {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("settings.json");
+    std::fs::write(&file, "{unfinished").unwrap();
+    let h = Harness::with(65, 20, Rc::new(Control::default()), |o| {
+        o.terminal = Some(TerminalProfile { background: Some([250; 3]), ..TerminalProfile::quiet() });
+        o.settings_file = Some(file.display().to_string());
+    });
+    h.start().await;
+    h.connect();
+    h.type_text("/settings THEME\r").await;
+    h.wait_for("Theme").await;
+    assert!(!has(&h.screen(), "Context meter"));
+    h.type_text("\r").await;
+    h.has("Couldn't save");
+    assert_eq!(ground_of(&h), ground(&LIGHT));
+    h.escape().await;
+    h.escape().await;
+    h.type_text("First line\x0asecond line").await;
+    h.resize(48, 8);
+    h.type_text("\x1bOQ").await;
+    h.has("› Theme");
+    h.type_text("\r").await;
+    h.has("Save failed");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "{unfinished");
+    h.close().await;
+});
