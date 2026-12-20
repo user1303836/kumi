@@ -343,10 +343,10 @@ impl DetailsPanel {
     }
 
     /// A paste or a run of typing needs just one pass over the conversation.
-    fn search_typed(&mut self, typed: &str) {
+    fn search_typed(&mut self, app: &TuiApp, typed: &str) {
         let (width, height) = (self.width, self.height);
         if let Some(details) = self.details.as_mut() {
-            let query = format!("{}{typed}", details.query);
+            let query = app.clean(&format!("{}{typed}", details.query), usize::MAX).replace('\n', " ");
             details.search(&query, width);
             details.show_match(width, height);
         }
@@ -369,7 +369,7 @@ impl Overlay<TuiApp> for DetailsPanel {
             InputEvent::Text { ref text } => {
                 for (at, typed) in text.char_indices() {
                     if self.searching {
-                        self.search_typed(&text[at..]);
+                        self.search_typed(app, &text[at..]);
                         break;
                     }
                     let ids = app.actions(Scope::Details, &InputEvent::text(&typed.to_string()));
@@ -380,7 +380,7 @@ impl Overlay<TuiApp> for DetailsPanel {
                 Handled::Kept
             }
             InputEvent::Paste { ref text } if self.searching => {
-                self.search_typed(&sanitize_text(text, &[]).replace(['\n', '\t'], " "));
+                self.search_typed(app, text);
                 Handled::Kept
             }
             _ => Handled::Kept,

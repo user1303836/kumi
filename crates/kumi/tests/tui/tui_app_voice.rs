@@ -205,8 +205,13 @@ case!(talking_from_settings_leaves_the_microphone_in_control, async {
     let h = talking(v);
     h.start().await;
     h.connect();
+    h.type_text("\x12snare").await;
+    h.wait_for("search: snare").await;
     h.type_text(TAP).await;
     h.wait_for("Listening…").await;
+    assert!(!has(&h.screen(), "search: snare"));
+    h.type_text("\x12").await;
+    assert!(!has(&h.screen(), "search:"));
     h.type_text("\x1bOQ").await;
     h.has("Listening…");
     assert!(!has(&h.screen(), "Settings"));

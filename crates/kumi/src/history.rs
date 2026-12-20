@@ -128,6 +128,19 @@ pub fn open_input_history(file: Option<PathBuf>, secrets: Vec<String>) -> InputH
     InputHistory { saved: vec![true; entries.len()], entries, file, secrets, lines }
 }
 impl InputHistory {
+    /// Keys added after startup protect future saves and any matching in-memory previews.
+    pub(crate) fn add_secret(&mut self, secret: &str) {
+        if secret.is_empty() || self.secrets.iter().any(|key| key == secret) {
+            return;
+        }
+        for entry in &mut self.entries {
+            if entry.contains(secret) {
+                *entry = entry.replace(secret, "[redacted]");
+            }
+        }
+        self.secrets.push(secret.to_string());
+    }
+
     pub fn entries(&self) -> &[String] {
         &self.entries
     }

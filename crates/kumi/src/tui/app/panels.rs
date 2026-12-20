@@ -911,11 +911,7 @@ impl TuiApp {
             self.0.scheduler.request();
             return;
         }
-        {
-            let mut state = self.0.state.borrow_mut();
-            state.secrets.push(key.clone());
-            state.stream.add_secret(key);
-        }
+        self.add_secret(key);
         as_key(&panel, |key| key.secret.clear());
         self.notice(
             &if verdict == ApiKeyCheck::Ok {
@@ -2029,6 +2025,14 @@ impl TuiApp {
         );
         Ok(())
     }
+    /// Dictation belongs to the visible draft, never the history preview.
+    pub(super) fn prepare_dictation(&self) {
+        self.close_to_editor();
+        self.search_end(false);
+        self.0.state.borrow_mut().tree_cursor = None;
+        self.0.tabs.leave();
+    }
+
     pub(super) fn insert_spoken(&self, text: &str) {
         let clean = self.clean(text, usize::MAX);
         let mut state = self.0.state.borrow_mut();
@@ -2095,7 +2099,7 @@ impl TuiApp {
         self.pick(picker, |app, item| async move {
             match item.value.as_deref() {
                 Some("listen") => {
-                    app.close_to_editor();
+                    app.prepare_dictation();
                     let voice = app.0.voice.as_ref().unwrap();
                     if voice.listening() {
                         voice.stop(false, None);

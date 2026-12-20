@@ -356,6 +356,9 @@ pub const ACTIONS: &[Action] = &[
     act("voice.send", &[Voice], &["ctrl?+enter"], "Stop listening, and send what was heard at once"),
     // While looking back through what was sent. Any other key stops looking, with the message found, and goes on.
     act("search.back", &[Search], &["ctrl+shift?+r"], "Look further back"),
+    act("search.older", &[Search], &["up", "ctrl+p"], "An older match"),
+    act("search.newer", &[Search], &["down", "ctrl+n"], "A newer match"),
+    act("search.clear", &[Search], &["ctrl+u"], "Clear the search and show the latest message"),
     act("search.erase", &[Search], &["shift?+backspace"], "Take back the last character looked for"),
     act("search.take", &[Search], &["any+enter", "any+tab"], "Put the message found in the box"),
     act("search.cancel", &[Search], &["any+escape", "ctrl+alt?+shift?+c"], "Stop looking, and keep the draft"),

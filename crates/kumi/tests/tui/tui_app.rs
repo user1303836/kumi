@@ -928,7 +928,11 @@ case!(undo_history_and_clipboard, async {
 });
 case!(models_filter_keys_redaction, async {
     let fake = models::FakeModels::catalog();
-    let h = Harness::with(120, 36, Control::with_models(fake.clone()), |_| {});
+    // A key with no special shape is only known to Kumi after a successful sign-in.
+    let key = "opaque-session-credential";
+    let history = Rc::new(std::cell::RefCell::new(kumi::history::open_input_history(None, vec![])));
+    history.borrow_mut().keep(&format!("old {key}"));
+    let h = Harness::with(120, 36, Control::with_models(fake.clone()), |o| o.history = Some(history.clone()));
     h.start().await;
     h.connect();
     h.has("GPT-6 Astra");
@@ -963,7 +967,6 @@ case!(models_filter_keys_redaction, async {
     h.has(&format!("{} characters", refused.len()));
     h.type_text("\r").await;
     h.has("Anthropic didn't accept that key. Paste it again, or esc to leave it.");
-    let key = "sk-ant-private-0123456789abcdef";
     h.type_text(&format!("\x1b[200~{key}\x1b[201~\r")).await;
     h.has("Signed in to Anthropic.");
     h.emit(json!({"type":"notice","message":format!("the provider echoed {key}")}));
@@ -971,6 +974,11 @@ case!(models_filter_keys_redaction, async {
     for secret in [refused, key] {
         assert!(!h.output.text.borrow().contains(secret));
     }
+    history.borrow_mut().add(&format!("new {key}"));
+    let history = history.borrow();
+    assert!(history.entries().iter().any(|e| e == "old [redacted]"));
+    assert!(history.entries().iter().any(|e| e == "new [redacted]"));
+    drop(history);
     h.close().await;
 });
 case!(held_now_after_take_back_and_stop, async {

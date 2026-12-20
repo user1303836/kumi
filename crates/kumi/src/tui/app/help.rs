@@ -71,10 +71,10 @@ pub(super) fn help_sections(has: Has, keymap: &Keymap, app: &str, tabs: &[String
         // A row whose words name other actions' keys (here the search's) is keyed by those actions too: once keys.json
         // gives any of them others, each says its own.
         keyed(
-            &["composer.history-search", "search.back", "search.take", "search.cancel"],
+            &["composer.history-search", "search.back", "search.older", "search.newer", "search.clear", "search.take", "search.cancel"],
             "ctrl+r",
-            "Look back through what you sent for the words you type: ctrl+r again finds an earlier one, enter puts it in the \
-             box, esc goes back to your draft",
+            "Search past messages. ↑ or ctrl+r finds an older match, ↓ a newer one. ctrl+u clears the search, enter uses the \
+             message, esc goes back to your draft",
         ),
     ];
     if has.fronts.voice {
@@ -361,7 +361,7 @@ impl TuiApp {
         let mut panel = HelpPanel::default();
         if !filter.is_empty() {
             panel.return_to = Some(0);
-            panel.append(filter);
+            panel.append(self, filter);
         }
         self.open_overlay(panel);
     }
@@ -416,10 +416,13 @@ impl HelpPanel {
         }
     }
 
-    fn append(&mut self, text: &str) {
+    fn append(&mut self, app: &TuiApp, text: &str) {
         // Keep joined characters whole for backspace. Only the cleaned words reach the screen.
-        let remaining = 256usize.saturating_sub(self.query.chars().count());
-        self.query.extend(text.chars().take(remaining));
+        self.query.push_str(text);
+        clean_query(&mut self.query, &app.0.state.borrow().secrets);
+        if let Some((end, _)) = self.query.grapheme_indices(true).nth(256) {
+            self.query.truncate(end);
+        }
         self.changed();
     }
 
@@ -499,7 +502,7 @@ impl Overlay<TuiApp> for HelpPanel {
             InputEvent::Text { text } => {
                 for (at, ch) in text.char_indices() {
                     if self.return_to.is_some() {
-                        self.append(&text[at..]);
+                        self.append(app, &text[at..]);
                         break;
                     }
                     match self.act(app, &InputEvent::text(&ch.to_string())) {
@@ -514,7 +517,7 @@ impl Overlay<TuiApp> for HelpPanel {
                 Handled::Kept
             }
             InputEvent::Paste { ref text } if self.return_to.is_some() => {
-                self.append(text);
+                self.append(app, text);
                 Handled::Kept
             }
             InputEvent::Paste { .. } => Handled::Pass(event),
