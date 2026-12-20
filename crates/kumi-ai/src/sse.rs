@@ -28,7 +28,6 @@ impl SseParser {
         while at < bytes.len() {
             if self.skip_lf {
                 self.skip_lf = false;
-                self.finish_line(&mut events);
                 if bytes[at] == b'\n' {
                     at += 1;
                     continue;
@@ -41,10 +40,10 @@ impl SseParser {
                 break;
             };
             self.line.extend_from_slice(&bytes[at..at + end]);
-            match bytes[at + end] {
-                b'\r' => self.skip_lf = true,
-                _ => self.finish_line(&mut events),
-            }
+            // CR is a line ending on its own. Only the following LF (if any)
+            // belongs to the same delimiter, even across reads.
+            self.skip_lf = bytes[at + end] == b'\r';
+            self.finish_line(&mut events);
             at += end + 1;
         }
         events
@@ -100,17 +99,19 @@ pub fn safe_json(text: &str) -> Result<Value, LanguageModelError> {
     Ok(value)
 }
 pub fn json_stream(body: ByteStream) -> impl Stream<Item = Result<Value, LanguageModelError>> {
-    futures::stream::unfold((body, SseParser::default(), VecDeque::new()), |(mut body, mut parser, mut pending)| async move {
+    futures::stream::unfold((Some(body), SseParser::default(), VecDeque::new()), |(mut body, mut parser, mut pending)| async move {
         loop {
             if let Some(next) = pending.pop_front() {
                 return Some((next, (body, parser, pending)));
             }
-            match body.next().await {
+            match body.as_mut()?.next().await {
                 Some(Ok(bytes)) => {
                     for event in parser.push(&bytes) {
-                        if event.data != "[DONE]" {
-                            pending.push_back(safe_json(&event.data));
+                        if event.data.trim() == "[DONE]" {
+                            body = None;
+                            break;
                         }
+                        pending.push_back(safe_json(&event.data));
                     }
                 }
                 Some(Err(error)) => return Some((Err(error), (body, parser, pending))),

@@ -636,7 +636,7 @@ struct StreamState {
     blocks: HashMap<String, Block>,
     block_type: String,
     message_id: Option<String>,
-    invalid: bool,
+    ended: bool,
     usage: Value,
     raw_usage: Option<Value>,
     reason: Option<String>,
@@ -783,9 +783,6 @@ impl StreamState {
         self.emit(value);
     }
     fn accept(&mut self, value: Value) {
-        if self.invalid {
-            return;
-        }
         if self.raw {
             self.pending.push_back(StreamPart::Raw { raw_value: value.clone() });
         }
@@ -804,7 +801,7 @@ impl StreamState {
                     if active == &id {
                         return;
                     }
-                    self.invalid = true;
+                    self.ended = true;
                     self.pending.push_back(StreamPart::Error {
                         error: LanguageModelError::other(format!(
                             "Received message_start for message {} while message {} is still open.",
@@ -962,6 +959,7 @@ impl StreamState {
                 }
             }
             "message_stop" => {
+                self.ended = true;
                 self.message_id = None;
                 let mut meta = json!({"usage":self.raw_usage,"stopSequence":self.stop_sequence});
                 field(&mut meta, "stopDetails", self.stop_details.clone());
@@ -1021,7 +1019,7 @@ fn convert_stream(
         blocks: HashMap::new(),
         block_type: String::new(),
         message_id: None,
-        invalid: false,
+        ended: false,
         usage: json!({"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"iterations":null}),
         raw_usage: None,
         reason: None,
@@ -1037,6 +1035,9 @@ fn convert_stream(
         loop {
             if let Some(part) = state.pending.pop_front() {
                 return Some((part, state));
+            }
+            if state.ended {
+                return None;
             }
             match state.input.next().await {
                 Some(Ok(value)) => state.accept(value),

@@ -126,7 +126,15 @@ impl Mender {
             None => {
                 let index = given_id.as_ref().and_then(|id| self.by_id.get(id).copied()).unwrap_or_else(|| match self.latest {
                     Some(latest) if !named => latest,
-                    _ => self.ids.len() as f64,
+                    _ => {
+                        // Some servers start at 1 or leave gaps. The number
+                        // of calls can itself be an index already in use.
+                        let mut next = self.ids.len() as f64;
+                        while self.ids.contains_key(&next.to_bits()) {
+                            next += 1.0;
+                        }
+                        next
+                    }
                 });
                 call.insert("index".into(), json!(index));
                 index

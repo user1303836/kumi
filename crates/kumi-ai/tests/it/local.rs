@@ -64,6 +64,22 @@ async fn a_mended_stream_gives_each_call_one_id_its_arguments_as_text_and_a_fini
     assert_ne!(second["id"], ids[0]);
     assert_eq!(second["function"]["arguments"], "{}");
     assert_eq!(chunks.last().unwrap()["choices"][0]["finish_reason"], "tool_calls");
+    // A server can start numbering at one and leave later calls unnumbered.
+    let events = [
+        delta(json!({"tool_calls":[{"index":1,"id":"one","function":{"name":"read","arguments":"{}"}}]}), None),
+        delta(json!({"tool_calls":[{"id":"two","function":{"name":"check","arguments":"{"}}]}), None),
+        delta(json!({"tool_calls":[{"id":"two","function":{"arguments":"}"}}]}), None),
+    ]
+    .iter()
+    .map(|chunk| format!("data: {chunk}\n\n"))
+    .collect::<String>()
+        + "data: [DONE]\n\n";
+    let chunks = mend(&events).await;
+    let calls: Vec<_> = chunks[..3].iter().map(|c| &c["choices"][0]["delta"]["tool_calls"][0]).collect();
+    assert_ne!(calls[0]["index"], calls[1]["index"], "{calls:?}");
+    assert_eq!(calls[1]["index"], calls[2]["index"]);
+    assert_eq!(calls[1]["id"], "two");
+    assert_eq!(calls[2]["id"], "two");
     let plain = [delta(json!({"content":"Hi."}), None), delta(json!({}), Some("stop"))]
         .iter()
         .map(|chunk| format!("data: {chunk}\n\n"))
