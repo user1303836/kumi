@@ -31,7 +31,7 @@
                                                                                                                   │                                            │
 ╭─ Conversations   This Set · All Sets ───────────────────── type to filter ─╮                                    │                                            │
 │                                                                            │                                    │                                            │
-│    add a hi-hat groove  now001                      this one · 2 requests  │                                    │                                            │
+│  › add a hi-hat groove  now001                      this one · 2 requests  │                                    │                                            │
 │    make the bass wider  old001                   2 hours ago · 5 requests  │                                    │                                            │
 ╰────────────────────────────────────────────────────────────────────────────╯                                    │                                            │
                                                                                                                   │                                            │

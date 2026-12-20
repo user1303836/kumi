@@ -25,7 +25,7 @@
       Kumi keeps each Set's conversations: /conversations goes back to one.     │                                      │
 ╭─ “Mixes at -14 LUFS” ───────────────────────────────────────────────────────╮ │                                      │
 │                                                                             │ │                                      │
-│    Change the words  In the box below; press enter to keep them             │ │                                      │
+│  › Change the words  In the box below; press enter to keep them             │ │                                      │
 │    Unpin it          A full memory can make room by dropping it again       │ │                                      │
 │    Forget it                                                                │ │                                      │
 │    Keep it                                                                  │ │                                      │

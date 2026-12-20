@@ -371,9 +371,13 @@ its undo. They're in English for now.
 | Shift-Tab | Into the tabs (again for the next tab): ↑↓ and Page Up/Down move. On a change, Enter, → or Space opens its picture, Enter or ← closes it, and `u` undoes it while it's open; on a kept item, Enter forgets it; on a JOBS row, Enter opens the job and `x` stops it. Esc or Tab goes back |
 | Mouse | Click **undo** or **forget** at a row's end, a change's words to open its picture (a job's to open the job), a tab's name, or a device in the tree to point at it; click the pin to unpin. Drag across text to copy it as you let go; double-click copies a word and triple-click a line (lines Kumi wrapped come out whole). The view holds still while you drag, and "Copied" shows for a moment where the hints are. A Ctrl-C just then copies again rather than stopping Kumi or quitting, and an Esc while Kumi is idle only takes that line away. With `"copyOnSelect": false` in settings.json, the text stays selected until Ctrl-C or right-click copies it, and Esc clears it. Shift-drag (Option in iTerm2) uses the terminal's own selection, for when Kumi's copy can't reach your clipboard (over SSH, where the terminal doesn't allow it) |
 
-**Panels** (`/model`, `/effort`, `/login`, `/memory` and the others): ↑↓ move,
-Enter chooses, Esc closes; in `/model`, `/memory`, `/resume` and
-`/recipes`, typing filters the list. In `/model`, ctrl+f sets the fallback.
+**Panels** (`/model`, `/effort`, `/login`, `/memory` and the others)
+
+- Highlight a row with ↑↓, the wheel or a click. Enter chooses it. Esc closes the list.
+- Page Up and Page Down move a page. Home and End jump to the first and last choices. Without tabs, Tab and Shift+Tab move down and up.
+- In `/model`, `/memory`, `/resume` and `/recipes`, type to filter. Ctrl+U clears the filter.
+
+In `/model`, ctrl+f sets the fallback.
 In `/resume`, Tab switches between This Set and All Sets, and ctrl+f renames,
 pins, deletes or copies the id of the selected conversation. When a
 conversation belongs to another Set, Kumi asks: open its Set in Live
@@ -428,7 +432,7 @@ it):
 | A side answer (`/btw`) | `aside.up`, `aside.down`, `aside.page-up`, `aside.page-down`, `aside.earlier` (←), `aside.later` (→), `aside.copy` (c), `aside.close` (esc, enter, space, ctrl+c) |
 | A job's details | `job.up`, `job.down`, `job.page-up`, `job.page-down`, `job.stop` (x), `job.again` (r), `job.copy` (c), `job.close` (esc, enter, space, ctrl+c) |
 | Settings | `settings.previous` (←), `settings.next` (→), `list.first` (home), `list.last` (end), `list.page-up`, `list.page-down`, `list.clear` (ctrl+u) |
-| A list | `list.up`, `list.down` (↓, tab), `list.next-tab` (tab, where the list has tabs), `list.erase` (backspace), `list.choose` (enter), `list.choose-other` (ctrl+f), `list.close` (esc, ctrl+c) |
+| A list | `list.up` (↑, shift+tab), `list.down` (↓, tab), `list.first`, `list.last`, `list.page-up`, `list.page-down`, `list.clear` (ctrl+u), `list.next-tab` (tab, where the list has tabs), `list.erase` (backspace), `list.choose` (enter), `list.choose-other` (ctrl+f), `list.close` (esc, ctrl+c) |
 | The key box | `key.check` (enter), `key.erase` (backspace), `key.clear` (ctrl+u), `key.cancel` (esc, ctrl+c) |
 | ChatGPT's sign-in | `chatgpt.copy` (c), `chatgpt.by-code` (d), `chatgpt.by-browser` (b), `chatgpt.cancel` (esc, ctrl+c) |
 | The conversation in detail (ctrl+o) | `details.up`, `details.down`, `details.page-up`, `details.page-down`, `details.top` (home), `details.end` (end), `details.search` (/), `details.next-match` (n), `details.previous-match` (N), `details.next-request` (}), `details.previous-request` ({), `details.print` ([), `details.edit` (v), `details.close` (esc, q, ctrl+c, ctrl+o); while a search is typed, `details.search-erase` (backspace), `details.search-keep` (enter), `details.search-drop` (esc) |

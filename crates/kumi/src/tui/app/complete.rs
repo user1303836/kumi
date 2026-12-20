@@ -199,7 +199,9 @@ impl State {
         self.menu_chosen = None;
         self.menu_list = None;
         self.menu_window = None;
-        self.menu_press = None;
+        if matches!(self.row_press, Some((_, _, super::PressedRow::Completion(_)))) {
+            self.row_press = None;
+        }
     }
 }
 

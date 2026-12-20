@@ -18,7 +18,7 @@
 │  ChatGPT                                                         signed in  │ │                                      │
 │    It lists no models for this sign-in.                                     │ │                                      │
 │  Anthropic                                                   not signed in  │ ├─ HISTORY ────────────────────────────┤
-│    Sign in to Anthropic   with an API key                          sign in  │ │ Nothing changed yet                  │
+│  › Sign in to Anthropic   with an API key                          sign in  │ │ Nothing changed yet                  │
 │  OpenAI API                                                  not signed in  │ │                                      │
 │    Sign in to OpenAI API  with an API key                          sign in  │ │                                      │
 │  OpenCode Zen                                                    signed in  │ │                                      │
@@ -28,8 +28,8 @@
 │    Model 04               deprecated                                        │ │                                      │
 │    Model 05               A model the list describes                        │ │                                      │
 │    Model 06               chat only                                         │ │                                      │
-│    Model 07               unverified                             ↓ 39 more  │ │                                      │
-╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
+│    Model 07               unverified                                        │ │                                      │
+╰─────────────────────────────────────────────────────────────────── 1 of 44 ─╯ │                                      │
                                                                                 │                                      │
 ╭──── ↑↓ to move · enter to choose · ctrl+f sets the fallback · esc to close ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯

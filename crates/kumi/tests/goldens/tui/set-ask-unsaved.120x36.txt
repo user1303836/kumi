@@ -26,7 +26,7 @@
                                                                                 │                                      │
 ╭─ This conversation is about its Set; Live has a Set not saved yet open ─────╮ │                                      │
 │                                                                             │ │                                      │
-│    Open its Set in Live         Live may ask whether to save…  recommended  │ │                                      │
+│  › Open its Set in Live         Live may ask whether to save…  recommended  │ │                                      │
 │    Carry it on here, as a copy  The original stays with its Set             │ │                                      │
 │    Cancel                       Stay with a Set not saved yet's own conve…  │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │

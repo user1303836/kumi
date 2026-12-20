@@ -1278,7 +1278,8 @@ case!(effort_logout_auth_error_resends, async {
     h.has("Your ChatGPT sign-in");
     h.type_text("\r").await;
     h.has("Sign out of ChatGPT?");
-    h.type_text("\r").await;
+    h.has("› Keep it");
+    h.type_text("\x1b[A\r").await;
     assert!(fake.calls.borrow().contains(&"signout:openai-codex".into()));
     h.has("Signed out of ChatGPT.");
     h.close().await;

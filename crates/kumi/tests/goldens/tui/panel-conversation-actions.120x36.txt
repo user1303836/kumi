@@ -23,7 +23,7 @@
 │                                                                             │ │                                      │
 │    Last asked: sketch a bassline                                            │ │                                      │
 │    Kumi: Wrote an eight-bar bassline on Bass.                               │ │                                      │
-│    Go back to it  Kumi's next answer carries on from it                     │ │                                      │
+│  › Go back to it  Kumi's next answer carries on from it                     │ │                                      │
 │    Rename it      In the box below; enter keeps the name                    │ │                                      │
 │    Unpin it       Kept as long as other conversations again                 │ │                                      │
 │    Copy its id    cargo run -p kumi -- -r far001 brings it back             │ │                                      │

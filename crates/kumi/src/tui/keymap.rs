@@ -467,8 +467,8 @@ pub const ACTIONS: &[Action] = &[
     act("job.copy", &[Job], &["shift?+c"], "Copy the job's report"),
     // A list to choose from. Tab goes to the next of its tabs where it has them; otherwise it's ↓.
     act("list.close", &[List], &["any+escape", "ctrl+alt?+shift?+c"], "Close the list"),
-    act("list.up", &[List], &["any+up"], "The item above"),
     act("list.next-tab", &[List], &["any+tab"], "The list's next tab"),
+    act("list.up", &[List], &["any+up", "shift+tab"], "The item above"),
     act("list.down", &[List], &["any+down", "any+tab"], "The item below"),
     act("list.first", &[List], &["home"], "The first item"),
     act("list.last", &[List], &["end"], "The last item"),
