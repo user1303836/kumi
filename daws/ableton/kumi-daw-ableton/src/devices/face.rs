@@ -131,11 +131,10 @@ pub fn face_note(user_library: &Path, item_id: &str) -> Option<String> {
     let mut file = user_library.join(relative);
     // make_device uses the Browser's display name. Append the extension
     // without removing a dot that belongs to the name (e.g. "FX v1.2").
-    if !relative.to_ascii_lowercase().ends_with(".amxd") {
-        if file.try_exists().ok()? {
-            return None;
-        }
+    if !file.try_exists().ok()? {
         file.as_mut_os_string().push(".amxd");
+    } else if !relative.to_ascii_lowercase().ends_with(".amxd") {
+        return None;
     }
     let file = file.canonicalize().ok()?;
     if !file.starts_with(user_library.canonicalize().ok()?) {
@@ -234,6 +233,8 @@ mod tests {
         }
         std::fs::write(library.path().join("Kumi/FX v1.2.amxd"), encode_amxd(DeviceType::AudioEffect, &flyer)).unwrap();
         assert_eq!(face_note(library.path(), "user_library/Kumi/FX v1.2").as_deref(), Some(note.as_str()));
+        std::fs::write(library.path().join("Kumi/Tone.amxd.amxd"), encode_amxd(DeviceType::AudioEffect, &flyer)).unwrap();
+        assert_eq!(face_note(library.path(), "user_library/Kumi/Tone.amxd").as_deref(), Some(note.as_str()));
         assert_eq!(face_note(library.path(), "user_library/Kumi/PANIC VHS.amxd#2"), Some(note), "a repeat's id is the same file");
         assert_eq!(face_note(library.path(), "audio_effects/Reverb"), None);
         assert_eq!(face_note(library.path(), "user_library/Kumi/../secret.amxd"), None);
