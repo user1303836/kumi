@@ -89,7 +89,7 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 
 ## Kumi の中のコマンド
 
-`/` を入力するとこれらのメニューが出ます：↑↓ で選び、Tab で補完、Enter で実行、Esc で閉じます。どのコマンドも、ここでもヘルプでも名前の横にアイコンが付き、何についてのコマンドかで色分けされます：会話、Live とあなたのサウンド、モデル、Kumi の作業と記憶、Kumi 自身。コマンドとスペースを入力すると、メニューはそのコマンドが取る言葉を出します：`/palette use` ならパレット、`/resume` なら保存された会話、`/slots listening` ならそのスロットに使えるモデル、`/model` なら使えるモデル、`/export` なら形式。Tab で選んだものを入れます。Enter は名前を入力したものだけを実行するので、途中まで入力した言葉はまず入力欄に入ります。パスで始まるメッセージ（ターミナルにドラッグしたファイル）は、コマンドではなくメッセージとして扱われます。
+`/` でコマンド、`@` でプロジェクト内の対象を探せます。↑↓、Page Up/Down、メニュー上でのマウスホイールで移動します。候補をクリックするか Tab を押すと入力欄に入ります。Enter でコマンドを実行するか、`@` の参照を挿入します。Esc で入力は残したままメニューを閉じます。どのコマンドも、ここでもヘルプでも名前の横にアイコンが付き、何についてのコマンドかで色分けされます：会話、Live とあなたのサウンド、モデル、Kumi の作業と記憶、Kumi 自身。コマンドとスペースを入力すると、メニューはそのコマンドが取る言葉を出します：`/palette use` ならパレット、`/resume` なら保存された会話、`/slots listening` ならそのスロットに使えるモデル、`/model` なら使えるモデル、`/export` なら形式。Tab で選んだものを入れます。Enter は名前を入力したものだけを実行するので、途中まで入力した言葉はまず入力欄に入ります。パスで始まるメッセージ（ターミナルにドラッグしたファイル）は、コマンドではなくメッセージとして扱われます。
 
 | コマンド | 内容 |
 | --- | --- |
@@ -234,7 +234,7 @@ REAPER と Renoise でも画面は同じで（[つなぎ方](KUMI_GUIDE.md#reape
 | 入力欄 | `composer.send`（enter）、`composer.send-after`（Kumi の作業中の tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.take-back-file`（空の入力欄での backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
 | Kumi | `app.stop`（esc）、`app.take-back`（空の入力欄での esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（自身のキーはなし：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | ペイン | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）。タブでは `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）。ツリーでは `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
-| `/` と `@` のメニュー | `menu.up`、`menu.down`、`menu.complete`（tab）、`menu.run`（enter。`@` では tab と同じく選んだものを入れる）、`menu.close`（esc） |
+| `/` と `@` のメニュー | `menu.up`、`menu.down`、`list.page-up`、`list.page-down`、`menu.complete`（tab）、`menu.run`（enter。`@` では tab と同じく選んだものを入れる）、`menu.close`（esc） |
 | 振り返り（ctrl+r） | `search.back`（ctrl+r）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
 | 聴いている間 | `voice.send`（enter）、`voice.drop`（esc、ctrl+c） |
 | 選択したテキスト | `selection.copy`（ctrl+c）、`selection.clear`（esc） |

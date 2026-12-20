@@ -19,6 +19,14 @@ async fn the_menu_finds_a_command_by_the_words_of_what_it_does() {
             h.type_text("/hist").await;
             h.has("/undo");
             h.has("Undo Kumi's last change");
+            // A click fills the box, even for commands that act immediately. Only Enter runs one.
+            let lines = h.screen();
+            let row = lines.iter().position(|s| s.contains("/undo")).unwrap();
+            h.type_text(&click(&lines, row, "/undo")).await;
+            assert!(h.screen().iter().rev().take(3).any(|s| s.contains("/undo")));
+            assert!(!has(&h.screen(), "There's nothing of Kumi's to undo."));
+            h.type_text("\r").await;
+            h.wait_for("There's nothing of Kumi's to undo.").await;
             h.close().await;
         })
         .await;
@@ -55,11 +63,27 @@ async fn a_menu_taller_than_the_room_shows_a_window_around_the_one_chosen() {
             h.has("Start a fresh conversation");
             h.has("↓");
             h.has("more");
+            h.type_text("\x1b[6~").await;
+            assert!(!has(&h.screen(), "Start a fresh conversation"));
+            h.has("↑");
+            h.type_text("\x1b[5~").await;
+            h.has("Start a fresh conversation");
+            let top = h.screen().iter().position(|s| s.contains("Start a fresh conversation")).unwrap() + 1;
+            h.type_text(&format!("\x1b[<65;5;{top}M")).await;
+            assert!(!has(&h.screen(), "Start a fresh conversation"));
+            h.type_text(&format!("\x1b[<64;5;{top}M")).await;
+            h.has("Start a fresh conversation");
             // Up from the first goes round to the last: the window follows it, and what's above is said.
             h.type_text("\x1b[A").await;
             h.has("/quit");
             h.has("Close Kumi");
             h.has("↑");
+            // Retiring the old menu also retires the explicit selection of /quit. A lone slash just browses.
+            h.type_text("\x1b").await;
+            h.wait_until_hidden("Close Kumi").await;
+            h.type_text("\x15/\r").await;
+            assert_eq!(h.app.draft(), "/new");
+            assert!(!h.calls().contains(&"new".into()));
             h.close().await;
         })
         .await;
@@ -73,7 +97,10 @@ async fn a_command_found_by_what_it_does_goes_in_the_box_before_enter_runs_it() 
             h.start().await;
             h.connect();
             // /history names no command: Enter puts /undo's name in the box, and undoes nothing yet.
-            h.type_text("/history\r").await;
+            h.type_text("/history").await;
+            // A page or wheel bump against the top makes no choice. Enter still only fills the box.
+            let at = h.screen().iter().position(|s| s.contains("/undo")).unwrap() + 1;
+            h.type_text(&format!("\x1b[5~\x1b[<64;5;{at}M\r")).await;
             h.has("/undo");
             assert!(!has(&h.screen(), "There's nothing of Kumi's to undo."), "{}", h.screen().join("\n"));
             // Enter again runs what the box says now.
@@ -141,7 +168,11 @@ async fn a_palettes_name_is_offered_after_use_read_once_and_enter_runs_only_what
             h.type_text("/palette ").await;
             h.has("rename");
             // use's word is a palette: each with how many sounds it holds, this session's marked.
-            h.type_text("use ").await;
+            let release = kumi_common::abort::Signal::new();
+            *control.palettes_gate.borrow_mut() = Some(release.clone());
+            h.type_text("use \t").await;
+            h.wait_for("Loading palettes").await;
+            release.cancel();
             h.wait_for("12 sounds · this session's").await;
             h.has("1 sound");
             h.type_text("pa").await;
@@ -158,6 +189,14 @@ async fn a_palettes_name_is_offered_after_use_read_once_and_enter_runs_only_what
             // A word not begun runs the line as it stands.
             h.type_text("/palette \r").await;
             h.wait_for_call("palette:").await;
+            // Knowing the name is enough. A slow menu never delays an explicit command.
+            let release = kumi_common::abort::Signal::new();
+            *control.palettes_gate.borrow_mut() = Some(release.clone());
+            h.type_text("/palette use Kicks").await;
+            h.wait_for("Loading palettes").await;
+            h.type_text("\r").await;
+            h.wait_for_call("palette:use Kicks").await;
+            release.cancel();
             h.close().await;
         })
         .await;

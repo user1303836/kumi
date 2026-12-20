@@ -89,7 +89,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 
 ## Kumi 内的命令
 
-输入 `/` 打开这些命令的菜单：↑↓ 选择，Tab 补全，Enter 运行，Esc 关闭。每个命令的名称旁都有一个图标（在这里和帮助中都有），按命令所关于的内容着色：对话、Live 和你的声音、模型、Kumi 的工作和记忆，或 Kumi 本身。输入命令和空格后，菜单会列出它接受的词：`/palette use` 列出你的调色板，`/resume` 列出保存的对话，`/slots listening` 列出这个槽位可用的模型，`/model` 列出你能用的模型，`/export` 列出格式。Tab 填入所选的一项；Enter 只运行你完整输入的内容，所以只输入了一部分的词会先填进输入框。以路径开头的消息（拖进终端的文件）是一条消息，而不是命令。
+输入 `/` 浏览命令，输入 `@` 选择工程中的对象。用 ↑↓、Page Up/Down 或在菜单上滚动鼠标滚轮移动选项。单击候选项或按 Tab 即可填入输入框。Enter 运行命令或插入 `@` 引用。Esc 关闭菜单并保留已输入的文字。每个命令的名称旁都有一个图标（在这里和帮助中都有），按命令所关于的内容着色：对话、Live 和你的声音、模型、Kumi 的工作和记忆，或 Kumi 本身。输入命令和空格后，菜单会列出它接受的词：`/palette use` 列出你的调色板，`/resume` 列出保存的对话，`/slots listening` 列出这个槽位可用的模型，`/model` 列出你能用的模型，`/export` 列出格式。Tab 填入所选的一项；Enter 只运行你完整输入的内容，所以只输入了一部分的词会先填进输入框。以路径开头的消息（拖进终端的文件）是一条消息，而不是命令。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -234,7 +234,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | 输入框 | `composer.send`（enter）、`composer.send-after`（Kumi 工作时的 tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.take-back-file`（输入框为空时的 backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
 | Kumi | `app.stop`（esc）、`app.take-back`（输入框为空时的 esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（没有自己的按键：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | 窗格 | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）；标签页里有 `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）；设备树里有 `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
-| `/` 和 `@` 菜单 | `menu.up`、`menu.down`、`menu.complete`（tab）、`menu.run`（enter；在 `@` 中与 tab 一样放入选中的那一项）、`menu.close`（esc） |
+| `/` 和 `@` 菜单 | `menu.up`、`menu.down`、`list.page-up`、`list.page-down`、`menu.complete`（tab）、`menu.run`（enter；在 `@` 中与 tab 一样放入选中的那一项）、`menu.close`（esc） |
 | 回看（ctrl+r） | `search.back`（ctrl+r）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
 | 聆听时 | `voice.send`（enter）、`voice.drop`（esc、ctrl+c） |
 | 选中的文字 | `selection.copy`（ctrl+c）、`selection.clear`（esc） |

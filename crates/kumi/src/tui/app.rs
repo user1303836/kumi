@@ -314,7 +314,8 @@ struct Aside {
 struct Naming {
     query: String,
     asked: u64,
-    rows: Vec<kumi_agent::core::references::Candidate>,
+    /// None until the session has replied for this query. A finished search can have no matches.
+    rows: Option<Rc<[kumi_agent::core::references::Candidate]>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Delivery {
@@ -479,6 +480,9 @@ struct State {
     /// Where the conversation is scrolled to.
     view: super::transcript_view::TranscriptView,
     page: i32,
+    menu_window: Option<complete::MenuWindow>,
+    /// A press on a suggestion, only completed by a release on that same cell and suggestion.
+    menu_press: Option<(i32, i32, complete::Insert)>,
     menu_index: usize,
     menu_dismissed: bool,
     /// The box's words when ↑↓ last chose in the `/` menu: a command found only by the words of what it does runs on
@@ -764,6 +768,8 @@ impl State {
             answer_models: Default::default(),
             view: Default::default(),
             page: 10,
+            menu_window: None,
+            menu_press: None,
             menu_index: 0,
             menu_dismissed: false,
             menu_chosen: None,

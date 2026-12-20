@@ -88,6 +88,7 @@ impl TuiApp {
             state.select_areas.clear();
             // (set again by whatever draws the tabs, or the drawer, this frame)
             state.tabs_area = None;
+            state.menu_window = None;
             state.drawer.area = None;
         }
         // What landed since the last frame opens the drawer where it's on screen.
@@ -118,8 +119,9 @@ impl TuiApp {
         let boxed = Self::box_columns(pane, left);
         let text = Self::box_text(boxed);
         let layout = self.composer_layout(text);
+        let menu = self.menu();
         // Even in an eight-line window, leave at least one visible choice above a multiline draft.
-        let draft_rows = if self.0.state.borrow().overlays.is_empty() { 5 } else { (rows - 7).clamp(1, 5) };
+        let draft_rows = if self.0.state.borrow().overlays.is_empty() && menu.is_empty() { 5 } else { (rows - 7).clamp(1, 5) };
         let visible = (layout.rows.len() as i32).min(draft_rows);
         // Its top edge, then its rows: the last one is on its bottom edge.
         let box_height = visible + 1;
@@ -193,13 +195,12 @@ impl TuiApp {
             self.draw_attachments(&mut screen, frame::INSET, box_top - under - 2 - chip, text);
         }
         let open = self.0.state.borrow().overlays.all();
-        let menu = self.menu();
         if waiting != 0 && open.is_empty() && menu.is_empty() {
             self.draw_held(&mut screen, frame::INSET, box_top - under - 1 - chip - files - waiting, text, waiting);
         }
         let mut cursor = Some(self.draw_composer(&mut screen, Rect::new(0, box_top, boxed, box_height), &layout, visible, &menu));
         if open.is_empty() {
-            self.draw_menu(&mut screen, box_top, boxed, &menu);
+            self.draw_menu(&mut screen, box_top, boxed, menu);
         }
         // What's open over the conversation, bottom first: the top one's cursor is the one that shows.
         for overlay in open {
@@ -793,8 +794,8 @@ impl TuiApp {
             hint
         } else if state.search.is_some() {
             self.keys_hint(super::composer::SEARCH_HINT)
-        } else if !menu.is_empty() {
-            self.keys_hint(&[(&["menu.run"], "to choose"), (&["menu.close"], "to close")])
+        } else if let Some(hint) = menu.hint(self, width) {
+            hint
         } else if let Some(voice) = &voice {
             voice.hint.clone()
         } else if busy && !state.editor.is_empty() && !is_command(string::trim(&state.editor.text())) {
@@ -827,7 +828,7 @@ impl TuiApp {
         Cursor { x: x + layout.cursor_column, y: top + 1 + layout.cursor_row as i32 - first }
     }
     /// The `/` and `@` menu, in a frame over the box: each row's name (a command's after its icon), and what it says.
-    fn draw_menu(&self, screen: &mut Screen, box_top: i32, left: i32, menu: &super::complete::Menu) {
+    fn draw_menu(&self, screen: &mut Screen, box_top: i32, left: i32, menu: super::complete::Menu) {
         use super::complete::Menu;
         if menu.is_empty() {
             return;
@@ -843,7 +844,7 @@ impl TuiApp {
         let first = if selected < shown { 0 } else { selected + 1 - shown };
         // Each row's icon, name, and what it says beside it: a command's what it does, where it's the one chosen; a
         // word's what it is, on every row (a conversation's when and where, a palette's sounds).
-        let rows: Vec<(Option<Span>, &str, Option<String>)> = match menu {
+        let rows: Vec<(Option<Span>, &str, Option<String>)> = match &menu {
             Menu::Commands(found) => found
                 .iter()
                 .map(|item| (command_icon(item.command, self.0.icons), item.command.name, Some(super::input::about(item.command))))
@@ -865,7 +866,7 @@ impl TuiApp {
         let marks = if rows.iter().any(|(icon, ..)| icon.is_some()) { 2 } else { 0 };
         // Wider by the icons, where there's room: what a command does keeps its room beside them.
         let width = super::draw_panel::panel_width(70 + marks, left);
-        let longest = match menu {
+        let longest = match &menu {
             Menu::Commands(_) => kumi_agent::core::commands::COMMANDS.iter().map(|c| c.name.len()).max().unwrap_or(0) as i32,
             Menu::Words { .. } | Menu::References { .. } => rows.iter().map(|(_, label, _)| text_width(label)).max().unwrap_or(0).min(28),
         };
@@ -900,6 +901,10 @@ impl TuiApp {
                 screen.put(about, y, &truncate(said, width - 1 - about), &if chosen { st::BRIGHT } else { st::FAINT });
             }
         }
+        let area = Rect::new(1, top + 1, width, shown as i32);
+        let mut state = self.0.state.borrow_mut();
+        let (line, cursor) = (state.editor.text(), state.editor.cursor());
+        state.menu_window = Some(super::complete::MenuWindow { area, first, menu, line, cursor });
     }
 }
 

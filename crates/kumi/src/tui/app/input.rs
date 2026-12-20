@@ -52,6 +52,9 @@ impl TuiApp {
         if matches!(event, InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::Paste { .. } | InputEvent::Mouse { .. }) {
             self.stop_answer_countdown();
         }
+        if !matches!(event, InputEvent::Mouse { action: MouseAction::Move | MouseAction::Release, .. }) {
+            self.0.state.borrow_mut().menu_press = None;
+        }
         if !self.map_shown() && self.selection_input(&event) {
             self.0.scheduler.request();
             return;
@@ -139,6 +142,8 @@ impl TuiApp {
                 let up = direction == Some(WheelDirection::Up);
                 if area.is_some_and(|a| x >= a.x - 2 && x < a.x + a.width + 2 && y >= a.y && y < a.y + a.height) {
                     self.0.tabs.scroll_by(if up { -3 } else { 3 });
+                } else if self.menu_row(x, y).is_some() {
+                    self.move_in_menu(if up { -3 } else { 3 });
                 } else if !self.scroll_overlay(if up { -3 } else { 3 }) {
                     self.scroll_by(if up { 3 } else { -3 });
                 }
@@ -215,14 +220,17 @@ impl TuiApp {
             }
             state.reference_asks += 1;
             let asked = state.reference_asks;
-            let rows = state.references.take().map(|named| named.rows).unwrap_or_default();
-            state.references = Some(Naming { query: query.clone(), asked, rows });
+            state.references = Some(Naming { query: query.clone(), asked, rows: None });
             asked
         };
         self.task(move |app| async move {
+            // A single terminal read can contain several keystrokes. Ask for only the last query still visible.
+            if !app.0.state.borrow().references.as_ref().is_some_and(|named| named.asked == asked) {
+                return Ok(());
+            }
             let rows = app.session().op(op::References { query, limit: REFERENCE_ROWS }).await.unwrap_or_default();
             if let Some(named) = app.0.state.borrow_mut().references.as_mut().filter(|named| named.asked == asked) {
-                named.rows = rows;
+                named.rows = Some(rows.into());
             }
             app.0.scheduler.request();
             Ok(())
@@ -313,7 +321,9 @@ impl TuiApp {
                     selection.dragging = false;
                     if !selection.moved {
                         state.selection = None;
-                        None
+                        drop(state);
+                        self.complete_at(*x, *y);
+                        return true;
                     } else if self.0.preferences.get().copy_on_select {
                         // Copied as the button comes up; the view goes on at once.
                         state.selection.take().map(|s| s.text())
@@ -381,9 +391,44 @@ impl TuiApp {
         }
         let selection = self.select(x, y, Unit::Cell);
         let started = selection.is_some();
-        self.0.state.borrow_mut().selection = selection;
+        let mut state = self.0.state.borrow_mut();
+        state.menu_press = state.menu_window.as_ref().and_then(|window| window.at(x, y).map(|index| (x, y, window.menu.fill(index))));
+        state.selection = selection;
         started
     }
+    fn menu_row(&self, x: i32, y: i32) -> Option<usize> {
+        let state = self.0.state.borrow();
+        if !state.overlays.is_empty() || state.map.is_some() || state.setup.is_some() {
+            return None;
+        }
+        let window = state.menu_window.as_ref()?;
+        if state.menu_dismissed || window.cursor != state.editor.cursor() || window.line != state.editor.text() {
+            return None;
+        }
+        window.at(x, y)
+    }
+
+    /// A click completes like Tab. A drag over the same row still copies, and a changed list ignores a stale click.
+    fn complete_at(&self, x: i32, y: i32) {
+        let Some((from_x, from_y, pressed)) = self.0.state.borrow_mut().menu_press.take() else { return };
+        if (from_x, from_y) != (x, y) {
+            return;
+        }
+        let Some(index) = self.menu_row(x, y) else { return };
+        let menu = self.menu();
+        if index >= menu.len() {
+            return;
+        }
+        let insert = menu.fill(index);
+        let mut state = self.0.state.borrow_mut();
+        if pressed == insert && state.menu_window.as_ref().is_some_and(|shown| shown.menu.fill(index) == insert) {
+            put_in(&mut state.editor, insert);
+            state.clicks = None;
+            drop(state);
+            self.follow_references();
+        }
+    }
+
     /// A selection from a press at (x, y) on the frame on screen, with what it says of its cells.
     fn select(&self, x: i32, y: i32, unit: Unit) -> Option<Selection> {
         let screen = self.0.screen.borrow();
@@ -421,7 +466,7 @@ impl TuiApp {
                 return;
             }
         }
-        if !self.menu().is_empty() && self.act_in(Scope::Menu, &chord) {
+        if self.menu_key(&chord) {
             return;
         }
         if self.0.voice.as_ref().is_some_and(|voice| voice.active()) && self.act_in(Scope::Voice, &chord) {
@@ -438,7 +483,7 @@ impl TuiApp {
             }
             self.search_end(true);
             // The box's words may make a command now: the menu has the key first, as it did.
-            if !self.menu().is_empty() && self.act_in(Scope::Menu, &chord) {
+            if self.menu_key(&chord) {
                 return;
             }
         }
@@ -461,7 +506,7 @@ impl TuiApp {
         }
     }
     /// The first of `chord`'s actions in `scope` that applies now does what it does: true when one did.
-    fn act_in(&self, scope: Scope, chord: &Chord) -> bool {
+    pub(super) fn act_in(&self, scope: Scope, chord: &Chord) -> bool {
         self.0.keymap.actions(scope, chord).into_iter().any(|id| self.act(id))
     }
     /// A key in the tabs: the tabs' own (moving, opening a row, leaving), then the row's (space opens a change's
@@ -476,7 +521,15 @@ impl TuiApp {
     fn act(&self, id: &str) -> bool {
         match id {
             // The / menu.
-            "menu.close" => self.0.state.borrow_mut().menu_dismissed = true,
+            "menu.close" => {
+                let mut state = self.0.state.borrow_mut();
+                state.retire_menu();
+                state.menu_dismissed = true;
+            }
+            "list.page-up" | "list.page-down" => {
+                let page = self.0.state.borrow().menu_window.as_ref().map_or(1, |shown| shown.area.height as isize);
+                self.move_in_menu(if id == "list.page-up" { -page } else { page });
+            }
             "menu.up" | "menu.down" => {
                 let menu = self.menu();
                 let mut state = self.0.state.borrow_mut();

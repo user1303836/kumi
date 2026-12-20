@@ -1071,6 +1071,73 @@ case!(typing_an_at_asks_the_session_what_it_names_as_the_words_change, async {
     h.close().await;
 });
 
+case!(a_pending_reference_lookup_never_uses_an_older_match_or_sends_raw_words, async {
+    let (_tmp, history) = with_history(&["an older request"]);
+    let h = Harness::with(120, 36, Rc::new(Control::default()), |o| o.history = Some(history));
+    h.start().await;
+    h.connect();
+    let row = |label: &str| serde_json::json!({"label":label,"kind":"track","reference":drums()});
+    h.control.set("references", serde_json::json!([row("Delay"), row("Distortion")]));
+    h.type_text("shape @d").await;
+    h.wait_for("Distortion").await;
+    h.type_text("\x1b[B").await;
+    let late = kumi_common::abort::Signal::new();
+    *h.control.reference_gate.borrow_mut() = Some(late.clone());
+    h.control.set("references", serde_json::json!([row("Drone")]));
+    h.type_text("r\t\x1b[A\r").await;
+    h.wait_for_call("references:dr").await;
+    h.has("Looking up @");
+    assert_eq!(h.app.draft(), "shape @dr");
+    assert!(!has(&h.screen(), "Distortion"));
+    assert!(!h.calls().iter().any(|call| call.starts_with("submit:")));
+
+    h.control.set("references", serde_json::json!([row("Drums"), row("Drum bus")]));
+    h.type_text("u").await;
+    h.wait_for("Drum bus").await;
+    late.cancel();
+    h.wait_for_call("returned-references:dr").await;
+    h.type_text("\t").await;
+    assert!(has(&composer(&h), "shape @Drums "));
+    h.type_text("\r").await;
+    h.wait_for_call("submit:shape @Drums ").await;
+
+    // Even the shortest supported height keeps the selected row visible above a multiline draft.
+    h.resize(40, 8);
+    h.type_text("one\x0atwo\x0athree\x0afour\x0a@dr").await;
+    h.wait_for("Drums").await;
+    h.type_text("\x1b[B").await;
+    h.wait_for("Drum bus").await;
+    // A click inserts the same chip. Nothing is sent until Enter.
+    h.resize(120, 36);
+    h.wait_for("Drum bus").await;
+    let lines = h.screen();
+    let at = lines.iter().position(|s| s.contains("Drum bus")).unwrap();
+    h.type_text(&click(&lines, at, "Drum bus")).await;
+    assert!(has(&composer(&h), "@Drum bus "));
+    assert_eq!(h.calls().iter().filter(|call| call.starts_with("submit:")).count(), 1);
+
+    // A result that appeared under a press on the transcript isn't a click on that result.
+    h.control.set("references", serde_json::json!([row("Drone")]));
+    let release = kumi_common::abort::Signal::new();
+    *h.control.reference_gate.borrow_mut() = Some(release.clone());
+    h.type_text("\x03@drone").await;
+    h.wait_for("Looking up @").await;
+    let y = h.screen().iter().position(|s| s.contains("Looking up @")).unwrap() - 2;
+    h.type_text(&format!("\x1b[<0;5;{y}M")).await;
+    release.cancel();
+    h.wait_for("Drone").await;
+    h.type_text(&format!("\x1b[<0;5;{y}m")).await;
+    assert_eq!(h.app.draft(), "@drone");
+
+    // With no match the literal text can still be sent.
+    h.control.set("references", serde_json::json!([]));
+    h.type_text("\x03mention @nobody").await;
+    h.wait_for("No matches").await;
+    h.type_text("\r").await;
+    h.wait_for_call("submit:mention @nobody").await;
+    h.close().await;
+});
+
 // W5-5: @ lists what it names, as the session ranked it, with what each is and where. Tab puts the one chosen in as a
 // chip, `@Drums`, and the message goes with exactly that reference; Enter on the list puts one in without sending; esc
 // closes the list.
