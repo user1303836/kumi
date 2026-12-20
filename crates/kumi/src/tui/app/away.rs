@@ -91,7 +91,7 @@ impl TuiApp {
             title: title.clone(),
             msg: Some(msg).filter(|msg| !msg.is_empty()),
         };
-        if self.busy() {
+        if self.working() {
             return report(ProgramState::Working, self.working_words(), self.progress());
         }
         if self.answers_open() {

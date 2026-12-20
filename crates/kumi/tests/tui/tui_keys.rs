@@ -77,6 +77,29 @@ case!(ctrl_d_quits_from_an_empty_box_while_kumi_is_idle_and_otherwise_deletes, a
     h.close().await;
 });
 
+case!(an_empty_box_still_protects_unsent_files_and_stashed_drafts, async {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("drums.png");
+    std::fs::write(&file, [1u8; 64]).unwrap();
+    let h = Harness::new(120, 36);
+    let done = h.app.run();
+    h.wait_for_call("start").await;
+    h.connect();
+    h.type_text(&format!("\x1b[200~'{}'\x1b[201~\x03", file.display())).await;
+    h.wait_for("ctrl+c again to quit").await;
+    h.has("with drums.png");
+    h.type_text("keep this\x13\x04").await;
+    h.wait_for("ctrl+d again to quit").await;
+    h.type_text("\x13").await;
+    h.has("with drums.png");
+    assert_eq!(h.app.draft(), "keep this");
+    h.type_text("\x13\x04").await;
+    h.wait_for("ctrl+d again to quit").await;
+    h.type_text("\x04").await;
+    assert_eq!(done.await, 0);
+    h.close().await;
+});
+
 case!(esc_closes_the_menu_before_anything_else, async {
     let h = Harness::new(120, 36);
     h.start().await;
