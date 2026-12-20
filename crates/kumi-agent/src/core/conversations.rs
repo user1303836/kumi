@@ -517,7 +517,7 @@ enum Named {
 /// each reads its own back before the other removes it: only the system's lock tells them apart then.
 fn name_myself(file: &Path) -> Named {
     for again in [false, true] {
-        match make_named(file) {
+        match make_named(file).map(drop) {
             // Read back: another Kumi replacing the file at the same instant may have put its own name there.
             Ok(()) if read_lock(file).is_some_and(|lock| lock.other()) => return Named::Taken,
             Ok(()) => return Named::Mine,
@@ -534,7 +534,7 @@ fn name_myself(file: &Path) -> Named {
     Named::Neither
 }
 /// A lock file made new, naming this Kumi; an error when there's one already, or it can't be made or written.
-fn make_named(file: &Path) -> std::io::Result<()> {
+fn make_named(file: &Path) -> std::io::Result<std::fs::File> {
     use std::io::Write;
     if let Some(folder) = file.parent() {
         kumi_types::private::create_dir_all(folder)?;
@@ -544,12 +544,12 @@ fn make_named(file: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut handle = options.open(file)?;
-    let written = handle.write_all(stringify(&json!(Lock::mine())).as_bytes());
-    if written.is_err() {
+    if let Err(e) = handle.write_all(stringify(&json!(Lock::mine())).as_bytes()) {
         drop(handle);
         let _ = std::fs::remove_file(file);
+        return Err(e);
     }
-    written
+    Ok(handle)
 }
 /// A lock file with nothing in it yet, made a moment ago: another Kumi between making it and naming itself in it. A time
 /// ahead of this computer's clock counts as a moment ago: on a network drive it's the server's clock.
@@ -715,15 +715,33 @@ impl FileConversationStore {
             let id = preferred.take().map(str::to_owned).unwrap_or_else(|| new_conversation_id(kumi_common::time::now_ms()));
             let file = self.file(IMPORTED, &id)?;
             let key = (IMPORTED.to_owned(), id.clone());
-            let held = self.held.borrow().contains_key(&key);
-            if used.contains(id.as_str()) || held || self.claim(IMPORTED, &id) == Claim::Taken {
+            if used.contains(id.as_str()) || self.held.borrow().contains_key(&key) {
                 continue;
             }
-            // For ordinary saves claiming a name is best effort. For a new
-            // import, require a real lock or a successful named reservation.
-            if !self.held.borrow().contains_key(&key) {
-                break;
+            // An import never needs to reclaim an existing lock. Create the
+            // name exclusively *before* trying the system lock. On drives that
+            // don't support locking we already have a named reservation, so
+            // there's no empty lock file to mistake for a competing import.
+            let lock = file.with_extension("lock");
+            let handle = match make_named(&lock) {
+                Ok(handle) => handle,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(error(e)),
+            };
+            let locked = if self.file_locks.get() {
+                handle.try_lock()
+            } else {
+                Err(std::fs::TryLockError::Error(std::io::ErrorKind::Unsupported.into()))
+            };
+            if is_at(&handle, &lock) == Some(false) {
+                continue;
             }
+            let hold = match locked {
+                Ok(()) => Hold::Locked(handle),
+                Err(std::fs::TryLockError::WouldBlock) => continue,
+                Err(std::fs::TryLockError::Error(_)) => Hold::Named,
+            };
+            self.held.borrow_mut().insert(key, hold);
             let mut free = true;
             for extension in ["json", "meta", "jsonl"] {
                 match std::fs::symlink_metadata(file.with_extension(extension)) {

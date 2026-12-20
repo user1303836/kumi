@@ -430,7 +430,7 @@ async fn a_refused_import_leaves_nothing_behind() {
 #[tokio::test(flavor = "current_thread")]
 async fn an_import_cannot_take_an_unreadable_conversation_or_an_id_another_import_is_writing() {
     use kumi_agent::core::contracts::Claim;
-    for collision in ["unreadable", "locked", "log"] {
+    for collision in ["unreadable", "locked", "log", "starting"] {
         let home = tempfile::tempdir().unwrap();
         let env = Env::from([("KUMI_HOME".to_string(), home.path().join("kumi").display().to_string())]);
         let projects = home.path().join("kumi/projects");
@@ -443,6 +443,9 @@ async fn an_import_cannot_take_an_unreadable_conversation_or_an_id_another_impor
         fs::create_dir_all(&dir).unwrap();
         if collision == "locked" {
             assert_eq!(other.claim(IMPORTED, id), Claim::Ours);
+        } else if collision == "starting" {
+            // The other window just created a lock file, before naming itself.
+            fs::write(previous.with_extension("lock"), "").unwrap();
         } else if collision == "log" {
             fs::write(&log, "prior log").unwrap();
         } else {
@@ -457,6 +460,9 @@ async fn an_import_cannot_take_an_unreadable_conversation_or_an_id_another_impor
         if collision == "locked" {
             assert!(!previous.exists() && !metadata.exists(), "another window is still writing this id");
             other.release(IMPORTED, id);
+        } else if collision == "starting" {
+            assert!(!previous.exists() && !metadata.exists());
+            assert_eq!(fs::read_to_string(previous.with_extension("lock")).unwrap(), "");
         } else if collision == "log" {
             assert!(!previous.exists() && !metadata.exists());
             assert_eq!(fs::read_to_string(&log).unwrap(), "prior log");

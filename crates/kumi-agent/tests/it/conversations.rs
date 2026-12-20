@@ -433,6 +433,23 @@ async fn where_the_file_system_cant_lock_the_lock_file_names_the_kumi_that_has_i
     // As on a network drive without locks: taking the system's lock fails.
     let store = create_conversation_store(dir.path());
     store.without_file_locks();
+    // Even on a drive without system locks, a fresh import reserves its
+    // original ID immediately. A second import cannot take that name.
+    let original = "abc01234";
+    let competing = create_conversation_store(dir.path());
+    competing.without_file_locks();
+    let (ours, _) = store.reserve_import_id(Some(original)).await.unwrap();
+    assert_eq!(ours, original);
+    let (theirs, _) = competing.reserve_import_id(Some(original)).await.unwrap();
+    assert_ne!(theirs, ours);
+    let imported = dir.path().join(kumi_types::place::IMPORTED).join("conversations");
+    let named = |id: &str| imported.join(format!("{id}.lock"));
+    let lock: Value = serde_json::from_slice(&std::fs::read(named(&ours)).unwrap()).unwrap();
+    assert_eq!(lock["pid"], std::process::id());
+    drop(competing);
+    assert!(!named(&theirs).exists() && named(&ours).exists());
+    store.release(kumi_types::place::IMPORTED, &ours);
+    assert!(!named(&ours).exists());
     store.save(A, "mv66me0m3fa91c", &said("make the bass wider", 10)).await.unwrap();
     let lock = dir.path().join(A).join("conversations/mv66me0m3fa91c.lock");
     // Another Kumi that couldn't lock either named itself, and still runs: it has the conversation, for a Kumi that can
