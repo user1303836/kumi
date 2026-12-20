@@ -85,7 +85,7 @@ impl Session {
         self.0.state.borrow_mut().objective = Some((place.to_owned(), objective.clone()));
         if let Some(store) = self.0.options.objectives.clone() {
             let (place, kept) = (place.to_owned(), objective.clone());
-            self.enqueue(async move { store.save(&place, &kept).await });
+            self.enqueue("goal progress", async move { store.save(&place, &kept).await });
         }
     }
     /// Saves the running goal where it belongs, following its Set's first save.
@@ -104,7 +104,7 @@ impl Session {
         if let Some(to) = saved {
             if let Some(store) = self.0.options.objectives.clone() {
                 let from = place.at.clone();
-                self.enqueue(async move { store.clear(&from).await });
+                self.enqueue("goal progress", async move { store.clear(&from).await });
             }
             place.at = to;
         }
@@ -130,7 +130,7 @@ impl Session {
         };
         if let Some(store) = self.0.options.objectives.clone() {
             let to = to.to_owned();
-            self.enqueue(async move {
+            self.enqueue("goal progress", async move {
                 let shared = from == unsaved;
                 if let Some(goal) = store.load(&from).await?.filter(|goal| !shared || goal.conversation.as_ref() == Some(&conversation)) {
                     store.save(&to, &goal).await?;

@@ -23,6 +23,36 @@ fn said(text: &str, at: i64) -> SavedConversation {
     .unwrap()
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_large_tool_result_cant_make_a_successful_save_lose_the_latest_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = create_conversation_store(dir.path());
+    let id = "mv66me0m3fa91c";
+    store.save(A, id, &said("earlier", 1)).await.unwrap();
+    let mut next = said("Study the routing", 2);
+    next.checkpoint.messages.truncate(1);
+    next.checkpoint.messages.extend([
+        json!({"role":"assistant","content":[{"type":"text","text":"Checking the rack."},{"type":"tool-call","toolName":"read","toolCallId":"c1","input":{}}]}),
+        json!({"role":"tool","content":[{"type":"tool-result","toolName":"read","toolCallId":"c1","output":{"type":"text","value":"r".repeat(1_100_000)}}]}),
+        json!({"role":"assistant","content":[{"type":"text","text":"The clip controls the decay."}]}),
+    ]);
+    store.save(A, id, &next).await.unwrap();
+    drop(store);
+    let reopened = create_conversation_store(dir.path());
+    let saved = reopened.current(A).await.unwrap().unwrap().conversation;
+    assert_eq!(saved.saved_at, 2, "a save must not say it succeeded while the previous answer is still current");
+    let messages = saved.checkpoint.messages;
+    let stored = serde_json::to_string(&messages).unwrap();
+    assert!(stored.len() < 4096 && stored.contains("Study the routing") && stored.contains("The clip controls the decay."));
+    assert!(!stored.contains("tool-result") && !stored.contains("tool-call"));
+    assert!(serde_json::from_value::<Vec<kumi_ai::types::Message>>(Value::Array(messages)).is_ok());
+    // If even the words don't fit, say so and preserve the previous readable file.
+    next.saved_at = 3;
+    next.checkpoint.messages[3]["content"][0]["text"] = json!("y".repeat(1_100_000));
+    assert!(reopened.save(A, id, &next).await.is_err());
+    assert_eq!(reopened.current(A).await.unwrap().unwrap().conversation.saved_at, 2);
+}
+
 fn age(file: &Path, ago: Duration) {
     let file = std::fs::OpenOptions::new().write(true).open(file).unwrap();
     file.set_modified(SystemTime::now() - ago).unwrap();

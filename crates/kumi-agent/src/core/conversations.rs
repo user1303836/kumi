@@ -14,7 +14,7 @@ use crate::{
         },
         session_log::{log_name, read_log_file, ReadLog},
     },
-    kernel::budget::{json_bytes, transcript_of},
+    kernel::budget::{json_bytes, transcript_of, SHORTENED},
 };
 use async_trait::async_trait;
 use kumi_common::js::{
@@ -1264,7 +1264,7 @@ fn without_pictures(message: &Value) -> Cow<'_, Value> {
     Cow::Owned(kept)
 }
 // Disk checkpoints also contain older string-form messages; keep those forms intact.
-fn bounded_messages(all: &[Value]) -> Vec<Value> {
+fn bounded_messages(all: &[Value]) -> Result<Vec<Value>, RuntimeError> {
     let sizes: Vec<_> = all.iter().map(|m| json_bytes(m) + 1).collect();
     let mut total = sizes.iter().sum::<usize>() + 1;
     let mut start = 0;
@@ -1278,31 +1278,49 @@ fn bounded_messages(all: &[Value]) -> Vec<Value> {
         }
     }
     let mut messages = all[start..].to_vec();
+    let mut text_only = false;
     if messages.is_empty() {
         if let Some(last) = all.iter().rposition(|m| m["role"] == "user") {
             // The last exchange as an array: its messages' bytes, the commas between them and the brackets.
             if sizes[last..].iter().sum::<usize>() + 1 <= 4 * MAX_CONVERSATION_BYTES {
                 messages = all[last..].to_vec();
-            }
-        }
-    }
-    if !messages.is_empty() && messages.len() < all.len() {
-        const SHORT: &str = "[Kumi removed the earlier part of this conversation to save room.]\n\n";
-        if messages[0]["role"] == "user" {
-            if let Some(content) = messages[0]["content"].as_array_mut() {
-                if let Some(part) = content.iter_mut().find(|p| p["type"] == "text") {
-                    if let Some(text) = part["text"].as_str() {
-                        if !text.starts_with(SHORT) {
-                            part["text"] = json!(format!("{SHORT}{text}"))
-                        }
-                    }
-                } else {
-                    content.insert(0, json!({"type":"text","text":trim(SHORT)}));
+            } else {
+                // A single project read can dwarf the whole conversation. Save the
+                // request and answer together, without any unpaired calls or results.
+                text_only = true;
+                messages = transcript_of(&all[last..])
+                    .into_iter()
+                    .filter(|line| !line.text.is_empty())
+                    .map(|line| json!({"role":line.role,"content":[{"type":"text","text":line.text}]}))
+                    .collect();
+                if messages.first().is_none_or(|message| message["role"] != "user")
+                    || messages.iter().map(|m| json_bytes(m) + 1).sum::<usize>() + 1 + SHORTENED.len() + 2 > 4 * MAX_CONVERSATION_BYTES
+                {
+                    return Err(RuntimeError::plain("The latest conversation exchange is too large to save."));
                 }
             }
         }
     }
-    messages
+    if !messages.is_empty() && (text_only || messages.len() < all.len()) {
+        if messages[0]["role"] == "user" {
+            if let Some(words) = messages[0]["content"].as_str() {
+                if !words.starts_with(SHORTENED) {
+                    messages[0]["content"] = json!(format!("{SHORTENED}{words}"));
+                }
+            } else if let Some(content) = messages[0]["content"].as_array_mut() {
+                if let Some(part) = content.iter_mut().find(|p| p["type"] == "text") {
+                    if let Some(text) = part["text"].as_str() {
+                        if !text.starts_with(SHORTENED) {
+                            part["text"] = json!(format!("{SHORTENED}{text}"))
+                        }
+                    }
+                } else {
+                    content.insert(0, json!({"type":"text","text":trim(SHORTENED)}));
+                }
+            }
+        }
+    }
+    Ok(messages)
 }
 #[async_trait(?Send)]
 impl ConversationStore for FileConversationStore {
@@ -1336,7 +1354,7 @@ impl ConversationStore for FileConversationStore {
             }
         }
         let all: &[Value] = rewritten.as_deref().unwrap_or(originals);
-        let messages = bounded_messages(all);
+        let messages = bounded_messages(all)?;
         if messages.is_empty() {
             return Ok(());
         }

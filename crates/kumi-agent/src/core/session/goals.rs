@@ -99,7 +99,7 @@ impl Session {
     fn persist_goal(&self, place: &str, state: &GoalState) {
         if let Some(store) = self.0.options.goals.clone() {
             let (place, kept) = (place.to_owned(), state.clone());
-            self.enqueue(async move { store.save(&place, &kept).await });
+            self.enqueue("goal progress", async move { store.save(&place, &kept).await });
         }
     }
     fn goal_event(
