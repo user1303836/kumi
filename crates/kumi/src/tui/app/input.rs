@@ -5,6 +5,7 @@ use super::super::{
     tree::TreeRole,
     width::truncate,
 };
+use super::events::TurnReply;
 use super::panels::{item, AsidePanel};
 use super::toast::TOAST_MS;
 use super::*;
@@ -50,6 +51,7 @@ impl TuiApp {
         };
         // Someone's there: Kumi doesn't answer its own question for them.
         if matches!(event, InputEvent::Key { .. } | InputEvent::Text { .. } | InputEvent::Paste { .. } | InputEvent::Mouse { .. }) {
+            self.clear_quit_warning(&event);
             self.stop_answer_countdown();
         }
         if !matches!(event, InputEvent::Mouse { action: MouseAction::Move | MouseAction::Release, .. }) {
@@ -136,6 +138,10 @@ impl TuiApp {
             // End of the help's typed key.
             InputEvent::Text { text } | InputEvent::Paste { text } => self.type_into_box(&text, typed),
             // (a key held down isn't pressed twice)
+            // Holding a stop or delete key must not turn into a quit when the answer or the draft ends.
+            InputEvent::Key { repeat: true, .. }
+                if self.0.state.borrow().editor.is_empty()
+                    && self.actions(Scope::Box, &event).iter().any(|id| matches!(*id, "app.interrupt" | "app.quit")) => {}
             InputEvent::Key { name, mods, repeat } => self.key(&name, mods, pending.filter(|_| !repeat)),
             InputEvent::Mouse { action: MouseAction::Wheel, direction, x, y, .. } => {
                 let area = self.0.state.borrow().tabs_area;
@@ -298,7 +304,7 @@ impl TuiApp {
                     // idle, that's all it does (unpinning, or taking a request back, can wait for the next).
                     if self.just_copied().is_some() {
                         self.end_toast();
-                        if !self.busy() {
+                        if !self.working() {
                             return true;
                         }
                     }
@@ -631,7 +637,7 @@ impl TuiApp {
             "tree.leave" if self.tree_shown().is_some() => self.0.state.borrow_mut().tree_cursor = None,
             // Tab while Kumi works sends the box's words after the answer; otherwise it goes into FOCUS's tree.
             "composer.send-after" => {
-                if !self.busy() {
+                if !self.working() {
                     return false;
                 }
                 let raw = self.composed();
@@ -673,24 +679,24 @@ impl TuiApp {
                 }
             }
             "app.interrupt" => {
-                if self.busy() {
+                if self.working() {
                     self.cancel();
                 } else if !self.0.state.borrow().editor.is_empty() {
                     self.erase_draft();
                 } else {
-                    drop(self.finish(0, None));
+                    self.quit_from_box("app.interrupt");
                 }
             }
             "app.background" if self.can().jobs => self.background_now(),
             "app.paste-picture" if self.can().attachments => self.paste_picture(),
             // From an empty box while Kumi isn't working; otherwise ctrl+d deletes.
-            "app.quit" if self.0.state.borrow().editor.is_empty() && !self.busy() => drop(self.finish(0, None)),
+            "app.quit" if self.0.state.borrow().editor.is_empty() && !self.working() => self.quit_from_box("app.quit"),
             "app.stop" => {
                 let check = self.0.state.borrow_mut().slots_check.take();
                 if let Some(id) = check {
                     // A /slots fetch or check stops first.
                     self.session().tell(op::StopSlots { id }.into());
-                } else if self.busy() {
+                } else if self.working() {
                     self.cancel();
                 } else if self.0.state.borrow().pinned.is_some() {
                     self.unpin();
@@ -769,7 +775,7 @@ impl TuiApp {
             "app.take-back"
                 if self.0.state.borrow().editor.is_empty()
                     && self.can().take_back
-                    && !self.busy()
+                    && !self.working()
                     && self.0.state.borrow().slots_check.is_none()
                     && self.0.state.borrow().pinned.is_none() =>
             {
@@ -862,10 +868,7 @@ impl TuiApp {
         };
         // A turn asked for and not answered is under way, though its Running may not have reached the screen yet (a session
         // on a thread of its own says it a moment later), and so is the session's start.
-        let busy = self.busy() || {
-            let state = self.0.state.borrow();
-            state.turns_asked > 0 || state.starting
-        };
+        let busy = self.working() || self.0.state.borrow().starting;
         let now = Now { busy, goal_running, can: self.can(), fronts: self.has().fronts };
         let effect = commands::run(command, &now);
         if matches!(effect, Effect::Message | Effect::Loop | Effect::Inspect) && self.picture_pending() {
@@ -1034,7 +1037,7 @@ impl TuiApp {
             }
             Effect::Fork { name } => {
                 self.clear_editor();
-                if self.busy() {
+                if self.working() {
                     let words = self.key_words(
                         "app.stop",
                         "Kumi is still working: fork once it's done, or press {} to stop it.",
@@ -1069,7 +1072,7 @@ impl TuiApp {
                     return Ok(());
                 }
                 // The line stays in the box while Kumi works, to run once it's done.
-                if self.busy() {
+                if self.working() {
                     let again = self.key_words("composer.send", "press {} again", "send it again");
                     let words = self.key_words(
                         "app.stop",
@@ -1107,7 +1110,7 @@ impl TuiApp {
                     );
                     return Ok(());
                 }
-                if self.busy() {
+                if self.mark_stop() {
                     let _ = session.op(op::Cancel {}).await;
                 }
                 // A DAW Kumi can't stop says so (its own key stops it), not that a stop failed just now.
@@ -1129,7 +1132,7 @@ impl TuiApp {
                 self.clear_editor();
                 match crate::daw::daw_command(&command["/daw".len()..]) {
                     crate::daw::DawCommand::Say(words) => self.notice(&words, NoticeTone::Info),
-                    crate::daw::DawCommand::Switch(_, _) if self.busy() => {
+                    crate::daw::DawCommand::Switch(_, _) if self.working() => {
                         let words = self.key_words(
                             "app.stop",
                             "Kumi is working; /daw once it's done ({} stops it).",
@@ -1292,7 +1295,7 @@ impl TuiApp {
             }
             effect @ (Effect::PauseGoal | Effect::PauseLoop) => {
                 self.clear_editor();
-                if self.busy() {
+                if self.working() {
                     self.cancel();
                 } else {
                     self.notice(
@@ -1311,7 +1314,7 @@ impl TuiApp {
             Effect::StopLoop => {
                 self.clear_editor();
                 if !(self.can().stop_loop && session.op(op::StopLoop {}).await?) {
-                    if self.busy() {
+                    if self.working() {
                         self.cancel();
                     } else {
                         self.notice("There's no loop to stop.", NoticeTone::Info);
@@ -1353,9 +1356,9 @@ impl TuiApp {
                 self.0.tabs.show("goal");
                 self.0.scheduler.request();
                 let goal = session.op(op::Goal { text: (!text.is_empty()).then(|| text.to_string()) }).await;
-                self.turn_answered(goal.is_ok());
+                self.0.state.borrow_mut().failed |= goal.is_err();
+                self.turn_answered(TurnReply::Settled);
                 if let Err(error) = goal {
-                    self.0.state.borrow_mut().pending_turn = false;
                     if !self.0.state.borrow().closing {
                         self.error(&error);
                     }
@@ -1595,19 +1598,33 @@ impl TuiApp {
             let mut state = self.0.state.borrow_mut();
             state.instant_running = true;
             state.last_sent = None;
+            state.failed = false;
+            state.last_stop = None;
             // The DAW can go idle before we know whether the model needs to handle this phrase.
             state.turns_asked += 1;
             state.activity = "changing".into();
         }
         self.0.scheduler.request();
         let outcome = self.session().op(op::Instant { text: raw.into() }).await;
-        self.0.state.borrow_mut().instant_running = false;
+        let (stopped, failed) = {
+            let mut state = self.0.state.borrow_mut();
+            state.instant_running = false;
+            state.failed |= outcome.is_err();
+            (state.stop_requested, state.failed)
+        };
         let Ok(Some(outcome)) = outcome else {
-            self.turn_answered(false);
-            return false;
+            // Only an unresolved phrase can fall back to the model. A failed refresh also returns None.
+            self.turn_answered(if stopped || failed { TurnReply::Settled } else { TurnReply::TryModel });
+            if stopped {
+                self.notice("Stopped before sending the phrase to the model.", NoticeTone::Info);
+            } else if let Err(error) = outcome {
+                self.error(&error);
+            }
+            return stopped || failed;
         };
         let text = string::trim(&self.clean(&outcome.text, 2000)).to_string();
         let mut state = self.0.state.borrow_mut();
+        state.failed |= outcome.is_error;
         state.transcript.add(Entry::Assistant {
             text: if outcome.is_error { text } else { format!("{text} · instant") },
             steps: vec![],
@@ -1619,7 +1636,7 @@ impl TuiApp {
         });
         state.view.follow();
         drop(state);
-        self.turn_answered(true);
+        self.turn_answered(TurnReply::Settled);
         self.0.scheduler.request();
         true
     }
@@ -1656,7 +1673,7 @@ impl TuiApp {
                     app.error(error);
                 }
             }
-            app.turn_answered(sent.is_ok());
+            app.turn_answered(if sent.is_ok() { TurnReply::Submitted } else { TurnReply::Returned });
             app.0.scheduler.request();
         });
     }
@@ -1745,7 +1762,7 @@ impl TuiApp {
         if self.0.state.borrow().closing || self.0.state.borrow().undoing {
             return;
         }
-        if self.busy() {
+        if self.working() {
             let words = self.key_words(
                 "app.stop",
                 "Kumi is still working. Press {} to stop it first, then undo.",
@@ -1791,7 +1808,7 @@ impl TuiApp {
         if self.0.state.borrow().closing || self.0.state.borrow().undoing {
             return;
         }
-        if self.busy() {
+        if self.working() {
             let words = self.key_words(
                 "app.stop",
                 "Kumi is still working. Press {} to stop it first, then undo.",

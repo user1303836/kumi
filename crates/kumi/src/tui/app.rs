@@ -496,6 +496,8 @@ struct State {
     started: bool,
     closing: bool,
     cancelling: bool,
+    /// A stop belongs to the submitted request even before the worker has an active operation to cancel.
+    stop_requested: bool,
     suppress: bool,
     failed: bool,
     bytes: usize,
@@ -778,6 +780,7 @@ impl State {
             started: false,
             closing: false,
             cancelling: false,
+            stop_requested: false,
             suppress: false,
             failed: false,
             bytes: 0,
@@ -1190,6 +1193,10 @@ impl TuiApp {
             && !self.0.tty.lent()
             && !self.0.voice.as_ref().is_some_and(|voice| voice.active())
     }
+    /// Session status can still be Idle between sending the request and receiving Running.
+    fn working(&self) -> bool {
+        self.busy() || self.0.state.borrow().turns_asked > 0
+    }
     fn busy(&self) -> bool {
         matches!(self.session().status().state, TurnState::Running | TurnState::Cancelling)
     }
@@ -1362,6 +1369,26 @@ impl TuiApp {
         self.finish(0, None)
     }
     fn cancel(&self) {
+        if self.mark_stop() {
+            self.cancel_active();
+        }
+    }
+    /// Remember a stop until the request comes back, even when it hasn't reached Running yet.
+    /// The transport shortcut also uses this before awaiting cancellation and then stopping playback.
+    fn mark_stop(&self) -> bool {
+        let active = self.busy();
+        {
+            let mut state = self.0.state.borrow_mut();
+            if state.turns_asked > 0 {
+                state.stop_requested = true;
+                if !active {
+                    self.0.scheduler.request();
+                }
+            }
+        }
+        active
+    }
+    fn cancel_active(&self) {
         {
             let mut state = self.0.state.borrow_mut();
             if state.cancelling || state.closing {
@@ -1371,8 +1398,7 @@ impl TuiApp {
             state.suppress = true;
             state.stream.discard();
         }
-        self.task(|app| async move {
-            let result = app.session().op(op::Cancel {}).await;
+        self.when_answered(op::Cancel {}, |app, result| {
             app.0.state.borrow_mut().cancelling = false;
             let running = app.running_jobs();
             if running > 0 {
@@ -1385,8 +1411,10 @@ impl TuiApp {
                     NoticeTone::Info,
                 );
             }
+            if let Err(error) = result {
+                app.error(&error);
+            }
             app.0.scheduler.request();
-            result
         });
     }
 }
@@ -1493,7 +1521,7 @@ impl Terminal for TuiApp {
         if self.0.state.borrow().closing || self.0.tty.lent() {
             return;
         }
-        if self.busy() {
+        if self.working() {
             self.cancel();
         } else {
             drop(self.finish(0, None));
@@ -1519,10 +1547,12 @@ impl Terminal for TuiApp {
                 || !state.editor.is_empty()
                 || !state.attachments.is_empty()
                 || state.stash.is_some()
+                || !state.held.is_empty()
+                || state.pasting
                 || state.search.is_some()
                 || state.jobs.values().any(|job| !job.state.ended())
         };
-        if waiting || self.busy() {
+        if waiting || self.working() {
             return false;
         }
         // Said in place of the goodbye: Kumi opens again at once.

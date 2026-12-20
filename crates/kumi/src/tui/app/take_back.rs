@@ -30,7 +30,7 @@ impl TuiApp {
             self.notice("Kumi can't take requests back here: this conversation isn't kept.", NoticeTone::Info);
             return false;
         }
-        if self.busy() {
+        if self.working() {
             let words = self.key_words(
                 "app.stop",
                 "Kumi is still working. Press {} to stop it first, then take it back.",
@@ -113,7 +113,7 @@ impl TuiApp {
             Err(error) => return self.error(&error),
         };
         // Something may have begun while the log was read (a list over Kumi at work would take the esc that stops it).
-        if self.busy() || self.0.state.borrow().closing {
+        if self.working() || self.0.state.borrow().closing {
             return;
         }
         if requests.is_empty() {

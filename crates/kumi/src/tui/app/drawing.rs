@@ -559,8 +559,11 @@ impl TuiApp {
         if state.closing {
             return simple("Closing…", st::DIM);
         }
-        if turn == TurnState::Cancelling || state.cancelling {
+        if turn == TurnState::Cancelling || state.cancelling || state.stop_requested {
             return NowLine { dot: Some(st::FAINT), label: "stopping".into(), ..simple("Stopping…", st::DIM) };
+        }
+        if turn == TurnState::Idle && state.turns_asked > 0 {
+            return NowLine { dot: Some(st::ACCENT), label: "starting".into(), ..simple("Starting…", st::DIM) };
         }
         let now = perf_now();
         let flash = state
@@ -745,7 +748,7 @@ impl TuiApp {
         let inside = Rect::new(x, top + 1, width + 1, visible);
         let first = (layout.cursor_row as i32 - visible + 1).min(layout.rows.len() as i32 - visible).max(0);
         let voice = self.0.voice.as_ref().and_then(|v| v.view(perf_now()));
-        let busy = self.busy();
+        let busy = self.working();
         // What the producer just did took, said for a moment in the hint's place.
         let toast = self.toasted(perf_now());
         // The top overlay's own words, while one is open: asked before the state is borrowed, which an overlay may read.
@@ -798,6 +801,8 @@ impl TuiApp {
             hint
         } else if let Some(voice) = &voice {
             voice.hint.clone()
+        } else if state.stop_requested || state.cancelling {
+            "Stopping…".into()
         } else if busy && !state.editor.is_empty() && !is_command(string::trim(&state.editor.text())) {
             if (state.current.is_some() || state.pending_turn) && state.needs_own_turn() {
                 self.keys_hint(&[(&["composer.send"], "sends after the answer"), (&["app.stop"], "stops")])

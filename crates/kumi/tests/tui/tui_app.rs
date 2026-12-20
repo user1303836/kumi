@@ -795,7 +795,7 @@ case!(a_phrase_kumi_cant_run_as_asked_goes_to_the_model, async {
     h.start().await;
     h.connect();
     let result = kumi_common::abort::Signal::new();
-    *h.control.instant_gate.borrow_mut() = Some(result.clone());
+    *h.control.command_gate.borrow_mut() = Some(result.clone());
     h.type_text("mute guitar\r").await;
     h.wait_for_call("instant:mute guitar").await;
     h.emit(json!({"type":"state","state":"running"}));
@@ -808,7 +808,86 @@ case!(a_phrase_kumi_cant_run_as_asked_goes_to_the_model, async {
     h.emit(json!({"type":"state","state":"idle"}));
     h.wait_for_call("submit:check the bass").await;
     h.close().await;
+
+    // Stop while the DAW checks a phrase. It mustn't then reach the model or run the queue.
+    for stop in ["\x1b", "/stop\r"] {
+        let h = Harness::new(120, 36);
+        h.control.set("instant", json!(true));
+        h.control.stop.set(true);
+        let release = kumi_common::abort::Signal::new();
+        *h.control.command_gate.borrow_mut() = Some(release.clone());
+        h.start().await;
+        h.connect();
+        h.type_text("mute guitar\r").await;
+        h.wait_for_call("instant:mute guitar").await;
+        h.emit(json!({"type":"state","state":"running"}));
+        h.type_text("check the bass\t").await;
+        h.wait_for("↳ check the bass").await;
+        h.type_text(stop).await;
+        h.wait_for_call("cancel").await;
+        h.emit(json!({"type":"state","state":"idle"}));
+        release.cancel();
+        h.wait_for("Stopped before sending").await;
+        assert_eq!(h.app.draft(), "check the bass");
+        assert!(!h.calls().iter().any(|call| call.starts_with("submit:")));
+        h.close().await;
+    }
 });
+case!(a_goal_with_nothing_to_resume_releases_or_returns_the_waiting_message, async {
+    for stopped in [false, true] {
+        let h = Harness::new(120, 36);
+        h.control.set("goal", json!(true));
+        let release = kumi_common::abort::Signal::new();
+        *h.control.command_gate.borrow_mut() = Some(release.clone());
+        h.start().await;
+        h.connect();
+        h.type_text("/goal\r").await;
+        h.wait_for_call("goal:").await;
+        h.type_text("render the loop\t").await;
+        h.wait_for("↳ render the loop").await;
+        if stopped {
+            h.type_text("\x03").await;
+            h.wait_for("Stopping").await;
+        }
+        // No Running or Idle event when the session just reports there's no goal.
+        release.cancel();
+        if stopped {
+            h.wait_until_hidden("↳ render the loop").await;
+            assert_eq!(h.app.draft(), "render the loop");
+            assert!(!h.calls().iter().any(|call| call.starts_with("submit:")));
+        } else {
+            h.wait_for_call("submit:render the loop").await;
+        }
+        h.close().await;
+    }
+});
+case!(a_failed_instant_command_never_retries_or_runs_the_follow_up, async {
+    for refresh_failed in [false, true] {
+        let h = Harness::new(120, 36);
+        h.control.set("instant", json!(true));
+        let release = kumi_common::abort::Signal::new();
+        *h.control.command_gate.borrow_mut() = Some(release.clone());
+        h.start().await;
+        h.connect();
+        h.type_text("mute guitar\r").await;
+        h.wait_for_call("instant:mute guitar").await;
+        h.emit(json!({"type":"state","state":"running"}));
+        h.type_text("now render\t").await;
+        h.wait_for("↳ now render").await;
+        if refresh_failed {
+            h.emit(json!({"type":"error","message":"Could not refresh."}));
+        } else {
+            h.control.set("instant-failure", json!("Could not mute the track."));
+        }
+        h.emit(json!({"type":"state","state":"idle"}));
+        release.cancel();
+        h.wait_until_hidden("↳ now render").await;
+        assert_eq!(h.app.draft(), "now render");
+        assert!(!h.calls().iter().any(|call| call.starts_with("submit:")));
+        h.close().await;
+    }
+});
+
 case!(undo_history_and_clipboard, async {
     let h = Harness::new(120, 36);
     h.start().await;

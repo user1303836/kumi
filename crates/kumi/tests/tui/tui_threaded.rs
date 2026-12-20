@@ -439,13 +439,13 @@ async fn an_answer_shows_whole_when_an_earlier_operations_end_reaches_the_screen
         .await;
 }
 
-/// A session whose answer keeps its thread busy a moment before it says the answer has begun, takes into the answer
-/// what's said meanwhile once it has, and turns away a second request while it answers. `submits` and `steers` count
-/// the two.
+/// The worker has received the request but has not started it yet, as when it is reading attachments.
+/// A cancellation this early would miss the operation.
 struct Slow {
     emit: Rc<dyn Fn(SessionEvent)>,
     status: RefCell<SessionStatus>,
-    at_work: Arc<AtomicBool>,
+    ready: Arc<tokio::sync::Notify>,
+    cancelled: Arc<AtomicBool>,
     submits: Arc<AtomicUsize>,
     steers: Arc<AtomicUsize>,
     closed: Cell<bool>,
@@ -461,13 +461,15 @@ impl Slow {
             return Err(RuntimeError::plain("Session is busy; cancel first"));
         }
         self.submits.fetch_add(1, Ordering::SeqCst);
-        self.at_work.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(300));
+        self.ready.notified().await;
         self.status.borrow_mut().state = TurnState::Running;
         (self.emit)(SessionEvent::State { state: TurnState::Running });
-        while !self.closed.get() {
+        while !self.closed.get() && !self.cancelled.load(Ordering::SeqCst) {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
+        (self.emit)(SessionEvent::TurnComplete { result: TurnResult { stop_reason: StopReason::Cancelled, usage: None }, elapsed_ms: 1 });
+        self.status.borrow_mut().state = TurnState::Idle;
+        (self.emit)(SessionEvent::State { state: TurnState::Idle });
         Ok(())
     }
     async fn refresh(&self) -> Result<(), RuntimeError> {
@@ -477,6 +479,9 @@ impl Slow {
         Ok(())
     }
     async fn cancel(&self) -> Result<(), RuntimeError> {
+        if self.status.borrow().state == TurnState::Running {
+            self.cancelled.store(true, Ordering::SeqCst);
+        }
         Ok(())
     }
     async fn close(&self) -> Result<(), RuntimeError> {
@@ -515,37 +520,55 @@ impl SessionHandle for Slow {
     alike!();
 }
 
-/// A second message while the first's answer hasn't reached the screen yet (the session's thread busy in it) goes to
-/// that answer, rather than as a second request the session turns away, its words lost.
+/// Escape and Ctrl-C before Running still stop the turn. Tab queues a follow-up while Enter steers,
+/// and Ctrl-D must not exit while a request is in flight.
 #[tokio::test(flavor = "current_thread")]
-async fn a_second_message_before_the_answer_has_begun_goes_to_it() {
+async fn the_composer_is_busy_from_submit_until_the_worker_answers() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (at_work, submits, steers) =
-                (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-            let (working, answered, asked) = (at_work.clone(), submits.clone(), steers.clone());
-            let build: Build = Box::new(move |emit| {
-                async move {
-                    Ok(Built::new(Rc::new(Slow {
-                        emit,
-                        status: RefCell::new(idle()),
-                        at_work: working,
-                        submits: answered,
-                        steers: asked,
-                        closed: Cell::new(false),
-                    })))
-                }
-                .boxed_local()
-            });
-            let h = Harness::on(120, 36, Threaded::spawn(build).await.unwrap(), |_| {});
-            h.start().await;
-            h.input.write("make the bass darker\r");
-            until("the session at work", || at_work.load(Ordering::SeqCst)).await;
-            h.input.write("and the kick\r");
-            until("the second message asked of the answer", || steers.load(Ordering::SeqCst) >= 1).await;
-            assert_eq!(submits.load(Ordering::SeqCst), 1);
-            assert!(!has(&h.screen(), "Session is busy"), "{}", h.screen().join("\n"));
-            h.close().await;
+            for stop in ["\x03", "\x1b"] {
+                let ready = Arc::new(tokio::sync::Notify::new());
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let submits = Arc::new(AtomicUsize::new(0));
+                let steers = Arc::new(AtomicUsize::new(0));
+                let build: Build = {
+                    let (ready, cancelled, submits, steers) = (ready.clone(), cancelled.clone(), submits.clone(), steers.clone());
+                    Box::new(move |emit| {
+                        async move {
+                            Ok(Built::new(Rc::new(Slow {
+                                emit,
+                                status: RefCell::new(idle()),
+                                ready,
+                                cancelled,
+                                submits,
+                                steers,
+                                closed: Cell::new(false),
+                            })))
+                        }
+                        .boxed_local()
+                    })
+                };
+                let h = Harness::on(120, 36, Threaded::spawn(build).await.unwrap(), |_| {});
+                h.start().await;
+                h.input.write("make the bass darker\r");
+                until("the session asked to start", || submits.load(Ordering::SeqCst) == 1).await;
+                h.input.write("and the kick\r");
+                until("the second message asked of the answer", || steers.load(Ordering::SeqCst) == 1).await;
+                assert_eq!(submits.load(Ordering::SeqCst), 1);
+                assert!(!has(&h.screen(), "Session is busy"), "{}", h.screen().join("\n"));
+                h.input.write("then check levels\t");
+                h.wait_for("↳ then check levels").await;
+                assert!(h.app.draft().is_empty());
+                h.input.write("\x04");
+                h.input.write(stop);
+                h.wait_for("Stopping").await;
+                ready.notify_one();
+                until("the active operation stopped", || cancelled.load(Ordering::SeqCst)).await;
+                h.wait_until_hidden("↳ then check levels").await;
+                assert!(h.app.draft().contains("then check levels"), "{}", h.app.draft());
+                assert_eq!(submits.load(Ordering::SeqCst), 1);
+                h.close().await;
+            }
         })
         .await;
 }

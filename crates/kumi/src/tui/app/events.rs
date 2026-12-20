@@ -10,6 +10,17 @@ use kumi_ai::failure::reset_words;
 use kumi_common::time::since;
 use kumi_types::errors::FailureKind;
 
+pub(super) enum TurnReply {
+    /// The session took the message. Its events may still be on their way.
+    Submitted,
+    /// A goal or instant phrase may finish without ever starting a turn.
+    Settled,
+    /// A refused message and its queue are already back in the box.
+    Returned,
+    /// Keep the queue for the model turn which will answer the same phrase.
+    TryModel,
+}
+
 impl TuiApp {
     pub(super) fn event(&self, event: SessionEvent) {
         if self.0.state.borrow().closing {
@@ -126,7 +137,10 @@ impl TuiApp {
                         }
                     }
                 }
-                if turn == TurnState::Idle {
+                if turn == TurnState::Running && self.0.state.borrow().stop_requested && !self.replaying() {
+                    // Cancel only once the worker has an active operation. Before Running it can still be reading files.
+                    self.cancel_active();
+                } else if turn == TurnState::Idle {
                     self.after_busy();
                 }
                 {
@@ -1145,19 +1159,34 @@ impl TuiApp {
         state.idle_held |= state.turns_asked > 0;
         state.turns_asked > 0
     }
-    /// A turn asked for is answered: an Idle that waited for it ends the turn now, as it would have, when the turn ran.
-    pub(super) fn turn_answered(&self, ran: bool) {
+    /// Release an Idle that arrived before the request's reply. A goal with nothing to resume and
+    /// a quick command refused before it began can also finish without any state event.
+    pub(super) fn turn_answered(&self, reply: TurnReply) {
         let waited = {
             let mut state = self.0.state.borrow_mut();
             state.turns_asked = state.turns_asked.saturating_sub(1);
-            state.turns_asked == 0 && std::mem::take(&mut state.idle_held)
+            if state.turns_asked > 0 {
+                return;
+            }
+            let waited = std::mem::take(&mut state.idle_held);
+            let stopped = std::mem::take(&mut state.stop_requested);
+            if matches!(reply, TurnReply::Returned | TurnReply::TryModel) {
+                return;
+            }
+            if stopped {
+                state.last_stop = Some(StopReason::Cancelled);
+            }
+            waited
         };
-        if waited && ran {
+        if waited {
             self.event(SessionEvent::State { state: TurnState::Idle });
+        } else if matches!(reply, TurnReply::Settled) && !self.busy() {
+            self.0.state.borrow_mut().pending_turn = false;
+            self.after_busy();
         }
     }
     fn steer_held(&self) {
-        if self.0.state.borrow().starting || !self.can().steer {
+        if self.0.state.borrow().starting || self.0.state.borrow().stop_requested || !self.can().steer {
             return;
         }
         let pending: Vec<_> = self

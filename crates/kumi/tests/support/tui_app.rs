@@ -96,7 +96,7 @@ impl TtyOutput for Out {
 pub struct Control {
     pub extra: RefCell<Value>,
     pub aside_gate: RefCell<Option<kumi_common::abort::Signal>>,
-    pub instant_gate: RefCell<Option<kumi_common::abort::Signal>>,
+    pub command_gate: RefCell<Option<kumi_common::abort::Signal>>,
     pub reference_gate: RefCell<Option<kumi_common::abort::Signal>>,
     pub palettes_gate: RefCell<Option<kumi_common::abort::Signal>>,
     pub calls: RefCell<Vec<String>>,
@@ -146,7 +146,7 @@ impl Default for Control {
         Self {
             extra: RefCell::new(serde_json::json!({})),
             aside_gate: RefCell::default(),
-            instant_gate: RefCell::default(),
+            command_gate: RefCell::default(),
             reference_gate: RefCell::default(),
             palettes_gate: RefCell::default(),
             calls: RefCell::default(),
@@ -348,6 +348,13 @@ impl Control {
     }
     async fn goal(&self, text: Option<&str>) -> Result<(), RuntimeError> {
         self.call(format!("goal:{}", text.unwrap_or("")));
+        let gate = self.command_gate.borrow().clone();
+        if let Some(gate) = gate {
+            gate.cancelled().await;
+        } else if text.is_some() {
+            // The goal is under way. The scene delivers the Running event and its progress.
+            self.state.set(TurnState::Running);
+        }
         Ok(())
     }
     async fn stop_goal(&self) -> Result<bool, RuntimeError> {
@@ -363,9 +370,12 @@ impl Control {
     }
     async fn instant(&self, text: &str) -> Result<Option<InstantOutcome>, RuntimeError> {
         self.call(format!("instant:{text}"));
-        let gate = self.instant_gate.borrow().clone();
+        let gate = self.command_gate.borrow().clone();
         if let Some(gate) = gate {
             gate.cancelled().await;
+        }
+        if let Some(text) = self.get::<String>("instant-failure") {
+            return Ok(Some(InstantOutcome { text, is_error: true }));
         }
         // A phrase the fake can run lands as Kumi's would: its change, then what it said. Without one, the model takes it.
         let Some(change) = self.get::<ChangeRecord>("instant-change") else { return Ok(None) };
