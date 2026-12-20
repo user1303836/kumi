@@ -58,9 +58,9 @@ async fn chatgpt_catalog_keeps_priority_zero_and_its_supported_effort_levels() {
             json!({"models":[
                 {"slug":"gpt-6-luna","display_name":"GPT-6 Luna","description":"Fast","priority":3,"visibility":"list","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low","description":"Quick"},{"effort":"medium"}]},
                 {"slug":"gpt-reserve","display_name":"Reserve","priority":0,"visibility":"hide"},
-                {"slug":"gpt-6-astra","display_name":"GPT-6 Astra","priority":1,"visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"turbo"}],"service_tiers":[{"id":"priority","name":"Fast","description":"2x speed, increased usage"},{"id":"no spaces allowed","name":"Odd"}]},
+                {"slug":"gpt-6-astra","display_name":"GPT-6 Astra","priority":1,"visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"turbo"},{"effort":"high"}],"service_tiers":[{"id":"priority","name":"Fast","description":"2x speed, increased usage"},{"id":"no spaces allowed","name":"Odd"}]},
                 {"slug":"gpt-6-nova","display_name":"GPT-6 Nova","priority":0,"visibility":"list"},
-                {"slug":"gpt-6-draft","display_name":"GPT-6 Draft","visibility":"list"}
+                {"slug":"gpt-6-draft","display_name":"GPT-6 Draft","visibility":"list","default_reasoning_level":"max","supported_reasoning_levels":[]}
             ]}),
         ))
     });
@@ -71,6 +71,7 @@ async fn chatgpt_catalog_keeps_priority_zero_and_its_supported_effort_levels() {
     );
     assert_eq!(models[1].efforts.iter().map(|e| e.effort).collect::<Vec<_>>(), [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh]);
     assert_eq!(models[1].default_effort, Some(Effort::Medium));
+    assert_eq!(models[3].default_effort, None);
     assert_eq!(
         serde_json::to_value(&models[1].service_tiers).unwrap(),
         json!([{"id":"priority","name":"Fast","description":"2x speed, increased usage"}]),
@@ -107,14 +108,14 @@ async fn saved_or_environment_keys_list_models_with_provider_capabilities_and_fi
             {"id":"claude-sonnet-5-5","display_name":"Claude Sonnet 5.5","capabilities":{"effort":{"supported":true,"low":{"supported":true},"medium":{"supported":true},"high":{"supported":true},"xhigh":{"supported":true},"max":{"supported":true}}}},
             {"id":"claude-opus-4-5","display_name":"Claude Opus 4.5","capabilities":{"effort":{"supported":true,"low":{"supported":true},"medium":{"supported":true},"high":{"supported":true}}}},
             {"id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5","capabilities":{"effort":{"supported":false}}},
-            {"id":"claude-fable-5-1","display_name":"Claude Fable 5.1"}]}),
+            {"id":"claude-fable-5-1","display_name":"Claude Fable 5.1"},{"id":"claude-future","display_name":"Claude Future"}]}),
             ),
             "https://api.anthropic.com/v1/models?limit=100" => {
                 Response::json_response(401, json!({"error":{"message":"invalid x-api-key"}}))
             }
             "https://api.openai.com/v1/models" => Response::json_response(
                 200,
-                json!({"data":[{"id":"gpt-6-luna","created":2},{"id":"gpt-realtime-6","created":3},{"id":"text-embedding-4","created":4},{"id":"o5-mini","created":1},{"id":"gpt-6-astra","created":5}]}),
+                json!({"data":[{"id":"gpt-6-luna","created":2,"supported_reasoning_levels":["low","high","high","invalid"],"default_reasoning_level":"max"},{"id":"gpt-realtime-6","created":3},{"id":"text-embedding-4","created":4},{"id":"o5-mini","created":1},{"id":"gpt-6-astra","created":5},{"id":"gpt-6-unlisted","created":4}]}),
             ),
             "https://opencode.ai/zen/v1/models" => {
                 Response::json_response(200, json!({"data":[{"id":"claude-sonnet-5-5"},{"id":"gemini-3.5-pro"},{"id":"kimi-k2.6"}]}))
@@ -132,15 +133,18 @@ async fn saved_or_environment_keys_list_models_with_provider_capabilities_and_fi
             ("Claude Sonnet 5.5", "low medium high xhigh max".into()),
             ("Claude Opus 4.5", "low medium high".into()),
             ("Claude Haiku 4.5", "".into()),
-            ("Claude Fable 5.1", "low medium high xhigh max".into())
+            ("Claude Fable 5.1", "low medium high xhigh max".into()),
+            ("Claude Future", "".into())
         ]
     );
     let mut options = opts(store.clone(), fetch.clone());
     options.env = Some([("OPENAI_API_KEY".into(), "sk-env-openai".into())].into());
     let models = list_models(ProviderId::parse("openai").unwrap(), options).await.unwrap();
-    assert_eq!(models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["gpt-6-astra", "gpt-6-luna", "o5-mini"]);
-    assert_eq!(models[0].efforts.len(), 5);
-    assert_eq!(models[2].efforts.len(), 3);
+    assert_eq!(models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(), ["gpt-6-astra", "gpt-6-unlisted", "gpt-6-luna", "o5-mini"]);
+    assert_eq!(models[0].efforts.len(), 5, "the catalog supplies the list");
+    assert_eq!(models[2].efforts.iter().map(|level| level.effort).collect::<Vec<_>>(), [Effort::Low, Effort::High]);
+    assert_eq!(models[2].default_effort, None);
+    assert!(models[1].efforts.is_empty() && models[3].efforts.is_empty(), "a name alone can't supply the levels");
     let mut options = opts(store.clone(), fetch.clone());
     options.env = Some([("OPENCODE_API_KEY".into(), "oc-env-key".into())].into());
     let models = list_models(ProviderId::parse("opencode").unwrap(), options).await.unwrap();

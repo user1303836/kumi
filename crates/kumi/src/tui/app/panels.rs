@@ -1758,12 +1758,12 @@ impl TuiApp {
             return self.open_models().await;
         }
         if let Some(provider) = &current.provider {
-            let _ = models.models(provider, false).await;
+            models.models(provider, true).await?;
         }
         current = models.current();
         let name = current.name.unwrap_or_else(|| current.model.unwrap());
         if current.efforts.is_empty() {
-            self.notice(&format!("{name} has no effort setting to choose."), NoticeTone::Info);
+            self.notice(&format!("No effort levels listed for {name}. It uses its default."), NoticeTone::Info);
             return Ok(());
         }
         let mut items = vec![item(

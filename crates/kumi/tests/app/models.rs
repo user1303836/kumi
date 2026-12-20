@@ -141,6 +141,10 @@ async fn model_and_effort_persist_an_unsupported_effort_reverts_and_signout_is_a
     assert!(Rc::ptr_eq(&binding.model, &f.control.binding().await.unwrap().model));
     f.control.choose("anthropic/claude-haiku-4-5").await.unwrap();
     assert_eq!(f.settings(), json!({"model":"anthropic/claude-haiku-4-5"}));
+    let before = f.changes.get();
+    assert!(f.control.set_effort(Some(Effort::Max)).await.is_err());
+    assert_eq!(f.changes.get(), before);
+    assert_eq!(f.settings(), json!({"model":"anthropic/claude-haiku-4-5"}));
     assert!(f.changes.get() >= 3);
     assert!(f.control.sign_out(ProviderId::parse("anthropic").unwrap()).await.unwrap());
     let error = f.control.binding().await.err().unwrap();
@@ -445,7 +449,7 @@ async fn a_model_that_cant_use_tools_talks_without_them_whether_its_list_says_so
     // What models.dev says of the two, on this test's thread only.
     catalog::install(Arc::new(Catalog::read(&json!({"openai":{"models":{
         "gpt-fixture-chat":{"name":"Fixture Chat","tool_call":false},
-        "gpt-fixture-tools":{"name":"Fixture Tools","tool_call":true}
+        "gpt-fixture-tools":{"name":"Fixture Tools","tool_call":true,"reasoning_options":[{"type":"effort","values":["high"]}]}
     }}}))));
     let seen = Rc::new(RefCell::new(vec![]));
     let f =
@@ -470,8 +474,10 @@ async fn a_model_that_cant_use_tools_talks_without_them_whether_its_list_says_so
     assert!(body["instructions"].as_str().unwrap().contains(no_tools), "{body}");
     // Its list says it can, but a call is turned down for its tools: the turn says so, and from then on it's sent none.
     assert_eq!(f.control.choose("openai/gpt-fixture-tools").await.unwrap(), None);
+    f.control.set_effort(Some(Effort::High)).await.unwrap();
     let binding = f.control.binding().await.unwrap();
     let refused = binding.model.do_stream((binding.prepare)(turn())).await.err().unwrap().to_string();
+    assert_eq!(seen.borrow().last().unwrap()["reasoning"]["effort"], "high", "the catalog knows this model even if the SDK doesn't");
     assert!(refused.starts_with("Fixture Tools can't use tools, so Kumi can talk with it about your Set"), "{refused}");
     assert!(seen.borrow().last().unwrap()["tools"].is_array());
     assert!(binding.model.do_stream((binding.prepare)(turn())).await.err().unwrap().to_string().contains("fixture rejection"));
@@ -603,17 +609,19 @@ impl Listing {
 #[async_trait(?Send)]
 impl Fetch for Listing {
     async fn fetch(&self, url: &str, _: FetchInit) -> Result<Response, LanguageModelError> {
-        if !url.starts_with("https://chatgpt.com/backend-api/codex/models") {
+        let custom = url == "http://localhost:4444/v1/models";
+        if !custom && !url.starts_with("https://chatgpt.com/backend-api/codex/models") {
             return Ok(Response::text_response(404, ""));
         }
         self.asks.set(self.asks.get() + 1);
+        let answer = self.models.borrow().clone();
         while self.held.get() {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         if self.refused.get() {
             return Ok(Response::json_response(401, json!({"error": {"message": "Your authentication token has expired."}})));
         }
-        Ok(Response::json_response(200, json!({"models": self.models.borrow().clone()})))
+        Ok(Response::json_response(200, if custom { json!({"data":answer}) } else { json!({"models": answer}) }))
     }
 }
 /// A ChatGPT model's row: its slug, whether it lists the faster tier, and whether the list shows it.
@@ -676,6 +684,106 @@ async fn until(what: &str, done: impl Fn() -> bool) {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
 }
+#[tokio::test(flavor = "current_thread")]
+async fn a_saved_effort_is_checked_on_restart_and_when_the_same_model_changes_its_levels() {
+    async fn requested(control: &ModelControl) -> Option<Value> {
+        let binding = control.binding().await.unwrap();
+        let request = kumi_ai::binding::ModelRequest { instructions: "i".into(), messages: vec![], tools: vec![], session_id: "s".into() };
+        (binding.prepare)(request).provider_options.unwrap()["openai"].get("reasoningEffort").cloned()
+    }
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let folder = tempfile::tempdir().unwrap();
+            let mut astra = row("gpt-6.3-astra", false, true);
+            astra["supported_reasoning_levels"] = json!([{"effort":"high"}, {"effort":"max"}]);
+            let list = Listing::new(json!([astra]));
+            let (first, store) = run_in(folder.path(), list.clone());
+            sign_in_chatgpt(&store).await;
+            first.choose_default().await.unwrap().unwrap();
+            first.set_effort(Some(Effort::Max)).await.unwrap();
+            assert_eq!(requested(&first).await, Some(json!("max")));
+            list.models.borrow_mut()[0]["supported_reasoning_levels"] = json!([{"effort":"high"}]);
+            let (next, _, changes) = run_counting(folder.path(), list.clone());
+            list.held.set(true);
+            next.models("openai-codex", false).await.unwrap();
+            assert_eq!(next.current().effort, None, "the kept list cannot authorize yesterday's max");
+            until("a new list is in flight", || list.asks.get() == 2).await;
+            let mut binding = Box::pin(requested(&next));
+            assert!(futures::poll!(&mut binding).is_pending());
+            // Another refresh supersedes the first look before that look answers the waiting binding.
+            let mut refresh = Box::pin(next.models("openai-codex", true));
+            assert!(futures::poll!(&mut refresh).is_pending());
+            list.held.set(false);
+            assert_eq!(binding.await, None, "don't send yesterday's max");
+            refresh.await.unwrap();
+            assert_eq!(next.current().effort, None);
+            next.set_effort_name(Some("high")).await.unwrap();
+            assert!(next.set_effort_name(Some("max")).await.is_err());
+            assert_eq!(requested(&next).await, Some(json!("high")));
+            let before = changes.get();
+            list.models.borrow_mut()[0]["supported_reasoning_levels"] = json!([]);
+            next.models("openai-codex", true).await.unwrap();
+            assert_eq!(changes.get(), before + 1, "the running conversation needs a new binding");
+            assert_eq!(next.current().effort, None);
+            assert_eq!(requested(&next).await, None);
+            assert!(kumi::config::read_settings(&folder.path().join("settings.json").to_string_lossy()).effort.is_none());
+            next.set_effort(None).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_late_list_cannot_reinstate_or_retire_a_newer_effort_choice() {
+    for provider in ["openai-codex", "box"] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut model = row("gpt-6.3-astra", false, true);
+        model["id"] = model["slug"].clone();
+        model["supported_reasoning_levels"] = json!([{"effort":"high"}]);
+        let list = Listing::new(json!([model]));
+        let settings = json!({"modelServers":[{"name":"Box","baseURL":"http://localhost:4444/v1","format":"responses"}]});
+        std::fs::write(folder.path().join("settings.json"), settings.to_string()).unwrap();
+        let (control, store) = run_in(folder.path(), list.clone());
+        sign_in_chatgpt(&store).await;
+        control.choose(&format!("{provider}/gpt-6.3-astra")).await.unwrap();
+        list.held.set(true);
+        let mut slow = Box::pin(control.models(provider, true));
+        while list.asks.get() == 0 {
+            assert!(futures::poll!(&mut slow).is_pending());
+            tokio::task::yield_now().await;
+        }
+        list.models.borrow_mut()[0]["supported_reasoning_levels"] = json!([{"effort":"max"}]);
+        list.held.set(false);
+        control.models(provider, true).await.unwrap();
+        control.set_effort(Some(Effort::Max)).await.unwrap();
+        slow.await.unwrap();
+        assert_eq!(control.current().effort, Some(Effort::Max));
+        assert!(control.set_effort(Some(Effort::High)).await.is_err());
+    }
+}
+#[tokio::test(flavor = "current_thread")]
+async fn an_incomplete_local_listing_suspends_the_setting_and_a_messages_server_uses_its_own_levels() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("settings.json");
+    let settings = json!({"model":"box/new", "effort":"high", "modelServers":[{"name":"Box","baseURL":"http://localhost:4444/v1","format":"anthropic"}]});
+    std::fs::write(&file, settings.to_string()).unwrap();
+    let list = Listing::new(json!([{"id":"new"}]));
+    let (control, _) = run_in(folder.path(), list.clone());
+    control.models("box", true).await.unwrap();
+    assert_eq!(control.current().effort, None);
+    assert_eq!(kumi::config::read_settings(&file.to_string_lossy()).effort, Some(Effort::High));
+    *list.models.borrow_mut() =
+        json!([{"id":"new", "supported_reasoning_levels":["max"], "capabilities":{"effort":{"supported":true,"high":{"supported":true}}}}]);
+    control.models("box", true).await.unwrap();
+    assert_eq!(control.current().effort, Some(Effort::High));
+    assert!(control.set_effort(Some(Effort::Max)).await.is_err());
+    let binding = control.binding().await.unwrap();
+    assert_eq!((binding.prepare)(turn()).provider_options.unwrap()["anthropic"]["effort"], "high");
+    list.models.borrow_mut()[0]["capabilities"]["effort"]["supported"] = json!(false);
+    control.models("box", true).await.unwrap();
+    assert!(control.current().efforts.is_empty());
+    assert_eq!(kumi::config::read_settings(&file.to_string_lossy()).effort, None);
+}
+
 /// A list kept by the run before is what the next run reads at once (`/fast`'s tier, `/model`), without waiting for
 /// the provider. The provider is asked again behind it, and its answer, changed since, is what Kumi knows once it lands.
 #[tokio::test(flavor = "current_thread")]

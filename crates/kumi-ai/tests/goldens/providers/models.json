@@ -238,17 +238,7 @@
       "provider": "openai",
       "model": "o5-mini",
       "name": "o5-mini",
-      "efforts": [
-        {
-          "effort": "low"
-        },
-        {
-          "effort": "medium"
-        },
-        {
-          "effort": "high"
-        }
-      ],
+      "efforts": [],
       "factsFrom": "guess"
     },
     {
@@ -481,23 +471,7 @@
       "provider": "anthropic",
       "model": "claude-mythos-1",
       "name": "claude-mythos-1",
-      "efforts": [
-        {
-          "effort": "low"
-        },
-        {
-          "effort": "medium"
-        },
-        {
-          "effort": "high"
-        },
-        {
-          "effort": "xhigh"
-        },
-        {
-          "effort": "max"
-        }
-      ],
+      "efforts": [],
       "factsFrom": "guess"
     }
   ],
@@ -723,17 +697,7 @@
       "provider": "opencode-go",
       "model": "gpt-5.5",
       "name": "gpt-5.5",
-      "efforts": [
-        {
-          "effort": "low"
-        },
-        {
-          "effort": "medium"
-        },
-        {
-          "effort": "high"
-        }
-      ],
+      "efforts": [],
       "format": "responses",
       "factsFrom": "guess"
     }
