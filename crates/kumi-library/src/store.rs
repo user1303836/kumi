@@ -250,12 +250,16 @@ fn as_io(error: serde_json::Error) -> io::Error {
 }
 
 /// Read the header and the entries through the same handle, even if a learner replaces the file meanwhile.
-async fn open_log(file: &Path) -> Option<(Header, tokio::fs::File)> {
-    let mut handle = tokio::fs::File::open(file).await.ok()?;
+async fn open_log(file: &Path, kind: &str, version: u32, for_update: bool) -> io::Result<Option<(Header, tokio::fs::File)>> {
+    let mut handle = match tokio::fs::File::open(file).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let mut buffer = vec![0u8; 512];
     let mut filled = 0;
     while filled < buffer.len() {
-        let count = handle.read(&mut buffer[filled..]).await.ok()?;
+        let count = handle.read(&mut buffer[filled..]).await?;
         if count == 0 {
             break;
         }
@@ -263,13 +267,21 @@ async fn open_log(file: &Path) -> Option<(Header, tokio::fs::File)> {
     }
     let text = String::from_utf8_lossy(&buffer[..filled]).into_owned();
     let line = text.split('\n').next().unwrap_or_default();
+    let Some(header) = parse_header(line) else { return Ok(None) };
+    if for_update && header.kumi_library == kind && header.version > version {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "This library was written by a newer version of Kumi."));
+    }
+    Ok((header.kumi_library == kind && header.version == version).then_some((header, handle)))
+}
+
+fn parse_header(line: &str) -> Option<Header> {
     let value: Value = serde_json::from_str(line).ok()?;
     let kumi_library = value.get("kumiLibrary")?.as_str()?.to_string();
     let version = value.get("version")?.as_f64()?;
     let generation = value.get("generation")?.as_str()?.to_string();
     let created = value.get("created").and_then(Value::as_i64).unwrap_or(0);
     let version = if version.fract() != 0.0 || version < 0.0 || version > u32::MAX as f64 { u32::MAX } else { version as u32 };
-    Some((Header { kumi_library, version, generation, created }, handle))
+    Some(Header { kumi_library, version, generation, created })
 }
 
 /// A log of entries of one kind, at one version: an older version's log is started afresh.
@@ -288,22 +300,31 @@ impl<T: LogEntry> Log<T> {
 
     /// What stands in the log now, by path.
     pub async fn load(&self) -> Entries<T> {
-        let mut reader = LogReader::new(&self.file, &self.kind, self.version);
-        if reader.read(true).await.is_err() {
-            return Entries::new();
-        }
-        reader.entries
+        self.try_load().await.unwrap_or_default()
     }
 
-    /// Add entries (learned, or gone) at the end; a log that isn't this version's is started first.
+    /// Learning rewrites the whole log at the end. A read error must never look like an empty library.
+    pub(crate) async fn try_load(&self) -> io::Result<Entries<T>> {
+        let mut reader = LogReader::new(&self.file, &self.kind, self.version);
+        reader.read(true).await?;
+        Ok(reader.entries)
+    }
+
+    /// Add entries (learned, or gone) at the end; start a fresh log for an older version.
     pub async fn append<E: Serialize>(&self, entries: &[E]) -> io::Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
-        if !open_log(&self.file).await.is_some_and(|(header, _)| header.kumi_library == self.kind && header.version == self.version) {
+        let mut text = String::new();
+        if let Some((_, mut handle)) = open_log(&self.file, &self.kind, self.version, true).await? {
+            // Delimit a complete last row or a torn write before appending the new batch.
+            handle.seek(SeekFrom::End(-1)).await?;
+            if handle.read_u8().await? != b'\n' {
+                text.push('\n');
+            }
+        } else {
             self.write(std::iter::empty()).await?;
         }
-        let mut text = String::new();
         for entry in entries {
             text.push_str(&stringify(&serde_json::to_value(entry).map_err(as_io)?));
             text.push('\n');
@@ -545,9 +566,7 @@ impl<T: LogEntry> LogReader<T> {
 
     /// A one-time load can take a valid last line without a newline. A reader following appends must wait for it.
     async fn read(&mut self, final_line: bool) -> io::Result<Refreshed> {
-        let log = open_log(&self.file).await;
-        let Some((header, mut handle)) = log.filter(|(header, _)| header.kumi_library == self.kind && header.version == self.version)
-        else {
+        let Some((header, mut handle)) = open_log(&self.file, &self.kind, self.version, final_line).await? else {
             let had = self.pending.changed || !self.entries.is_empty();
             self.entries.clear();
             self.generation = None;
@@ -711,6 +730,16 @@ mod tests {
         assert_eq!(reader.refresh().await.unwrap(), Refreshed { changed: true, reloaded: true });
         assert_eq!(reader.entries.keys().collect::<Vec<_>>(), vec!["/a.wav", "/b.wav"]);
         assert_eq!(reader.refresh().await.unwrap(), Refreshed { changed: false, reloaded: false });
+        // A temporary read failure leaves the catalog available, including its read position.
+        let backup = dir.path().join("saved");
+        std::fs::rename(&file, &backup).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(reader.refresh().await.is_err());
+        assert!(log.try_load().await.is_err());
+        assert_eq!(reader.entries.keys().collect::<Vec<_>>(), ["/a.wav", "/b.wav"]);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&backup, &file).unwrap();
+        assert_eq!(reader.refresh().await.unwrap(), Refreshed::default());
         // Learned again: the newer line replaces the older, at the end. Gone: it leaves.
         log.append(&[serde_json::to_value(sound("/a.wav", "snare")).unwrap(), serde_json::to_value(Entry::gone("/b.wav")).unwrap()])
             .await
@@ -729,6 +758,10 @@ mod tests {
         assert!(newer.load().await.is_empty());
         newer.append(&[sound("/c.wav", "clap")]).await.unwrap();
         assert_eq!(newer.load().await.len(), 1);
+        // A rollback mustn't silently replace a newer library during learning or a log append.
+        assert!(log.try_load().await.is_err());
+        assert!(log.append(&[sound("/d.wav", "snare")]).await.is_err());
+        assert_eq!(newer.load().await.keys().collect::<Vec<_>>(), ["/c.wav"]);
         assert_eq!(reader.refresh().await.unwrap(), Refreshed { changed: true, reloaded: true });
         assert!(reader.entries.is_empty());
     }
@@ -891,9 +924,16 @@ mod tests {
         assert!(!reader.refresh().await.unwrap().changed);
         let loaded = log.load().await;
         assert_eq!(loaded.keys().collect::<Vec<_>>(), ["/a.wav", "/b.wav", "/c.wav", "/d.wav"]);
-        appending.write_all(b"\n").unwrap();
+        drop(appending);
+        // A later learn can follow a valid unterminated row or a torn write.
+        log.append(&[sound("/e.wav", "bass")]).await.unwrap();
         assert!(reader.refresh().await.unwrap().changed);
-        assert_eq!(found(&reader.entries), found(&loaded));
+        assert_eq!(reader.entries.keys().collect::<Vec<_>>(), ["/a.wav", "/b.wav", "/c.wav", "/d.wav", "/e.wav"]);
+        std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(br#"{"path":"/broken"#).unwrap();
+        log.append(&[sound("/f.wav", "ride")]).await.unwrap();
+        assert!(reader.refresh().await.unwrap().changed);
+        assert_eq!(reader.entries.keys().collect::<Vec<_>>(), ["/a.wav", "/b.wav", "/c.wav", "/d.wav", "/e.wav", "/f.wav"]);
+        assert_eq!(found(&reader.entries), found(&log.load().await));
     }
 
     #[tokio::test]
