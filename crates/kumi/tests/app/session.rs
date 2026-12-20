@@ -654,19 +654,33 @@ local_test!(refresh_failure_never_calls_inference_or_exposes_private_errors, {
     }
     let host = Arc::new(Host(Mutex::new(Value::Null)));
     let h = harness(None, |o| o.device = Some(host.clone()));
-    project(&h, SET_A);
     h.observation.borrow_mut().identity = Some(ProjectIdentity {
         daw: kumi_types::daw::DawId::Ableton,
-        id: Some(SET_A.into()),
+        id: None,
         name: "Fixture Set".into(),
         file: Some("private.als".into()),
         saved_at: None,
-        open_identity: None,
+        open_identity: Some("private-open-identity".into()),
     });
     h.session.start().await.unwrap();
+    let unsaved = host.0.lock().unwrap().clone();
+    assert_eq!(unsaved["saved"], false);
+    assert!(unsaved["openId"].is_string());
+    assert_eq!(unsaved["id"], unsaved["openId"]);
+    assert!(!unsaved.to_string().contains("private"));
+    // First save changes the durable ID, but this is still the same open project.
+    project(&h, SET_A);
+    h.observation.borrow_mut().identity.as_mut().unwrap().id = Some(SET_A.into());
+    h.session.refresh().await.unwrap();
     let current = host.0.lock().unwrap().clone();
     assert_eq!(current["id"], SET_A);
+    assert_eq!(current["saved"], true);
+    assert_eq!(current["openId"], unsaved["openId"]);
     assert!(!current.to_string().contains("private.als"));
+    // Opening the same file twice must not grant its other tab the same live identity.
+    h.observation.borrow_mut().identity.as_mut().unwrap().open_identity = Some("other-tab".into());
+    h.session.refresh().await.unwrap();
+    assert_ne!(host.0.lock().unwrap()["openId"], current["openId"]);
     let device = h.record.created.borrow()[0].tools.iter().find(|tool| tool.name() == "desktop_device").unwrap().clone();
     let edit = json!({"action":"transpose","args":{"semitones":2}});
     assert!(device.execute(edit.as_object().unwrap().clone(), Signal::new()).await.unwrap().is_error);
@@ -919,6 +933,7 @@ local_test!(added_files_go_with_the_words_and_pictures_to_the_model, {
     };
     let (picture, reference) = (file("synth.png", 1500), file("reference.wav", 3 * 1024 * 1024 + 1));
     let h = harness(None, |_| {});
+    h.observation.borrow_mut().set = Some("tab-one".into());
     h.session.start().await.unwrap();
     // Cancel as soon as submit starts, before a file read can resume on this task.
     let mut preparing = Box::pin(h.session.submit_with("stop this", None, vec![attach(&picture, "image/png")]));
@@ -927,6 +942,14 @@ local_test!(added_files_go_with_the_words_and_pictures_to_the_model, {
     h.session.cancel().await.unwrap();
     preparing.await.unwrap();
     assert!(h.record.calls.borrow().is_empty());
+    // No connection event yet. The fresh observation detects a different tab even with the
+    // same conversation key. The files cannot reach its model.
+    let mut switched = Box::pin(h.session.submit_with("for tab one", None, vec![attach(&picture, "image/png")]));
+    assert!(futures::poll!(switched.as_mut()).is_pending());
+    h.observation.borrow_mut().set = Some("tab-two".into());
+    switched.await.unwrap();
+    assert!(h.record.calls.borrow().is_empty());
+    assert!(h.error("open project changed"));
     h.session.submit_with("make this", None, vec![attach(&picture, "image/png"), attach(&reference, "audio/wav")]).await.unwrap();
     {
         let calls = h.record.calls.borrow();
@@ -955,6 +978,13 @@ local_test!(added_files_go_with_the_words_and_pictures_to_the_model, {
     assert!(error.message().contains("one message takes up to 20 MB of them"), "{}", error.message());
     let many = vec![attach(&reference, "audio/wav"); 11];
     assert!(h.session.submit_with("make this", None, many).await.unwrap_err().message().contains("at most 10 files"));
+    // A notified switch cancels the reservation before any turn or fresh look can start.
+    let turns = h.session.status().turns;
+    let mut switched = Box::pin(h.session.submit_with("for tab two", None, vec![attach(&picture, "image/png")]));
+    assert!(futures::poll!(switched.as_mut()).is_pending());
+    h.connection(ConnectionState::Disconnected, Some(DisconnectCause::Set));
+    switched.await.unwrap();
+    assert_eq!(h.session.status().turns, turns);
     assert_eq!(h.record.calls.borrow().len(), 2);
     h.session.close().await.unwrap();
 });

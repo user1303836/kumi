@@ -42,6 +42,8 @@ daws/                       everything DAW-specific, one folder per DAW
                             SoundCraft's control channel and its recorded vectors, starting SoundCraft, kumi-daw/1),
                             kumi-daw-soundcraft/ (L5: experimental and read-only; its provider, `Beside`, opens SoundCraft
                             through the bridge program beside Kumi)
+desktop/                    desktop prototype: React and TypeScript in src/, Chord Workshop in src/extensions/chords/,
+                            Tauri host in src-tauri/ (a separate Cargo workspace over the app's native session)
 hermes-plugin/              Kumi as a Hermes Agent plugin: Python (standard library only) over `kumi serve --stdio`,
                             tests/ against a fixture runtime; the Hermes catalog installs this folder alone
 testdata/oracles/<crate>/   recorded oracles; .ignore hides them from search (rg -u finds them)
@@ -60,6 +62,7 @@ Why it's shaped this way (keep it so):
 - **Dependencies point down** (`LAYERS` in `scripts/dev.py`, checked by Required CI). Small acyclic crates mean a change rebuilds and tests only what depends on it; `dev.py affected` reads the graph.
 - **The app reaches a DAW only through `kumi-daw`**, which each `kumi-daw-<daw>` implements; `crates/kumi/src/daw/registry.rs` is the table of DAWs. Outside its folder, a new DAW adds only its `DawId`, profile and place names in `kumi-types`, one table entry, and (own-bridge DAWs) its entry in `daw-bridge`'s DAW list, its module in `daw-mcp-server` and its entry in `scripts/daws.toml`, the list the release and packaging scripts read.
 - **Bridges are separate programs.** They run in or beside a DAW, work without Kumi (other MCP clients use them), use nothing of Kumi's but `kumi-common`, and have their own versions. Updating one means restarting the DAW. The exception is a `program` in `scripts/daws.toml` (SoundCraft's `soundcraft-kumi`): it runs beside the DAW, which loads nothing of it, and takes Kumi's version (section 5).
+- **Desktop is opt-in.** Use `pnpm --dir desktop install --frozen-lockfile`, then `pnpm --dir desktop start` from the checkout. It shares the root build cache. Run `pnpm --dir desktop test`, `pnpm --dir desktop build` and `sh scripts/test-isolated.sh --manifest-path desktop/src-tauri/Cargo.toml --target-dir target -p kumi-desktop`. The CLI and installers do not build the GUI. Keep device actions in the shared reducer and MIDI scheduling off the webview thread.
 - **The Hermes plugin is self-contained.** The Hermes catalog installs `hermes-plugin/` alone, from a pinned commit: nothing in it reaches outside the folder, and it carries no compiled code (setup downloads the Kumi release it pins, checked by SHA-256). It has no Rust and no layer.
 - **Frozen:** what an installed app is read by (`kumi` at the app's root, `package.json`, `bridge/prepared.json` and the package it names) and the wire protocols. Installed copies update, roll back and talk across versions through them.
 

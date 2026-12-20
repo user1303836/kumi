@@ -63,11 +63,13 @@ pub struct DeviceContext {
 }
 
 impl DeviceContext {
-    pub(super) fn project(self, snapshot: &Observation) -> Value {
+    pub(super) fn project(self, snapshot: &Observation, open_id: &str) -> Value {
         let Some(identity) = &snapshot.identity else { return Value::Null };
         let mut context = json!(self);
         context["daw"] = json!(identity.daw);
-        context["id"] = json!(snapshot.project.as_ref().map(|p| &p.id).unwrap_or(&snapshot.key));
+        context["openId"] = json!(open_id);
+        context["saved"] = json!(snapshot.project.is_some());
+        context["id"] = json!(snapshot.project.as_ref().map_or(open_id, |p| p.id.as_str()));
         context["name"] = json!(identity.name);
         context
     }

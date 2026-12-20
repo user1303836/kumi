@@ -1,0 +1,256 @@
+.chat {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  max-width: 850px;
+  margin: auto;
+  --inset: clamp(14px, 1.6vw, 24px);
+}
+.chat > header {
+  padding: 14px var(--inset);
+}
+.chat header h3 {
+  font-size: 14px;
+  color: #c7cdd3;
+}
+.chat > header button,
+.chat footer button {
+  padding: 6px;
+}
+.chat .transcript {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--inset) 24px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.welcome {
+  margin: auto;
+  padding: clamp(24px, 13vh, 155px) 0 24px;
+  max-width: 380px;
+}
+.welcome img {
+  width: 82px;
+  display: block;
+  margin: 0 0 24px;
+}
+.welcome h1 {
+  font-size: clamp(21px, 1.7vw, 26px);
+  margin-bottom: 7px;
+}
+.welcome p {
+  color: var(--muted);
+  margin: 0 0 22px;
+  line-height: 1.55;
+  font-size: 14px;
+}
+.welcome button {
+  width: 100%;
+  padding: 12px 6px 12px 0;
+  justify-content: flex-start;
+  font-size: 13px;
+  color: #c5cbd2;
+  gap: 10px;
+  text-align: left;
+  white-space: normal;
+  border-bottom: 1px solid #ffffff0d;
+  border-radius: 0;
+}
+.welcome button svg:first-child {
+  color: #a4cfc0;
+}
+.welcome button svg:last-child {
+  margin-left: auto;
+  color: #737b83;
+}
+.welcome button + p {
+  margin-top: 25px;
+  font-size: 12px;
+}
+.chat article {
+  margin: 14px 0 22px;
+}
+.chat article > div:first-child {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 4px;
+  font-size: 13px;
+}
+.chat article b {
+  font-weight: 620;
+}
+.chat article.assistant > div:first-child {
+  color: var(--accent);
+}
+.chat article button {
+  opacity: 0;
+  padding: 3px;
+  min-height: 23px;
+}
+.chat article:hover button,
+.chat article button:focus-visible {
+  opacity: 1;
+}
+.words {
+  white-space: pre-wrap;
+}
+.words code,
+.words pre {
+  font-size: 12px;
+  line-height: 1.45;
+  border-radius: 4px;
+  background: #ffffff0c;
+  padding: 2px 4px;
+}
+.words pre {
+  overflow: auto;
+  padding: 9px;
+}
+.chat .line,
+.trace {
+  font-size: 12px;
+  padding: 7px 0;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+.trace {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.trace svg {
+  width: 13px;
+  height: 13px;
+}
+.trace.working span {
+  border-radius: 50%;
+  width: 6px;
+  min-width: 6px;
+  height: 6px;
+  background: var(--accent);
+}
+.chat .error {
+  color: #ffb299;
+  background: #372b29;
+  border-radius: 10px;
+  padding: 10px 14px;
+}
+.chat .compose {
+  position: relative;
+  margin: 0 calc(var(--inset) - 4px);
+  border-radius: 15px;
+  background: #1b1f23;
+  border: 1px solid #363b40;
+  box-shadow: 0 4px 16px #0001;
+  padding: 10px;
+}
+.chat .compose:focus-within {
+  border-color: #56736c;
+}
+.chat .compose textarea {
+  resize: none;
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 4px 5px 12px;
+  line-height: 1.5;
+  outline: none;
+  min-height: 62px;
+}
+.chat .compose textarea::placeholder {
+  color: #818a94;
+}
+.compose-controls {
+  gap: 1px;
+}
+.compose-controls button {
+  padding: 6px;
+}
+.compose-controls button.primary {
+  border-radius: 9px;
+  width: 31px;
+  height: 31px;
+}
+.compose-controls .stop {
+  color: #ffada0;
+}
+.chat footer {
+  padding: 7px var(--inset) 10px;
+}
+.chat footer .model {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.chat .tokens {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-height: 94px;
+  overflow: auto;
+}
+.tokens button,
+.cross-project button {
+  background: #242b30;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cross-project {
+  padding: 12px var(--inset);
+  font-size: 13px;
+}
+.hints {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  z-index: 5;
+  left: 0;
+  right: 0;
+  background: #1c2024;
+  border: 1px solid #34393f;
+  border-radius: 12px;
+  max-height: 38vh;
+  overflow: auto;
+  box-shadow: 0 12px 42px #0006;
+  padding: 5px;
+}
+.hints button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+.hints span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--muted);
+}
+.hints b {
+  font-weight: 540;
+  max-width: 80%;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.hints svg {
+  margin-left: auto;
+}
+@media (max-height: 720px) {
+  .welcome {
+    padding: 12px 0;
+  }
+  .welcome img {
+    width: 68px;
+    margin-bottom: 12px;
+  }
+  .welcome p {
+    margin-bottom: 7px;
+    font-size: 13px;
+  }
+  .welcome button {
+    padding: 9px 3px;
+  }
+}

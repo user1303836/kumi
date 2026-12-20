@@ -1,0 +1,356 @@
+.klib {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  container-type: inline-size;
+  color: var(--text);
+  background: var(--panel);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow: auto;
+}
+
+.klib :where(h2, h3, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.klib h2 {
+  font-size: 21px;
+  font-weight: 580;
+  letter-spacing: -0.03em;
+}
+.klib h3 {
+  font-size: 14px;
+  font-weight: 580;
+}
+.klib p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.klib small {
+  font:
+    11px ui-monospace,
+    monospace;
+  color: var(--muted);
+}
+.klib svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.klib button,
+.klib input,
+.klib select {
+  min-width: 0;
+  min-height: 34px;
+  max-width: 100%;
+  padding: 6px 10px;
+  font:
+    500 13px/1.35 system-ui,
+    sans-serif;
+  background: #101214;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: inherit;
+  cursor: pointer;
+}
+.klib input {
+  cursor: text;
+}
+.klib input[type='number'] {
+  width: 62px;
+}
+.klib select {
+  text-overflow: ellipsis;
+  max-width: min(240px, 60%);
+}
+.klib button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: transparent;
+  border-color: transparent;
+}
+.klib button:has(> svg:only-child) {
+  padding-inline: 7px;
+}
+.klib button:disabled,
+.klib select:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.klib button:not(:disabled):hover {
+  background: #272d31;
+}
+.klib button[aria-pressed='true'] {
+  color: var(--accent);
+  background: #20362e;
+}
+.klib button.kl-primary {
+  background: var(--accent);
+  color: #10211c;
+  font-weight: 600;
+}
+.klib button.kl-primary:not(:disabled):hover {
+  background: #a6f5ce;
+}
+.klib button.kl-outline {
+  border-color: var(--line);
+}
+.klib button.kl-danger {
+  color: #ffab92;
+}
+.klib :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.klib > nav,
+.klib .kl-row,
+.klib .kl-notice {
+  display: flex;
+  align-items: center;
+  flex-flow: row wrap;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.klib > nav {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.klib .kl-end,
+.klib .kl-notice button {
+  margin-left: auto;
+}
+.klib .kl-notice {
+  max-height: 120px;
+  overflow: auto;
+  flex-wrap: nowrap;
+  flex: none;
+  padding: 6px 16px;
+  background: #28262a;
+  color: #ffdcaa;
+  font-size: 13px;
+}
+.klib .kl-grow {
+  flex: 1;
+  min-width: 0;
+}
+.klib .kl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex: 1;
+  padding: 20px;
+  text-align: center;
+  color: var(--muted);
+}
+.klib .kl-empty > svg {
+  width: 26px;
+  height: 26px;
+  stroke-width: 1.4;
+  color: var(--accent);
+}
+.klib .kl-panel,
+.klib .kl-map {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 15px;
+  padding: 20px;
+  margin-inline: auto;
+  width: 100%;
+  max-width: 860px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.klib .kl-panel > *,
+.klib .kl-map > * {
+  flex-shrink: 0;
+}
+.klib .kl-map {
+  gap: 10px;
+  max-width: none;
+  padding: 14px 18px;
+}
+.klib .kl-box {
+  display: flex;
+  flex-direction: column;
+  background: #101214;
+  padding: 16px;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.klib .kl-box.kl-row {
+  flex-direction: row;
+}
+.klib .kl-box input {
+  flex: 1;
+  min-width: 130px;
+}
+.klib .kl-badge {
+  color: var(--accent);
+  background: #20362e;
+  text-transform: capitalize;
+  font-size: 12px;
+  margin-left: 6px;
+  padding: 3px 9px;
+  border-radius: 12px;
+}
+.klib progress {
+  accent-color: var(--accent);
+  width: 100%;
+  height: 8px;
+}
+.klib .kl-border {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.klib .kl-list {
+  flex: 1 0 132px;
+  overflow-y: auto;
+}
+.klib .kl-list .kl-row {
+  padding-block: 3px;
+  border-bottom: 1px solid var(--line);
+}
+.klib .kl-list small {
+  max-width: 25%;
+}
+.klib .kl-file {
+  flex: 1;
+  justify-content: flex-start;
+}
+.klib .kl-file svg {
+  color: var(--accent);
+}
+.klib .kl-file span,
+.klib .kl-map .kl-grow :is(h3, p) {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.klib .kl-search {
+  position: relative;
+  flex: 1;
+  min-width: 150px;
+}
+.klib .kl-search svg {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.klib .kl-search input {
+  width: 100%;
+  padding-left: 31px;
+}
+.klib .kl-groups {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.klib .kl-groups button {
+  flex: none;
+  font-size: 12px;
+  min-height: 26px;
+  padding: 4px 8px;
+}
+.klib .kl-groups button[aria-pressed='true'] {
+  color: var(--text);
+  background: #20252b;
+}
+.klib .kl-groups button:first-child[aria-pressed='true'] {
+  color: var(--accent);
+}
+.klib .kl-groups button[aria-pressed='false'] {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.klib .kl-groups button span {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.klib .kl-plane {
+  position: relative;
+  flex: 1 0 135px;
+  min-height: 135px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: #0f1114 radial-gradient(ellipse at center, #171d22, transparent 80%);
+  overflow: hidden;
+}
+.klib canvas,
+.klib .kl-plane .kl-empty {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+}
+.klib canvas {
+  touch-action: none;
+}
+.klib .kl-boxpick,
+.klib .kl-tip,
+.klib .kl-overlay {
+  position: absolute;
+  pointer-events: none;
+}
+.klib .kl-overlay {
+  inset: auto 8px 3px;
+  color: var(--muted);
+  font:
+    10px ui-monospace,
+    monospace;
+  text-shadow: 0 0 4px #000;
+}
+.klib .kl-overlay span {
+  float: right;
+}
+.klib .kl-boxpick {
+  background: #81e6b622;
+  border: 1px solid var(--accent);
+}
+.klib .kl-tip {
+  background: #272d31;
+  border-radius: 4px;
+  padding: 4px 7px;
+  font-size: 12px;
+  max-width: min(260px, 95%);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 3px 14px #0008;
+}
+@container (width < 580px) {
+  .klib .kl-panel,
+  .klib .kl-map {
+    padding: 13px;
+    gap: 10px;
+  }
+  .klib > nav {
+    padding: 8px 10px;
+  }
+  .klib :is(button, select) {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+  .klib .kl-row {
+    gap: 4px;
+  }
+}

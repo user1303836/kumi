@@ -1,0 +1,273 @@
+.kt {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  width: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container: tools / inline-size;
+  background: var(--panel);
+  color: var(--text);
+  font:
+    14px/1.48 system-ui,
+    sans-serif;
+  text-align: left;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.kt .kt-page {
+  width: min(100%, 790px);
+  margin-inline: auto;
+  padding: clamp(16px, 4cqi, 36px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.kt :where(h2, h3, p, form) {
+  margin: 0;
+}
+.kt header,
+.kt-line,
+.kt-actions,
+.kt-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kt header {
+  gap: 10px;
+  background: transparent;
+}
+.kt svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  vertical-align: middle;
+}
+.kt header > svg {
+  width: 21px;
+  height: 21px;
+  color: var(--accent);
+}
+.kt h2 {
+  font-size: 21px;
+  font-weight: 590;
+  letter-spacing: -0.035em;
+}
+.kt h3 {
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.kt strong {
+  font-weight: 560;
+}
+.kt p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.kt small {
+  color: var(--muted);
+  font:
+    12px/1.4 ui-monospace,
+    monospace;
+}
+.kt h3 small {
+  margin-inline-start: 5px;
+}
+.kt code {
+  font:
+    12px/1.4 ui-monospace,
+    monospace;
+  color: var(--text);
+}
+.kt :where(button, select, input, textarea) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font:
+    500 13px/1.35 system-ui,
+    sans-serif;
+  color: var(--text);
+  padding: 7px 10px;
+  min-height: 35px;
+  background: #101315;
+}
+.kt :where(input:not([type='checkbox']), textarea, select) {
+  user-select: text;
+  width: 100%;
+  color-scheme: dark;
+}
+.kt :where(input, textarea) {
+  font-weight: 400;
+}
+.kt textarea {
+  resize: vertical;
+}
+.kt :where(select, button) {
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.kt .kt-line select {
+  width: auto;
+  max-width: 56%;
+}
+.kt .kt-line {
+  justify-content: space-between;
+}
+.kt .kt-actions {
+  gap: 5px;
+}
+.kt .kt-line > .kt-grow,
+.kt .kt-row > .kt-grow {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.kt .kt-line > small.kt-grow {
+  flex-basis: 85px;
+}
+.kt button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: transparent;
+  border-color: transparent;
+  line-height: 1.35;
+  color: var(--text);
+  padding-inline: 9px;
+  user-select: none;
+}
+.kt button.kt-outline {
+  border-color: var(--line);
+}
+.kt button.kt-danger,
+.kt [role='alert'] {
+  color: #ffaf9e;
+}
+.kt button[aria-pressed='true'] {
+  color: var(--accent);
+  background: #1d322b;
+}
+.kt button:hover:not(:disabled) {
+  background: #272d31;
+}
+.kt button.kt-primary {
+  color: #0b221a;
+  background: var(--accent);
+  font-weight: 640;
+  padding-inline: 14px;
+}
+.kt button.kt-primary:hover:not(:disabled) {
+  background: #a6f5ce;
+}
+.kt :where(button, input, select):disabled:not([aria-pressed='true']) {
+  cursor: default;
+  opacity: 0.5;
+}
+.kt :where(button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.kt section,
+.kt .kt-stack,
+.kt .kt-note {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.kt section {
+  border-top: 1px solid var(--line);
+  padding-block-start: 17px;
+}
+.kt label {
+  font-weight: 500;
+  font-size: 13px;
+}
+.kt label.kt-stack {
+  gap: 6px;
+}
+.kt input[type='checkbox'] {
+  appearance: none;
+  border: none;
+  width: 34px;
+  height: 20px;
+  min-height: 20px;
+  background: var(--line);
+  border-radius: 100px;
+  padding: 3px;
+  margin: 0;
+  cursor: pointer;
+}
+.kt input[type='checkbox']::before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text);
+}
+.kt input[type='checkbox']:checked {
+  background: var(--accent);
+}
+.kt input[type='checkbox']:checked::before {
+  background: #10211c;
+  transform: translateX(14px);
+}
+.kt section > button {
+  align-self: flex-start;
+}
+.kt .kt-row {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.kt .kt-row + .kt-row,
+.kt-note + .kt-note {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.kt .kt-choice {
+  justify-content: start;
+  text-align: left;
+  align-items: center;
+}
+.kt .kt-choice small {
+  display: block;
+  margin-top: 3px;
+}
+.kt .kt-note {
+  gap: 4px;
+  white-space: pre-wrap;
+}
+.kt [role='status'],
+.kt [role='alert'] {
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+.kt [role='status'] {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kt .kt-spin {
+    animation: kt-progress 1.2s linear infinite;
+  }
+}
+@keyframes kt-progress {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@container tools (max-width: 540px) {
+  .kt button {
+    padding-inline: 7px;
+  }
+  .kt .kt-line {
+    gap: 5px;
+  }
+}

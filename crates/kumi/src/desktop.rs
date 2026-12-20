@@ -37,7 +37,8 @@ pub use kumi_types::{
 
 #[derive(Debug, Clone, Copy)]
 pub enum Target {
-    /// Without a DAW or automatic background learning.
+    /// Without a DAW. The device-enabled desktop keeps chats and runs the library learner.
+    /// Plain open() continues to omit both.
     Chat,
     /// Use the configured integration, FOCUS, kept conversations and background learners.
     Daw(DawId),
@@ -88,6 +89,7 @@ fn open_session(target: Target, env: Env, device: Option<Arc<dyn DeviceHost>>) -
                 let settings = read_settings(&settings_file);
                 let mut secrets = secrets(&env);
                 add_credentials(&inference, &mut secrets).await;
+                let studio = device.is_some() || bridge.is_some();
                 let recipe = Recipe {
                     device,
                     daw,
@@ -96,9 +98,9 @@ fn open_session(target: Target, env: Env, device: Option<Arc<dyn DeviceHost>>) -
                     settings_file,
                     settings,
                     secrets,
-                    keeps: bridge.is_some(),
+                    keeps: studio,
                     taken_up: None,
-                    learn: bridge.is_some(),
+                    learn: studio,
                     full_screen: true,
                     absent_words: None,
                     bridge: Arc::new(Mutex::new(bridge)),

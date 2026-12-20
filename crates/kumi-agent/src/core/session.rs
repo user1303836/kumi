@@ -248,6 +248,8 @@ struct Operation {
     is_turn: bool,
     phase: Cell<Phase>,
     input: Option<String>,
+    /// A message with files belongs to the project open when the producer submitted it.
+    attached_to: Option<String>,
     linger: Cell<u64>,
     steady: Cell<bool>,
     working: Cell<usize>,
@@ -427,6 +429,8 @@ struct State {
     set: Option<String>,
     /// Live's identity for the open Set, from the last look that read Live: an unsaved Set's goal is kept by it.
     set_identity: Option<String>,
+    /// The open project from the last observation, independent of a saved conversation's place.
+    open_id: Option<String>,
     set_name: Option<String>,
     plan: Option<Rc<dyn KernelTool>>,
     turns: u32,
@@ -961,6 +965,7 @@ pub fn create_session(options: SessionOptions) -> Result<Session, RuntimeError> 
                 project: None,
                 set: None,
                 set_identity: None,
+                open_id: None,
                 set_name: None,
                 plan: None,
                 turns: 0,
@@ -1111,6 +1116,11 @@ impl Session {
             }
             let lost = s.connection == ConnectionState::Connected && matches!(next, ConnectionState::Disconnected | ConnectionState::Error);
             let back = s.away && next == ConnectionState::Connected;
+            // Loading files already reserves a request, even though it has no active operation
+            // yet. Release it before a returning DAW schedules a look at the new project.
+            if (lost && cause != Some(DisconnectCause::Busy)) || matches!(cause, Some(DisconnectCause::Set | DisconnectCause::AskedSet)) {
+                s.cancel_attachments();
+            }
             // The first start stopped before it finished (Live lost partway, or its wait ran out before Live was
             // there): it finishes now that Live is, as /reconnect would.
             let unstarted = next == ConnectionState::Connected && !s.started && s.active.is_none();
@@ -1186,7 +1196,7 @@ impl Session {
                 }
                 (
                     s.interrupted.take(),
-                    s.active.is_none() && s.started,
+                    !s.busy() && s.started,
                     s.away_cause.take(),
                     std::mem::take(&mut s.closed_mid_request),
                     s.active.clone(),
@@ -2422,11 +2432,16 @@ impl Session {
             }
         })?;
         self.assert_current(op)?;
+        let open_id = snapshot.open_id();
         if let (Some(host), Some(device)) = (&self.0.options.device, device) {
-            host.context(device.take().project(&snapshot));
+            host.context(device.take().project(&snapshot, &open_id));
         }
+        // The DAW can switch tabs before its change notification arrives. Finish refreshing the
+        // session for the new tab, but never pass the old request or its files to its model.
+        let switched = op.attached_to.as_ref().is_some_and(|original| *original != open_id);
         let other_set = {
             let mut s = self.0.state.borrow_mut();
+            s.open_id = Some(open_id);
             s.project = snapshot.project.as_ref().map(|p| p.id.clone());
             s.set_name = snapshot.project.as_ref().map(|p| p.name.clone());
             s.set_open = snapshot.set.is_some();
@@ -2494,6 +2509,9 @@ impl Session {
         self.0.state.borrow_mut().observation = Some(snapshot.label.clone());
         self.emit(SessionEvent::observed(&snapshot));
         self.bring_back_jobs().await;
+        if switched {
+            return Err(KumiError::new(FailureKind::Daw, "The open project changed. Kumi stopped the request with attachments.").into());
+        }
         Ok(snapshot)
     }
     async fn reset(&self, op: &Operation) -> Result<(), RuntimeError> {
@@ -2522,6 +2540,17 @@ impl Session {
         Ok(())
     }
     fn perform(&self, is_turn: bool, phase: Phase, work: Work, limit_ms: Option<u64>, input: Option<String>) -> Result<Done, RuntimeError> {
+        self.perform_bound(is_turn, phase, work, limit_ms, input, None)
+    }
+    fn perform_bound(
+        &self,
+        is_turn: bool,
+        phase: Phase,
+        work: Work,
+        limit_ms: Option<u64>,
+        input: Option<String>,
+        attached_to: Option<String>,
+    ) -> Result<Done, RuntimeError> {
         let limit_ms = limit_ms.unwrap_or(self.0.timeout_ms);
         let now = Instant::now();
         let (tx, rx) = oneshot::channel();
@@ -2543,6 +2572,7 @@ impl Session {
                 is_turn,
                 phase: Cell::new(phase),
                 input,
+                attached_to,
                 linger: Cell::new(0),
                 steady: Cell::new(false),
                 working: Cell::new(0),
@@ -2976,7 +3006,7 @@ impl Session {
         references: Vec<Reference>,
     ) -> Result<(), RuntimeError> {
         let loading = (!attachments.is_empty()).then(|| Rc::new(Signal::new()));
-        {
+        let attached_to = {
             let mut s = self.0.state.borrow_mut();
             if s.state == TurnState::Closed {
                 return Err(RuntimeError::plain("Session is closed"));
@@ -3001,8 +3031,11 @@ impl Session {
             }
             if let Some(signal) = &loading {
                 s.attaching = Rc::downgrade(signal);
+                s.open_id.clone()
+            } else {
+                None
             }
-        }
+        };
         let (text, pictures) = if let Some(signal) = loading {
             tokio::select! {
                 biased;
@@ -3014,6 +3047,9 @@ impl Session {
         };
         {
             let mut s = self.0.state.borrow_mut();
+            if attached_to.is_some() && attached_to != s.open_id {
+                return Err(RuntimeError::plain("The open project changed. Kumi stopped the request with attachments."));
+            }
             s.turns += 1;
             s.interrupted = None;
         }
@@ -3026,12 +3062,13 @@ impl Session {
             log.request(input, attachments.iter().map(|file| file.name.clone()).collect(), pinned.clone(), turns, had);
         }
         let said = text.clone();
-        self.perform(
+        self.perform_bound(
             true,
             Phase::Refresh,
             Box::new(move |this, op| async move { this.submit_turn(op, text, pinned, pictures, references).await }.boxed_local()),
             None,
             Some(said),
+            attached_to,
         )?
         .await
     }

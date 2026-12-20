@@ -400,6 +400,11 @@ impl Page {
         serde_json::to_string(&map).unwrap_or_default()
     }
 
+    /// Paths in point order, for resolving nearby sounds without allocating an ID for every file.
+    pub fn sound_paths(&self) -> impl Iterator<Item = &str> {
+        self.data.sounds.points.iter().map(|point| point.path.as_str())
+    }
+
     /// A point by the id the page asks for it by.
     pub fn point(&self, id: &str) -> Option<(Kind, &Point)> {
         let (kind, at) = self.place(id)?;

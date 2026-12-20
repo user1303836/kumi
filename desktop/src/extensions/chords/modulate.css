@@ -1,0 +1,75 @@
+.km {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+}
+.km .km-controls,
+.km .km-option {
+  gap: 6px;
+  align-items: center;
+}
+.km .km-controls {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 4px 0;
+}
+.km :is(select, button) {
+  font:
+    500 13px/1.4 system-ui,
+    sans-serif;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.km select {
+  padding: 5px;
+  background: #101214;
+  border-color: var(--line);
+  color-scheme: dark;
+}
+.km button:hover:enabled {
+  background: #ffffff0e;
+}
+.km button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.km :is(button, select):focus-visible {
+  outline: 2px solid var(--accent);
+}
+.km .km-option {
+  display: grid;
+  grid-template-columns: minmax(62px, 1fr) minmax(95px, 1.7fr) auto auto;
+  background: #ffffff06;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 6px 4px 11px;
+}
+.km .km-option span,
+.km p {
+  font-size: 12px;
+  color: var(--muted);
+}
+.km .km-option strong {
+  font-weight: 580;
+  overflow-wrap: anywhere;
+}
+.km .km-option button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+}
+.km .km-option button:last-child {
+  color: var(--accent);
+}
+.km .km-option svg {
+  width: 15px;
+  height: 15px;
+}
+.km p {
+  margin: 2px 0;
+}

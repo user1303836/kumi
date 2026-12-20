@@ -112,3 +112,8 @@ paths = [".github/**"]
 # The repository's own settings for git and for search.
 [repo]
 paths = [".gitattributes", ".gitignore", ".ignore"]
+
+# A separate Tauri workspace so headless CLI builds need no windowing SDK.
+[desktop]
+paths = ["desktop/**"]
+rust = false
