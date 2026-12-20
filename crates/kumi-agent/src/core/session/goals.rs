@@ -99,7 +99,7 @@ impl Session {
     fn persist_goal(&self, place: &str, state: &GoalState) {
         if let Some(store) = self.0.options.goals.clone() {
             let (place, kept) = (place.to_owned(), state.clone());
-            self.enqueue(async move { store.save(&place, &kept).await });
+            self.enqueue("goal progress", async move { store.save(&place, &kept).await });
         }
     }
     fn goal_event(
@@ -525,20 +525,29 @@ impl Session {
                 usage: Some(usage),
             }));
         }
-        if state.status == GoalRun::Done {
+        // A previous best may still be on the project, but it is not proof the latest result was
+        // saved. Leave the original tracks alone until the bridge confirms there is a replacement.
+        state.best_track = None;
+        if let Some(leader) = leader.as_ref().filter(|l| l.score.is_some()) {
+            if state.status == GoalRun::Done {
+                rig.will_tidy();
+            }
+            match rig.keep_best(&leader.name, &leader.knobs, &leader.elite, cleanup.clone()).await {
+                Ok(kept) if kept.starts_with("Kumi · Goal best") => {
+                    state.best_track = Some(kept);
+                    notes.extend(rig.kept_only());
+                }
+                Ok(why) if !why.is_empty() => notes.push(format!("Its best wasn't kept: {}.", why.trim_end_matches('.'))),
+                _ => notes.push("Kumi couldn't confirm that the best was kept. Check the candidates in the project.".into()),
+            }
+        }
+        if state.status == GoalRun::Done && state.best_track.is_some() {
             let mut ranked = evolution.slots.iter().filter(|s| s.score.is_some()).collect::<Vec<_>>();
             ranked.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
             let top = ranked.iter().take(2).map(|s| s.name.clone()).collect::<Vec<_>>();
-            notes.extend(rig.tidy(&top, cleanup.clone()).await.unwrap_or_default());
-        }
-        if let Some(leader) = leader.as_ref().filter(|l| l.score.is_some()) {
-            let kept = rig.keep_best(&leader.name, &leader.knobs, &leader.elite, cleanup.clone()).await.unwrap_or_default();
-            if kept.starts_with("Kumi · Goal best") {
-                state.best_track = Some(kept);
-                notes.extend(rig.kept_only());
-            } else if !kept.is_empty() {
-                // (its name, or why not: a long search's result doesn't go with no word)
-                notes.push(format!("Its best wasn't kept: {}.", kept.trim_end_matches('.')));
+            match rig.tidy(&top, cleanup.clone()).await {
+                Ok(tidied) => notes.extend(tidied),
+                Err(_) => notes.push("Kumi couldn't finish muting the other candidates. They may be playing beside the best.".into()),
             }
         }
         notes.extend(rig.put_back(cleanup).await);

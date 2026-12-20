@@ -428,6 +428,56 @@ async fn a_refused_import_leaves_nothing_behind() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_import_cannot_take_an_unreadable_conversation_or_an_id_another_import_is_writing() {
+    use kumi_agent::core::contracts::Claim;
+    for collision in ["unreadable", "locked", "log", "starting"] {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::from([("KUMI_HOME".to_string(), home.path().join("kumi").display().to_string())]);
+        let projects = home.path().join("kumi/projects");
+        let other = create_conversation_store(&projects);
+        let dir = projects.join(IMPORTED).join("conversations");
+        let id = "abc01234";
+        let previous = dir.join(format!("{id}.json"));
+        let metadata = dir.join(format!("{id}.meta"));
+        let log = dir.join(format!("{id}.jsonl"));
+        fs::create_dir_all(&dir).unwrap();
+        if collision == "locked" {
+            assert_eq!(other.claim(IMPORTED, id), Claim::Ours);
+        } else if collision == "starting" {
+            // The other window just created a lock file, before naming itself.
+            fs::write(previous.with_extension("lock"), "").unwrap();
+        } else if collision == "log" {
+            fs::write(&log, "prior log").unwrap();
+        } else {
+            fs::write(&previous, "a conversation from a newer Kumi").unwrap();
+            fs::write(&metadata, "its original metadata").unwrap();
+        }
+        let file = home.path().join("theirs.json");
+        let messages = json!([{"role":"user","content":[{"type":"text","text":"Warmer pads"}]}]);
+        fs::write(&file, json!({"format":"kumi-conversation","version":1,"id":id,"messages":messages}).to_string()).unwrap();
+        let (out, err) = (Out::default(), Out::default());
+        assert_eq!(import_command(&file.display().to_string(), &env, &out, &err, "kumi").await.unwrap(), 0);
+        if collision == "locked" {
+            assert!(!previous.exists() && !metadata.exists(), "another window is still writing this id");
+            other.release(IMPORTED, id);
+        } else if collision == "starting" {
+            assert!(!previous.exists() && !metadata.exists());
+            assert_eq!(fs::read_to_string(previous.with_extension("lock")).unwrap(), "");
+        } else if collision == "log" {
+            assert!(!previous.exists() && !metadata.exists());
+            assert_eq!(fs::read_to_string(&log).unwrap(), "prior log");
+        } else {
+            assert_eq!(fs::read_to_string(&previous).unwrap(), "a conversation from a newer Kumi");
+            assert_eq!(fs::read_to_string(&metadata).unwrap(), "its original metadata");
+        }
+        let rows = other.all().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_ne!(rows[0].id, id);
+        assert!(out.0.borrow().contains(&format!("kumi -r {}", rows[0].id)));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn an_import_keeps_the_set_its_file_names_for_resume_and_another_export() {
     let home = tempfile::tempdir().unwrap();
     let env = Env::from([("KUMI_HOME".to_string(), home.path().join("kumi").display().to_string())]);
@@ -436,13 +486,19 @@ async fn an_import_keeps_the_set_its_file_names_for_resume_and_another_export() 
         {"role": "user", "content": [{"type": "text", "text": "Warmer pads"}]},
         {"role": "assistant", "content": [{"type": "text", "text": "Warmed them."}]}
     ]);
-    fs::write(&file, json!({"format": "kumi-conversation", "version": 1, "id": "t4e1r5s6", "title": "Warmer pads", "set": "Their Song", "messages": messages}).to_string())
-        .unwrap();
+    let title = format!("{}🎹 warmer pads", "a".repeat(48));
+    fs::write(
+        &file,
+        json!({"format": "kumi-conversation", "version": 1, "id": "t4e1r5s6", "title": title, "set": "Their Song", "messages": messages})
+            .to_string(),
+    )
+    .unwrap();
     let (out, err) = (Out::default(), Out::default());
     assert_eq!(import_command(&file.display().to_string(), &env, &out, &err, "kumi").await.unwrap(), 0);
     let kept = create_conversation_store(home.path().join("kumi/projects"));
     let rows = kept.all().await.unwrap();
     assert_eq!((rows[0].id.as_str(), rows[0].set.as_deref()), ("t4e1r5s6", Some("Their Song")));
+    assert_eq!(rows[0].title(), format!("{} (imported)", "a".repeat(48)));
     let folder = home.path().join("files");
     fs::create_dir(&folder).unwrap();
     let ask = ExportRequest {

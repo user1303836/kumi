@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use kumi_agent::core::{
     refs::RefScheme,
     variations::{
-        backend::{Rendered, Rewritten, Source, Undroppable, VariationsBackend, Words},
+        backend::{ReadTake, Rendered, RestoreTake, Rewritten, Source, Undroppable, VariationsBackend, Words},
         heard::heard_of,
         notes::{
             amount, anchors_in, foreign_classes, note_direction_ops, note_op, notes_apart, round, sign, some_of, with_anchors, Note,
@@ -155,11 +155,17 @@ impl<S: RefScheme + 'static> ReaperVariations<S> {
     }
 
     /// What an item holds now: its row, its take's, and a MIDI take's notes that play, with each one's index as REAPER reads it.
-    async fn material_now(&self, item: &Value, anchors: &[Note], signal: &Signal) -> Result<(ItemTake, Vec<usize>, bool), String> {
+    async fn material_now(
+        &self,
+        item: &Value,
+        anchors: &[Note],
+        signal: &Signal,
+    ) -> Result<(ReadTake<ItemTake>, Vec<usize>, bool), String> {
         let take_ref = item.get("takeRef").and_then(Value::as_str).ok_or("the item has no take")?;
         let take = self.one(take_ref, signal).await?;
         let midi = item.get("source").and_then(Value::as_str) == Some(daw_bridge::contract::MIDI_SOURCE);
         let mut hidden = false;
+        let mut other_edits = false;
         let (indexes, notes) = if midi {
             let count = take.get("noteCount").and_then(Value::as_u64).unwrap_or(0);
             if count > MOST_NOTES {
@@ -175,7 +181,9 @@ impl<S: RefScheme + 'static> ReaperVariations<S> {
                 && rows.iter().any(|row| {
                     row.get("muted") != Some(&Value::Bool(true)) && row.get("start").and_then(Value::as_f64).is_some_and(|start| start < 0.)
                 });
-            played(&rows).into_iter().unzip()
+            let playing = played(&rows);
+            other_edits = extra_notes(&rows, &playing);
+            playing.into_iter().unzip()
         } else {
             Default::default()
         };
@@ -194,7 +202,7 @@ impl<S: RefScheme + 'static> ReaperVariations<S> {
             anchors: anchors.to_vec(),
             ticks: if midi { Ticks::of(&take) } else { Ticks::Unsaid },
         };
-        Ok((material, indexes, hidden))
+        Ok((ReadTake { material, other_edits }, indexes, hidden))
     }
 
     async fn change(&self, tool: &str, input: Value, signal: &Signal) -> Result<(String, Value), (String, bool)> {
@@ -228,6 +236,12 @@ impl<S: RefScheme + 'static> ReaperVariations<S> {
             Err(error) => Err(error.to_string()),
         }
     }
+}
+
+/// A rewrite clears all MIDI notes, including muted ones and the parts
+/// before a trimmed start which the notes that play don't account for.
+fn extra_notes(rows: &[Value], playing: &[(usize, Note)]) -> bool {
+    rows.len() != playing.len() || rows.iter().any(|row| row["start"].as_f64().is_some_and(|start| start < -1e-6))
 }
 
 /// A MIDI take's notes that play, of its note rows, each with its index as read: not its muted ones, nor those a trimmed start
@@ -505,7 +519,7 @@ impl<S: RefScheme + 'static> VariationsBackend for ReaperVariations<S> {
             .ok()
             .and_then(|row| row.get("name").and_then(Value::as_str).map(str::to_owned))
             .unwrap_or_default();
-        let (mut material, indexes, hidden) = self.material_now(&item, &[], signal).await?;
+        let (ReadTake { mut material, .. }, indexes, hidden) = self.material_now(&item, &[], signal).await?;
         if let Some(why) = refused_source(&item, hidden) {
             return Err(why);
         }
@@ -685,7 +699,7 @@ impl<S: RefScheme + 'static> VariationsBackend for ReaperVariations<S> {
         Ok(out)
     }
 
-    async fn current(&self, set: &ReaperSet, row: &Value, signal: &Signal) -> Result<ItemTake, String> {
+    async fn current(&self, set: &ReaperSet, row: &Value, signal: &Signal) -> Result<ReadTake<ItemTake>, String> {
         // (the take Kumi kept there: `find` gave it the row's ref. Its own anchors: a later make may ask for others)
         let kept = set
             .takes
@@ -696,11 +710,11 @@ impl<S: RefScheme + 'static> VariationsBackend for ReaperVariations<S> {
             Some(take) => take.material.anchors.clone(),
             None => set.source.material.as_ref().map(|material| material.anchors.clone()).unwrap_or_default(),
         };
-        let (now, ..) = self.material_now(row, &anchors, signal).await?;
-        Ok(match kept {
-            Some(take) => as_kept(now, &take.material),
-            None => now,
-        })
+        let (mut now, ..) = self.material_now(row, &anchors, signal).await?;
+        if let Some(take) = kept {
+            now.material = as_kept(now.material, &take.material);
+        }
+        Ok(now)
     }
 
     async fn rewrite(
@@ -709,11 +723,13 @@ impl<S: RefScheme + 'static> VariationsBackend for ReaperVariations<S> {
         row: &Value,
         _before: &ItemTake,
         after: &ItemTake,
+        restore: RestoreTake,
         signal: &Signal,
     ) -> Result<Rewritten<ItemTake>, (String, bool)> {
         let mut input = settings(after, None);
         input["ref"] = row["ref"].clone();
         let (change, _) = self.change("item_variation_set", input, signal).await?;
+        restore.watch(&self.plan.history, &[&change], &change);
         Ok((change, None))
     }
 
@@ -774,9 +790,9 @@ impl<S: RefScheme + 'static> VariationsBackend for ReaperVariations<S> {
         None
     }
 
-    async fn drop(&self, _set: &ReaperSet, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), String> {
+    async fn drop(&self, _set: &ReaperSet, rows: &[(usize, Value)], signal: &Signal) -> Result<(String, Value), (String, usize)> {
         let refs: Vec<Value> = rows.iter().map(|(_, row)| row["ref"].clone()).collect();
-        self.change("items_delete", json!({"refs": refs}), signal).await.map_err(|(why, _)| why)
+        self.change("items_delete", json!({"refs": refs}), signal).await.map_err(|(why, _)| (why, 0))
     }
 
     fn cant_render(&self) -> Option<String> {
@@ -997,8 +1013,11 @@ mod tests {
     #[test]
     fn anchors_are_by_the_index_reaper_reads_past_a_muted_note() {
         let row = |index: u64, pitch: i64, muted: bool| json!({"index": index, "pitch": pitch, "start": index as f64, "length": 0.25, "velocity": 90, "channel": 1, "selected": false, "muted": muted});
-        let (indexes, notes): (Vec<usize>, Vec<Note>) =
-            played(&[row(0, 60, false), row(1, 61, true), row(2, 62, false), row(3, 63, false)]).into_iter().unzip();
+        let rows = [row(0, 60, false), row(1, 61, true), row(2, 62, false), row(3, 63, false)];
+        let playing = played(&rows);
+        assert!(extra_notes(&rows, &playing));
+        assert!(!extra_notes(&rows[2..], &played(&rows[2..])));
+        let (indexes, notes): (Vec<usize>, Vec<Note>) = playing.into_iter().unzip();
         let pitches =
             |wanted: &[usize]| anchors_of(&indexes, &notes, wanted).map(|kept| kept.iter().map(|note| note.pitch).collect::<Vec<_>>());
         assert_eq!(pitches(&[0, 3]).unwrap(), [60, 63], "index 3 is the note at 3, not the fourth that plays");

@@ -849,8 +849,11 @@ impl<S: RefScheme + 'static> OwnPlan<S> {
         }
         let profile = self.link().words();
         let outside = self.link().outside_daw_undo.borrow();
-        let entries: Vec<_> = self.history.entries.borrow().values().cloned().collect();
-        for entry in entries {
+        // A native step can undo several successive rewrites of one take.
+        // Retrace them newest first. Redo in their original order.
+        let (back, rest): (Vec<_>, Vec<_>) =
+            self.history.entries.borrow().values().cloned().partition(|entry| undone.contains(&entry.borrow().transaction_id));
+        for entry in back.into_iter().rev().chain(rest) {
             let (transaction, state) = {
                 let entry = entry.borrow();
                 (entry.transaction_id.clone(), entry.record.state)
@@ -1157,7 +1160,11 @@ impl<S: RefScheme + 'static> OwnPlan<S> {
         if let Some(made) = applied.pointer("/created/ref").and_then(Value::as_str) {
             let layout = applied.get("layout").and_then(Value::as_u64);
             if layout_of(&self.link().book, &self.link().layout, layout).await != Layout::Older {
-                reply["ref"] = json!(self.link().book.borrow_mut().short_ref(made));
+                let short = self.link().book.borrow_mut().short_ref(made);
+                if kind.kind == "track-add" {
+                    self.history.made_track(&id, short.clone());
+                }
+                reply["ref"] = json!(short);
             } else {
                 reply["refNote"] = json!(format!("Tracks moved in {} meanwhile: read again for the ref of what this made", words.app));
             }

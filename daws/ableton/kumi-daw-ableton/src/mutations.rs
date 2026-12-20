@@ -601,6 +601,15 @@ impl Mutations {
                 .flatten()
                 .map(|v| v.as_object().cloned().unwrap_or_default())
                 .collect();
+            if kind.tool == "add_tracks_and_scenes"
+                && applied
+                && created.len() == 1
+                && created[0].get("kind").and_then(Value::as_str) == Some("track")
+            {
+                if let Some(identity) = created[0].get("objectIdentity").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                    history.made_track(&record.id, identity.to_owned());
+                }
+            }
             let shift = restructure_shift(&kind.tool, &args, &preview, &result, &created);
             followed = shift.is_some();
             sends = shift.as_ref().is_some_and(|shift| shift.sends);

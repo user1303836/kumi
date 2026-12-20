@@ -105,6 +105,7 @@ pub struct Control {
     pub pins: RefCell<Vec<Option<PinnedNode>>>,
     pub steer_enabled: Cell<bool>,
     pub steer_result: Cell<bool>,
+    pub steer_echo: Cell<bool>,
     pub memory: RefCell<Option<MemoryView>>,
     pub conversations: RefCell<Vec<ConversationSummary>>,
     pub library: RefCell<Option<LibraryStatus>>,
@@ -151,6 +152,7 @@ impl Default for Control {
             pins: RefCell::default(),
             steer_enabled: Cell::new(false),
             steer_result: Cell::new(true),
+            steer_echo: Cell::new(false),
             memory: RefCell::default(),
             conversations: RefCell::default(),
             library: RefCell::default(),
@@ -495,6 +497,10 @@ impl Control {
     }
     fn steer(&self, text: &str) -> bool {
         self.call(format!("steer:{text}"));
+        if self.steer_echo.get() && self.steer_result.get() {
+            let text = kumi_agent::core::hidden::unhidden(text);
+            self.emit(serde_json::from_value(serde_json::json!({"type":"steer","text":text})).unwrap());
+        }
         self.steer_result.get()
     }
     async fn memory(&self) -> Result<Option<MemoryView>, RuntimeError> {

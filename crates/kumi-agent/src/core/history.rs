@@ -75,6 +75,10 @@ pub struct Applied<M> {
     /// removed in its place if the DAW won't undo it. Not kept past this connection: identities aren't either.
     #[serde(skip)]
     pub created: Option<String>,
+    /// A single added track. Follow its identity only for this DAW connection.
+    /// A history title alone never authorizes a goal to remove it.
+    #[serde(skip)]
+    pub created_track: Option<String>,
     /// The tool that made the change: whether it can change what's heard (a rename, the transport or an empty track
     /// can't). Not kept past this Kumi: a change read back from disk goes by its family.
     #[serde(skip)]
@@ -83,6 +87,10 @@ pub struct Applied<M> {
     /// past this connection: refs aren't either.
     #[serde(skip)]
     pub clip: Option<String>,
+    /// A confirmed undo can restore a variation's earlier material. The callback
+    /// lives only as long as this undoable change, never in saved HISTORY.
+    #[serde(skip)]
+    watch_undo: Option<Rc<dyn Fn()>>,
 }
 impl<M> Applied<M> {
     pub fn new(record: ChangeRecord, transaction_id: String, restore: Option<Restore>) -> Self {
@@ -100,8 +108,10 @@ impl<M> Applied<M> {
             trimmed: None,
             shift: None,
             created: None,
+            created_track: None,
             tool: None,
             clip: None,
+            watch_undo: None,
         }
     }
 }
@@ -389,13 +399,39 @@ impl<H: ChangeHost> History<H> {
             self.emit(&record);
         }
     }
+    /// A single take rewrite can have two HISTORY rows. Report undo (true)
+    /// or redo (false) only when every row still exists and agrees.
+    pub fn watch_undo(&self, ids: &[&str], notify: impl Fn(bool) + 'static)
+    where
+        H::Material: 'static,
+    {
+        let entries = self.entries.borrow();
+        let Some(rows) = ids.iter().map(|id| entries.get(*id)).collect::<Option<Vec<_>>>() else { return };
+        let watch = rows.iter().map(|entry| Rc::downgrade(entry)).collect::<Vec<_>>();
+        let ready = Rc::new(move || {
+            let all = |state| watch.iter().all(|row| row.upgrade().is_some_and(|r| r.borrow().record.state == state));
+            if all(ChangeState::Undone) {
+                notify(true);
+            } else if all(ChangeState::Applied) {
+                notify(false);
+            }
+        });
+        for row in rows {
+            row.borrow_mut().watch_undo = Some(ready.clone());
+        }
+    }
+
     pub fn update(&self, entry: &Entry<H::Material>, state: ChangeState, note: Option<String>) -> ChangeRecord {
-        let record = {
+        let (record, notify) = {
             let mut entry = entry.borrow_mut();
+            let notify = if entry.record.state != state { entry.watch_undo.clone() } else { None };
             entry.record.state = state;
             entry.record.note = note;
-            entry.record.clone()
+            (entry.record.clone(), notify)
         };
+        if let Some(notify) = notify {
+            notify();
+        }
         self.emit(&record);
         record
     }
@@ -674,6 +710,11 @@ impl<H: ChangeHost> History<H> {
     pub fn made(&self, change: &str, identity: String) {
         if let Some(entry) = self.entries.borrow().get(change) {
             entry.borrow_mut().created = Some(identity);
+        }
+    }
+    pub fn made_track(&self, change: &str, identity: String) {
+        if let Some(entry) = self.entries.borrow().get(change) {
+            entry.borrow_mut().created_track = Some(identity);
         }
     }
     /// Notes the tool that made a change.

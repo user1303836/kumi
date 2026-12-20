@@ -591,15 +591,24 @@ impl Session {
             }
             .await;
 
-            self.searches_ended(&searches, kept.is_some());
-            // Do not apply even the original settings if the DAW couldn't stop.
-            let mut notes = rig.close_for_writes(self.0.options.profile.vocab.render_leftovers).await?;
+            // A score alone cannot establish that the winner was kept. Even
+            // restoring the original settings requires a confirmed stop.
+            let mut notes = match rig.close_for_writes(self.0.options.profile.vocab.render_leftovers).await {
+                Ok(notes) => notes,
+                Err(error) => {
+                    self.searches_ended(&searches, false);
+                    return Err(error);
+                }
+            };
 
             let (final_knobs, final_values) = kept.as_ref().map(|(k, v)| (k.as_slice(), v.as_slice())).unwrap_or((&knobs, &start));
 
             let cleanup = abort::timeout(120_000);
-            if let Some(reason) = rig.settle(&winner.name, final_knobs, final_values, cleanup.clone()).await?.filter(|s| !s.is_empty()) {
-                notes.push(format!("Its settings couldn't all be put back ({reason}); check {}.", winner.name));
+            let settled = rig.settle(&winner.name, final_knobs, final_values, cleanup.clone()).await;
+            let confirmed = matches!(settled, Ok(None));
+            self.searches_ended(&searches, kept.is_some() && confirmed);
+            if let Some(reason) = settled? {
+                notes.push(format!("Kumi couldn't confirm the final settings on “{}”. {reason}", winner.name));
             }
             notes.extend(rig.put_back(cleanup).await);
             if let Err(error) = search {
@@ -610,6 +619,9 @@ impl Session {
                 return Err(error);
             }
             let Some(from) = from else {
+                if !notes.is_empty() {
+                    self.notice(notes.join(" "));
+                }
                 return Ok(None);
             };
 
@@ -617,6 +629,9 @@ impl Session {
 
             let notes = if notes.is_empty() { String::new() } else { format!(" {}", notes.join(" ")) };
 
+            if !confirmed {
+                return Ok(Some(format!("[Kumi] {heard}.{notes}")));
+            }
             let Some((kept_knobs, kept_values)) = kept else {
                 return Ok(Some(format!(
                     "[Kumi] {heard}: none beat it at full length ({}%), so its settings are as you left them.{notes}",

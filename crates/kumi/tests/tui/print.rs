@@ -48,6 +48,7 @@ struct Fake {
     answer: Vec<SessionEvent>,
     waits: bool,
     stubborn: bool,
+    close_error: bool,
     cancelled: tokio::sync::Notify,
     calls: RefCell<Vec<String>>,
     /// Itself, for a request told it to run on after `tell` returns, as InProcess's does.
@@ -109,6 +110,9 @@ impl Fake {
     }
     async fn close(&self) -> Result<(), RuntimeError> {
         self.call("close");
+        if self.close_error {
+            return Err(RuntimeError::plain(format!("save failed {SECRET}")));
+        }
         Ok(())
     }
     fn status(&self) -> SessionStatus {
@@ -231,6 +235,15 @@ async fn an_answer_goes_to_stdout_as_it_comes_and_ends_with_0() {
     assert_eq!(*out.0.borrow(), "A low shelf lifts the lows, and the key [redacted] stays out.\n");
     assert!(err.0.borrow().is_empty(), "{}", err.0.borrow());
     assert_eq!(*fake.calls.borrow(), ["start", "submit:What does a low shelf do?", "close"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failure_during_close_keeps_the_answer_and_warns_on_stderr() {
+    let fake = made(Fake { answer: vec![text("Kept."), ended(StopReason::Completed)], close_error: true, ..Default::default() });
+    let (front, out, err) = print(&fake, "What changed?", false);
+    assert_eq!(front.run().await, FAILED);
+    assert_eq!(*out.0.borrow(), "Kept.\n");
+    assert!(err.0.borrow().contains("save failed") && !err.0.borrow().contains(SECRET));
 }
 
 #[tokio::test(flavor = "current_thread")]

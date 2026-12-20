@@ -18,18 +18,9 @@ const NOTE_FIELDS: [&str; 10] =
 const ARRANGEMENT_FIELDS: [&str; 10] =
     ["name", "start", "endTime", "length", "isAudio", "looping", "loopStart", "loopEnd", "startMarker", "endMarker"];
 /// The fields `read_notes` reads of a Session clip: its meter, and the part of its notes it plays.
-const SESSION_FIELDS: [&str; 10] = [
-    "name",
-    "length",
-    "isAudio",
-    "signatureNumerator",
-    "signatureDenominator",
-    "looping",
-    "loopStart",
-    "loopEnd",
-    "startMarker",
-    "endMarker",
-];
+const SESSION_FIELDS: [&str; 5] = ["name", "length", "isAudio", "signatureNumerator", "signatureDenominator"];
+const SESSION_FLAGS: [&str; 5] = ["hasEnvelopes", "muted", "hasGroove", "isRecording", "isOverdubbing"];
+const SESSION_LOOP: [&str; 5] = ["looping", "loopStart", "loopEnd", "startMarker", "endMarker"];
 /// The most clips one `read_notes` reads.
 const CLIPS: usize = 16;
 
@@ -312,9 +303,8 @@ async fn read_clip(connection: &LiveConnection, clip: &str, json: bool, tempo: O
     let track = format!("{epoch}:track:{track}");
     let row = if session {
         let slot = clip.replacen(":clip:", ":clip_slot:", 1);
-        let read = read(json!({"kind":"session-clip","parent":slot,"fields":SESSION_FIELDS,"limit":1}))
-            .await
-            .map_err(|error| error.to_string())?;
+        let fields = [SESSION_FIELDS, SESSION_FLAGS, SESSION_LOOP].concat();
+        let read = read(json!({"kind":"session-clip","parent":slot,"fields":fields,"limit":1})).await.map_err(|error| error.to_string())?;
         rows(&read).into_iter().next()
     } else {
         let read = read(json!({"kind":"arrangement-clip","parent":track,"fields":ARRANGEMENT_FIELDS,"limit":connection.page_limit()}))
@@ -338,7 +328,12 @@ async fn read_clip(connection: &LiveConnection, clip: &str, json: bool, tempo: O
         let mut result = json!({"name": name, "notes": found});
         if session {
             // Which of its notes the clip plays, in its own time.
-            let looped: JsonObject = SESSION_FIELDS[5..]
+            for flag in SESSION_FLAGS {
+                if row.get(flag).and_then(Value::as_bool) == Some(true) {
+                    result[flag] = json!(true);
+                }
+            }
+            let looped: JsonObject = SESSION_LOOP
                 .iter()
                 .chain(["length"].iter())
                 .filter_map(|field| Some((field.to_string(), row.get(*field).filter(|value| !value.is_null())?.clone())))

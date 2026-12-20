@@ -312,7 +312,13 @@ struct Naming {
     asked: u64,
     rows: Vec<kumi_agent::core::references::Candidate>,
 }
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delivery {
+    Waiting,
+    Asked,
+    Accepted,
+}
+
 struct Held {
     /// What the session gets: each chip's whole paste in its place.
     text: String,
@@ -321,9 +327,8 @@ struct Held {
     /// The words as the box held them, to come back there as they were, chips and all.
     words: Composed,
     when: &'static str,
-    taken: bool,
-    /// Sent to the answer under way, and not answered yet: the events before the answer don't send it again.
-    asked: bool,
+    /// An acknowledgement can arrive after other entries (or this one) left the queue.
+    delivery: Rc<Cell<Delivery>>,
 }
 #[derive(Clone)]
 struct Pin {
@@ -1047,6 +1052,11 @@ impl TuiApp {
     #[doc(hidden)]
     pub fn transcript_layout_count(&self) -> usize {
         self.0.state.borrow().transcript.laid_out
+    }
+    /// Whether commands that need an idle session still have to wait for Start.
+    #[doc(hidden)]
+    pub fn starting_session(&self) -> bool {
+        self.0.state.borrow().starting
     }
     /// Whether typed bytes wait to be read as a key, for the tests: an Escape typed alone is a key once its delay passes,
     /// and the next key typed before then would be read with it, as that key with alt.

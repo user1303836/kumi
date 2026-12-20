@@ -14,7 +14,10 @@ use crate::{
         },
         session_log::{log_name, read_log_file, ReadLog},
     },
-    kernel::budget::{json_bytes, transcript_of},
+    kernel::{
+        agent::CARRY_ON_NOTE,
+        budget::{json_bytes, transcript_of, SHORTENED},
+    },
 };
 use async_trait::async_trait;
 use kumi_common::js::{
@@ -514,7 +517,7 @@ enum Named {
 /// each reads its own back before the other removes it: only the system's lock tells them apart then.
 fn name_myself(file: &Path) -> Named {
     for again in [false, true] {
-        match make_named(file) {
+        match make_named(file).map(drop) {
             // Read back: another Kumi replacing the file at the same instant may have put its own name there.
             Ok(()) if read_lock(file).is_some_and(|lock| lock.other()) => return Named::Taken,
             Ok(()) => return Named::Mine,
@@ -531,7 +534,7 @@ fn name_myself(file: &Path) -> Named {
     Named::Neither
 }
 /// A lock file made new, naming this Kumi; an error when there's one already, or it can't be made or written.
-fn make_named(file: &Path) -> std::io::Result<()> {
+fn make_named(file: &Path) -> std::io::Result<std::fs::File> {
     use std::io::Write;
     if let Some(folder) = file.parent() {
         kumi_types::private::create_dir_all(folder)?;
@@ -541,12 +544,12 @@ fn make_named(file: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut handle = options.open(file)?;
-    let written = handle.write_all(stringify(&json!(Lock::mine())).as_bytes());
-    if written.is_err() {
+    if let Err(e) = handle.write_all(stringify(&json!(Lock::mine())).as_bytes()) {
         drop(handle);
         let _ = std::fs::remove_file(file);
+        return Err(e);
     }
-    written
+    Ok(handle)
 }
 /// A lock file with nothing in it yet, made a moment ago: another Kumi between making it and naming itself in it. A time
 /// ahead of this computer's clock counts as a moment ago: on a network drive it's the server's clock.
@@ -688,7 +691,79 @@ fn keeps_longer(a: Option<u32>, b: Option<u32>) -> Option<u32> {
         (a, b) => a.or(b),
     }
 }
+impl Index {
+    // Retired IDs and even files this version can't read keep their IDs.
+    fn used_ids(&self) -> HashSet<&str> {
+        self.conversations
+            .keys()
+            .chain(self.unreadable.keys())
+            .filter_map(|key| key.split_once('/').map(|(_, id)| id))
+            .chain(self.gone.keys().map(String::as_str))
+            .collect()
+    }
+}
 impl FileConversationStore {
+    /// Reserve an import's ID until this store is dropped or releases it. Also
+    /// tell the producer whether the requested ID was imported before. Search
+    /// alone misses unreadable files and another window just starting a write.
+    pub async fn reserve_import_id(&self, preferred: Option<&str>) -> Result<(String, bool), RuntimeError> {
+        let index = self.index().await;
+        let before = preferred.is_some_and(|id| index.conversations.contains_key(&format!("{IMPORTED}/{id}")));
+        let used = index.used_ids();
+        let mut preferred = preferred.filter(|id| !used.contains(id));
+        for _ in 0..8 {
+            let id = preferred.take().map(str::to_owned).unwrap_or_else(|| new_conversation_id(kumi_common::time::now_ms()));
+            let file = self.file(IMPORTED, &id)?;
+            let key = (IMPORTED.to_owned(), id.clone());
+            if used.contains(id.as_str()) || self.held.borrow().contains_key(&key) {
+                continue;
+            }
+            // An import never needs to reclaim an existing lock. Create the
+            // name exclusively *before* trying the system lock. On drives that
+            // don't support locking we already have a named reservation, so
+            // there's no empty lock file to mistake for a competing import.
+            let lock = file.with_extension("lock");
+            let handle = match make_named(&lock) {
+                Ok(handle) => handle,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(error(e)),
+            };
+            let locked = if self.file_locks.get() {
+                handle.try_lock()
+            } else {
+                Err(std::fs::TryLockError::Error(std::io::ErrorKind::Unsupported.into()))
+            };
+            if is_at(&handle, &lock) == Some(false) {
+                continue;
+            }
+            let hold = match locked {
+                Ok(()) => Hold::Locked(handle),
+                Err(std::fs::TryLockError::WouldBlock) => continue,
+                Err(std::fs::TryLockError::Error(_)) => Hold::Named,
+            };
+            self.held.borrow_mut().insert(key, hold);
+            let mut free = true;
+            for extension in ["json", "meta", "jsonl"] {
+                match std::fs::symlink_metadata(file.with_extension(extension)) {
+                    Ok(_) => {
+                        free = false;
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        self.release(IMPORTED, &id);
+                        return Err(error(e));
+                    }
+                }
+            }
+            if free {
+                return Ok((id, before));
+            }
+            self.release(IMPORTED, &id);
+        }
+        Err(error("Kumi couldn't reserve a place for this conversation. Check folder permissions and free space."))
+    }
+
     fn folder(&self, place: &str) -> Result<PathBuf, RuntimeError> {
         if self.places.parse(place).is_none() {
             return Err(error("invalid place"));
@@ -1263,8 +1338,26 @@ fn without_pictures(message: &Value) -> Cow<'_, Value> {
         .collect();
     Cow::Owned(kept)
 }
+// A reconnect prompt belongs to the same request. Starting there would lose
+// the producer's words and the first part of the answer on reopening.
+fn begins(message: &Value) -> bool {
+    if message["role"] != "user" {
+        return false;
+    }
+    let content = &message["content"];
+    let words = content.as_str().or_else(|| content[0]["text"].as_str()).unwrap_or_default();
+    !trim(words).ends_with(CARRY_ON_NOTE)
+}
+
+/// A live session can recover the latest answer without oversized tool results.
+/// Import promises to keep the last exchange with its steps or refuse the file.
+pub(super) fn last_exchange_fits(messages: &[Value]) -> bool {
+    let last = messages.iter().rposition(begins).unwrap_or(0);
+    messages[last..].iter().map(|m| json_bytes(m) + 1).sum::<usize>() + 1 <= 4 * MAX_CONVERSATION_BYTES
+}
+
 // Disk checkpoints also contain older string-form messages; keep those forms intact.
-fn bounded_messages(all: &[Value]) -> Vec<Value> {
+fn bounded_messages(all: &[Value]) -> Result<Vec<Value>, RuntimeError> {
     let sizes: Vec<_> = all.iter().map(|m| json_bytes(m) + 1).collect();
     let mut total = sizes.iter().sum::<usize>() + 1;
     let mut start = 0;
@@ -1272,37 +1365,55 @@ fn bounded_messages(all: &[Value]) -> Vec<Value> {
         loop {
             total -= sizes[start];
             start += 1;
-            if start >= all.len() || all[start]["role"] == "user" {
+            if start >= all.len() || begins(&all[start]) {
                 break;
             }
         }
     }
     let mut messages = all[start..].to_vec();
+    let mut text_only = false;
     if messages.is_empty() {
-        if let Some(last) = all.iter().rposition(|m| m["role"] == "user") {
+        if let Some(last) = all.iter().rposition(begins) {
             // The last exchange as an array: its messages' bytes, the commas between them and the brackets.
             if sizes[last..].iter().sum::<usize>() + 1 <= 4 * MAX_CONVERSATION_BYTES {
                 messages = all[last..].to_vec();
-            }
-        }
-    }
-    if !messages.is_empty() && messages.len() < all.len() {
-        const SHORT: &str = "[Kumi removed the earlier part of this conversation to save room.]\n\n";
-        if messages[0]["role"] == "user" {
-            if let Some(content) = messages[0]["content"].as_array_mut() {
-                if let Some(part) = content.iter_mut().find(|p| p["type"] == "text") {
-                    if let Some(text) = part["text"].as_str() {
-                        if !text.starts_with(SHORT) {
-                            part["text"] = json!(format!("{SHORT}{text}"))
-                        }
-                    }
-                } else {
-                    content.insert(0, json!({"type":"text","text":trim(SHORT)}));
+            } else {
+                // A single project read can dwarf the whole conversation. Save the
+                // request and answer together, without any unpaired calls or results.
+                text_only = true;
+                messages = transcript_of(&all[last..])
+                    .into_iter()
+                    .filter(|line| !line.text.is_empty())
+                    .map(|line| json!({"role":line.role,"content":[{"type":"text","text":line.text}]}))
+                    .collect();
+                if messages.first().is_none_or(|message| message["role"] != "user")
+                    || messages.iter().map(|m| json_bytes(m) + 1).sum::<usize>() + 1 + SHORTENED.len() + 2 > 4 * MAX_CONVERSATION_BYTES
+                {
+                    return Err(RuntimeError::plain("The latest conversation exchange is too large to save."));
                 }
             }
         }
     }
-    messages
+    if !messages.is_empty() && (text_only || messages.len() < all.len()) {
+        if messages[0]["role"] == "user" {
+            if let Some(words) = messages[0]["content"].as_str() {
+                if !words.starts_with(SHORTENED) {
+                    messages[0]["content"] = json!(format!("{SHORTENED}{words}"));
+                }
+            } else if let Some(content) = messages[0]["content"].as_array_mut() {
+                if let Some(part) = content.iter_mut().find(|p| p["type"] == "text") {
+                    if let Some(text) = part["text"].as_str() {
+                        if !text.starts_with(SHORTENED) {
+                            part["text"] = json!(format!("{SHORTENED}{text}"))
+                        }
+                    }
+                } else {
+                    content.insert(0, json!({"type":"text","text":trim(SHORTENED)}));
+                }
+            }
+        }
+    }
+    Ok(messages)
 }
 #[async_trait(?Send)]
 impl ConversationStore for FileConversationStore {
@@ -1336,7 +1447,7 @@ impl ConversationStore for FileConversationStore {
             }
         }
         let all: &[Value] = rewritten.as_deref().unwrap_or(originals);
-        let messages = bounded_messages(all);
+        let messages = bounded_messages(all)?;
         if messages.is_empty() {
             return Ok(());
         }
@@ -1548,14 +1659,7 @@ impl ConversationStore for FileConversationStore {
     }
     async fn new_id(&self) -> String {
         let index = self.index().await;
-        // A file named like a conversation that doesn't read as one keeps its id from new ones too.
-        let taken: HashSet<String> = index
-            .conversations
-            .keys()
-            .chain(index.unreadable.keys())
-            .filter_map(|key| self.place_of(key).map(|(_, id)| id))
-            .chain(index.gone.keys().cloned())
-            .collect();
+        let taken = index.used_ids();
         fresh_id(|id| taken.contains(id), || new_conversation_id(kumi_common::time::now_ms()))
     }
     async fn rename(&self, place: &str, id: &str, name: Option<&str>) -> Result<bool, RuntimeError> {
@@ -1617,12 +1721,12 @@ impl ConversationStore for FileConversationStore {
         // Beside it before it's there: a look at the folder never finds it without them.
         let meta = Meta { name: name.and_then(clean_name), forked_from: from.map(str::to_owned), imported, ..Meta::default() };
         self.write_meta(place, id, &meta).await?;
-        self.save(place, id, conversation).await?;
-        // Nothing kept of it (its last exchange alone runs longer than Kumi keeps): nothing beside it either.
-        if !self.file(place, id)?.exists() {
+        let saved = self.save(place, id, conversation).await;
+        // Nothing kept of it, including after a refused write, means no metadata either.
+        if !self.file(place, id)?.try_exists().map_err(error)? {
             remove(self.kept(place)?.join(format!("{id}.meta"))).await?;
         }
-        Ok(())
+        saved
     }
     /// Where the file system can lock, the system's lock on `<id>.lock` decides: one Kumi gets it however many ask at
     /// once, and a Kumi that's gone holds nothing. Where it can't (some network drives), the file names the Kumi that has

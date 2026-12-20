@@ -8054,6 +8054,61 @@ class DeferredLiveWriteTests(unittest.TestCase):
         self.assertTrue(mapper.invoke("routing.set", request)["changed"]); track.tick()
         self.assertEqual((track.arm, mapper.snapshot()["tracks"][0]["monitoringState"]), (False, "auto"))
 
+    def test_main_input_is_refused_by_category_or_attached_track_before_writing_anything(self):
+        from enum import Enum
+        class Category(Enum):
+            master = 98
+            resampling = 99
+        class Track(FakeTrack):
+            def __setattr__(self, name, value):
+                if name.endswith("_routing_type") and hasattr(self, "writes"): self.writes.append(name)
+                super().__setattr__(name, value)
+        song = FakeSong()
+        song.master_track = FakeTrack(); song.master_track.name = "Mix"
+        track = Track(); song.tracks = [track]
+        external = FakeRouteChoice("Ext. In")
+        master = FakeRouteChoice("メイン"); master.category = Category.master
+        alias = FakeRouteChoice("主控"); alias.attached_object = song.master_track
+        mix = FakeRouteChoice("重新采样"); mix.category = Category.resampling
+        named_track = FakeRouteChoice("Resampling"); named_track.category = "track"
+        track.available_input_routing_types = [external, master, alias, mix, named_track]
+        track.available_output_routing_types = [master]
+        track.input_routing_type = external
+        track.writes = []
+        mapper = LiveObjectMapper(song)
+        for route in [master, alias]:
+            with self.subTest(label=route.display_name):
+                request = self.routing_request(mapper, inputType=route.display_name, outputType=master.display_name)
+                with self.assertRaisesRegex(ValueError, "Live crashes"):
+                    mapper.invoke("routing.set", request)
+                self.assertEqual(track.writes, [])
+                self.assertIs(track.input_routing_type, external)
+        request = self.routing_request(mapper, inputType=mix.display_name, outputType=master.display_name)
+        self.assertTrue(mapper.invoke("routing.set", request)["changed"])
+        self.assertIs(track.input_routing_type, mix)
+        self.assertIs(track.output_routing_type, master)
+        self.assertIs(mapper._capture_resampling_choice(track), mix)
+        song.master_track.name = "Resampling"
+        track.available_input_routing_types = [FakeRouteChoice("Resampling"), FakeRouteChoice("重新采样")]
+        with self.assertRaisesRegex(ValueError, "Resampling"):
+            mapper._capture_resampling_choice(track)
+        song.master_track.name = "Mix"
+        track.available_input_routing_types = [external, master, alias, mix, named_track]
+        # A scratch track asking for the mix must never take a producer track of that name.
+        with self.assertRaisesRegex(ValueError, "Resampling"):
+            mapper.invoke("routing.set", self.routing_request(mapper, inputType="Resampling"))
+        self.assertIs(track.input_routing_type, mix)
+
+        # An old proxy may expose only the displayed label. A bad channel
+        # would force an assignment of the prior type during rollback.
+        legacy = FakeRouteChoice(song.master_track.name)
+        track.available_input_routing_types = [legacy, external]
+        track.input_routing_type = legacy
+        track.writes.clear()
+        with self.assertRaisesRegex(ValueError, "Live crashes"):
+            mapper.invoke("routing.set", self.routing_request(mapper, inputType="Ext. In", inputSubRouting="gone"))
+        self.assertEqual(track.writes, [])
+
     def test_a_monitoring_state_live_did_not_take_still_refuses_and_rolls_back(self):
         class StubbornTrack(FakeTrack):
             @property
@@ -8228,6 +8283,49 @@ class SetScaleCapTests(unittest.TestCase):
         clip = FakeClip(10000.0)
         envelope = types.SimpleNamespace(canonical_parent=clip, events_in_range=lambda start, end: [types.SimpleNamespace(time=float(index), value=0.5) for index in range(700)])
         self.assertEqual(len(LiveObjectMapper(FakeSong())._envelope_points(envelope)), 700)
+
+    def test_device_move_undo_on_an_insertion_point_chain_and_a_refused_position(self):
+        song = FakeSong(); track = song.tracks[0]
+        kit, saturation, clipper = [FakeDevice() for _ in range(3)]
+        track.devices = [kit, saturation, clipper]
+        positions = []
+        def move(device, owner, position):
+            # Live accepts insertions from 0 (before the first) to len (after the last).
+            positions.append(position)
+            chain = owner.devices; start = chain.index(device)
+            if device is kit: return start  # a fixed instrument cannot go after an audio effect
+            chain.pop(start)
+            chain.insert(position - int(start < position), device)
+            return chain.index(device)
+        song.move_device = move
+        mapper = LiveObjectMapper(song)
+        def request(index, to):
+            row = mapper.snapshot()["tracks"][0]
+            item = row["devices"][index]
+            siblings = [{"ref": d["ref"], "objectIdentity": d["objectIdentity"]} for d in row["devices"]]
+            return {"ref": item["ref"], "index": to, "expectedObjectIdentity": item["objectIdentity"],
+                    "expectedOwnerRef": row["ref"], "expectedOwnerIdentity": row["objectIdentity"],
+                    "expectedTrackRef": row["ref"], "expectedTrackIdentity": row["objectIdentity"], "expectedSiblings": siblings}
+        mapper.invoke("device.move", request(2, 1))
+        self.assertEqual(track.devices, [kit, clipper, saturation])
+        result = mapper.invoke("device.move", request(1, 2))
+        self.assertEqual(track.devices, [kit, saturation, clipper])
+        self.assertIs(mapper.refs.get(result["ref"]), clipper)
+        self.assertEqual(positions[-1], len(track.devices))
+        # A setter can throw after a leftward move. Its rollback must also be able to
+        # move the clipper back to the end, without disturbing a sibling.
+        def fail_after_move(device, owner, position):
+            song.move_device = move
+            result = move(device, owner, position)
+            if position == 1: raise RuntimeError("after move")
+            return result
+        song.move_device = fail_after_move
+        with self.assertRaisesRegex(RuntimeError, "after move"):
+            mapper.invoke("device.move", request(2, 1))
+        self.assertEqual(track.devices, [kit, saturation, clipper])
+        with self.assertRaisesRegex(ValueError, "not confirmed"):
+            mapper.invoke("device.move", request(0, 1))
+        self.assertEqual(track.devices, [kit, saturation, clipper])
 
     def test_device_positions_go_to_the_registry_bound_but_never_past_the_siblings(self):
         song = FakeSong(); track = song.tracks[0]; track.devices = [FakeDevice() for _ in range(300)]
@@ -9547,7 +9645,12 @@ class PythonRunTests(unittest.TestCase):
 
     def test_a_script_that_routes_an_input_from_main_is_refused_before_it_runs(self):
         # #195: Live 12.4 crashed (EXCEPTION_ACCESS_VIOLATION, unsaved work lost) on this line from the model.
+        main = FakeRouteChoice("メイン"); main.category = "master"
+        self.song.master_track = FakeTrack(); self.song.master_track.name = "主控"
+        self.song.tracks[0].available_input_routing_types = [main, FakeRouteChoice("主控"), FakeRouteChoice("Resampling")]
         crashing = [
+            "song.tempo = 126\nt = song.tracks[0]\nt.input_routing_type = next(r for r in t.available_input_routing_types if r.display_name == '主控')",
+            "song.tempo = 126\nt = song.tracks[0]\nt.input_routing_type = next(r for r in t.available_input_routing_types if r.display_name == 'メイン')",
             "song.tempo = 126\nt = song.tracks[0]\nt.input_routing_type = next(r for r in t.available_input_routing_types if r.display_name == 'Main')",
             "song.tempo = 126\ndef route(t, name):\n    t.input_routing_type = [r for r in t.available_input_routing_types if r.display_name == name][0]\nroute(song.tracks[0], 'Master')",
             "song.tempo = 126\nsetattr(song.tracks[0], 'input_routing_type', [r for r in song.tracks[0].available_input_routing_types if r.display_name == 'Main'][0])",

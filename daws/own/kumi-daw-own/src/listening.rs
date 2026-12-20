@@ -488,6 +488,13 @@ pub(crate) fn verified_plugin_limiter(device: &DeviceRow) -> bool {
     device.identity.rsplit_once("/VST3/").is_some_and(|(_, id)| kumi_library::plugins::inventory::is_limiter_class_id(id))
 }
 
+/// A complete scratch group as returned by the bridge, before registering any of its copies.
+pub(crate) struct MadeCopies {
+    pub id: String,
+    pub copies: Vec<(String, String)>,
+    pub steps: u64,
+}
+
 /// What a scratch set keeps to set and drop its copies.
 struct Scratch {
     id: String,
@@ -509,7 +516,7 @@ pub struct OwnRenderer<S: RefScheme + 'static> {
     flag: ListenFlag,
     flags: Cell<Flags>,
     beats_per_bar: Cell<f64>,
-    /// Scratch copies standing now: each name's ref.
+    /// Scratch copies standing now, keyed by a unique name for the listening tools.
     pub copies: RefCell<IndexMap<String, String>>,
     tracks: RefCell<Option<(Instant, Vec<TrackRow>)>>,
     /// The parts groove read, by the name the model gave each.
@@ -849,12 +856,45 @@ impl<S: RefScheme + 'static> OwnRenderer<S> {
         }
     }
 
-    /// Keeps a scratch copy by its name, its ref registered in the book so it follows what moves the tracks (Renoise's
-    /// refs are places); its ref as the book names it.
+    /// A successful make can outlive a stop or return an incomplete group. Drop the whole make with
+    /// the cleanup signal before returning in either case. Never leave just part of it registered.
+    pub(crate) async fn checked_make(&self, made: &Value, count: usize, signal: &Signal) -> Result<Option<MadeCopies>, RuntimeError> {
+        let Some(id) = text(made, "scratchId").filter(|s| !s.is_empty()) else { return Ok(None) };
+        let steps = made.pointer("/undo/steps").and_then(Value::as_u64).unwrap_or(0);
+        if signal.is_cancelled() {
+            self.drop_make(&id, steps).await;
+            return Err(RuntimeError::Aborted);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let copies = made["copies"].as_array().filter(|rows| rows.len() == count).and_then(|rows| {
+            rows.iter()
+                .map(|row| {
+                    let name = text(row, "name").filter(|s| !s.is_empty())?;
+                    let reference = text(row, "ref").filter(|s| !s.is_empty() && seen.insert(s.clone()))?;
+                    Some((name, reference))
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+        let Some(copies) = copies else {
+            self.drop_make(&id, steps).await;
+            return Ok(None);
+        };
+        Ok(Some(MadeCopies { id, copies, steps }))
+    }
+
+    /// The DAW shortens scratch tags. Give simultaneous copies with identical display names their
+    /// own lookup keys, keeping each ref in the book to follow moves (Renoise refs are places).
     pub fn keep_copy(&self, name: String, long: &str) -> String {
         let short = self.link.book.borrow_mut().short_ref(long);
-        self.copies.borrow_mut().insert(name, short.clone());
-        short
+        let mut copies = self.copies.borrow_mut();
+        let mut key = name.clone();
+        let mut next = 2;
+        while copies.contains_key(&key) {
+            key = format!("{name} ({next})");
+            next += 1;
+        }
+        copies.insert(key.clone(), short);
+        key
     }
 
     /// A scratch copy's ref now, by its name.
@@ -2060,19 +2100,11 @@ impl<S: RefScheme + 'static> Renderer for OwnRenderer<S> {
             Ok(made) => made,
             Err(refused) => return Ok(Err(refused.why)),
         };
-        let Some(id) = text(&made, "scratchId") else { return Ok(Err(format!("{} made no scratch copies", self.app()))) };
-        if signal.is_cancelled() {
-            self.drop_make(&id, made.pointer("/undo/steps").and_then(Value::as_u64).unwrap_or(0)).await;
-            return Err(RuntimeError::Aborted);
-        }
-        let mut names = vec![];
-        for copy in made.get("copies").and_then(Value::as_array).into_iter().flatten() {
-            if let (Some(reference), Some(name)) = (text(copy, "ref"), text(copy, "name")) {
-                self.keep_copy(name.clone(), &reference);
-                names.push(name);
-            }
-        }
-        self.tell_scratch_steps(made.pointer("/undo/steps").and_then(Value::as_u64).unwrap_or(0));
+        let Some(MadeCopies { id, copies, steps }) = self.checked_make(&made, count, &signal).await? else {
+            return Ok(Err(format!("{} made no scratch copies", self.app())));
+        };
+        let names = copies.into_iter().map(|(name, reference)| self.keep_copy(name, &reference)).collect();
+        self.tell_scratch_steps(steps);
         for note in notes_of(&made) {
             self.tell_app(&note);
         }
@@ -2334,7 +2366,7 @@ impl<S: RefScheme + 'static> Renderer for OwnRenderer<S> {
             let track = tracks.iter().find(|track| self.same_place(&track.reference, &reference));
             row.get("mute") == Some(&Value::Bool(true))
                 || track.is_some_and(|track| track.muted || matches!(track.kind.as_str(), "master" | "send"))
-                || text(row, "name").is_some_and(|name| self.copies.borrow().contains_key(&name))
+                || self.copies.borrow().keys().any(|name| self.copy_ref(name).is_some_and(|copy| self.same_place(&copy, &reference)))
         };
         rows.iter()
             .take(64)

@@ -901,7 +901,7 @@ struct State {
     annotations: Vec<Value>,
     has_function: bool,
     failed: bool,
-    /// The response said it was done (completed, incomplete or failed), or the stream sent an error.
+    /// The response itself said it was done. An error frame can still be followed by usage.
     ended: bool,
     finish: FinishReason,
     usage: Option<Value>,
@@ -1011,7 +1011,7 @@ impl State {
             self.error(LanguageModelError::other(format!("Invalid OpenAI response data: {}", stringify(&value))));
             return;
         }
-        if matches!(value["type"].as_str(), Some("response.completed" | "response.incomplete" | "response.failed" | "error")) {
+        if matches!(value["type"].as_str(), Some("response.completed" | "response.incomplete" | "response.failed")) {
             self.ended = true;
         }
         let index = value["output_index"].as_u64().unwrap_or(0);
@@ -1130,7 +1130,10 @@ fn convert_stream(
             if state.done {
                 return None;
             }
-            match state.input.next().await {
+            // A final provider event finishes the answer even if the socket
+            // stays open or disconnects before the HTTP body reaches EOF.
+            let next = if state.ended { None } else { state.input.next().await };
+            match next {
                 Some(Ok(value)) => state.accept(value),
                 Some(Err(error)) => state.error(error),
                 None => {

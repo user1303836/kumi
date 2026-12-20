@@ -40,6 +40,7 @@ struct Moved {
 #[derive(Clone)]
 pub(super) struct KeptBest {
     name: String,
+    identity: String,
     /// What `BEST_PRINT` read of it as it was kept, the last thing Kumi did to it; None when that couldn't be read.
     print: Option<Value>,
 }
@@ -104,8 +105,8 @@ struct Goal {
     heard: RefCell<HeardCache<Told>>,
     /// The safety limiters this rig added, each with its candidate: they come off if the goal never opens.
     limiters_added: RefCell<Vec<(String, String)>>,
-    /// The finished goal's candidates were tidied (the top ones muted for an A/B): its best plays on its own.
-    tidied: Cell<bool>,
+    /// A finished goal will mute its candidates after the best is kept, so its best plays on its own.
+    finishing: Cell<bool>,
     /// Why the best just kept is beside the last one, when it is.
     beside: RefCell<Option<String>>,
 }
@@ -232,16 +233,21 @@ fn by_device(read: &Knobs, moved: &[(Knob, f64)]) -> (IndexMap<String, Vec<Value
 }
 impl LiveRenderer {
     async fn read_knobs(&self, name: &str, signal: Signal) -> Result<Knobs, RuntimeError> {
-        let tracks = self.rows("track", json!({"fields":["name"]}), signal.clone()).await?;
-        let reference = tracks
-            .iter()
-            .find(|track| track.get("name").and_then(Value::as_str) == Some(name))
-            .and_then(|track| track.get("ref"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| observation(format!("The track “{name}” is gone.")))?
-            .to_owned();
+        Ok(self.read_track_knobs(name, signal).await?.0)
+    }
+    async fn goal_tracks(&self, signal: Signal) -> Result<Vec<JsonObject>, RuntimeError> {
+        self.connection().read_rows("track", object(json!({"fields":["name","objectIdentity"]})), signal, true).await.map_err(Into::into)
+    }
+    // A write can retire every short ref, even when nothing moved. Carry
+    // Live's identity and place across writes, and use fresh refs to act.
+    async fn read_track_knobs(&self, name: &str, signal: Signal) -> Result<(Knobs, usize, String), RuntimeError> {
+        let tracks = self.goal_tracks(signal.clone()).await?;
+        let missing = || observation(format!("Kumi couldn't identify a single track named “{name}”."));
+        let track = unique_track(&tracks, name).ok_or_else(missing)?;
+        let reference = track.get("ref").and_then(Value::as_str).ok_or_else(missing)?.to_owned();
+        let at = tracks.iter().position(|row| row == track).ok_or_else(missing)?;
         let devices = self.device_rows(&reference, signal.clone()).await?;
-        self.knobs_on(reference, devices, signal).await
+        Ok((self.knobs_on(reference, devices, signal).await?, at, object_identity(track)))
     }
     /// The devices on a track, and who each is.
     async fn device_rows(&self, reference: &str, signal: Signal) -> Result<Vec<JsonObject>, RuntimeError> {
@@ -335,7 +341,7 @@ impl LiveRenderer {
             screen: None,
             heard: RefCell::new(HeardCache::default()),
             limiters_added: RefCell::new(vec![]),
-            tidied: Cell::new(false),
+            finishing: Cell::new(false),
             beside: RefCell::new(None),
         };
         for (name, label) in sources {
@@ -509,38 +515,48 @@ impl Goal {
     fn limiters_on(&self, slot: &str, read: &Knobs) -> Vec<usize> {
         self.render.goal_candidates.borrow().get(slot).map_or(vec![], |candidate| limiter_places(&read.devices, &candidate.limiters))
     }
-    /// Knobs set, device by device, quietly.
-    async fn set_on_devices(&self, devices: IndexMap<String, Vec<Value>>, signal: Signal) -> Result<(), RuntimeError> {
-        self.render
-            .history
-            .quietly(None, async {
-                for (reference, values) in devices {
-                    for chunk in values.chunks(64) {
-                        self.render.step("set_device_parameters", json!({"deviceRef":reference,"values":chunk}), signal.clone()).await?;
-                    }
-                }
-                Ok(())
-            })
-            .await
+    /// A refusal can come after one device or batch has already changed. Record
+    /// each confirmed batch before the next await, so even cancellation midway
+    /// leaves enough information to put the search's knobs back.
+    fn note_batch(&self, slot: &str, read: &Knobs, moved: &[(Knob, f64)], batch: &[Value]) {
+        for (knob, value) in moved {
+            let Some((_, now)) = knob_now(read, knob) else { continue };
+            if batch.iter().any(|setting| setting["parameterRef"] == now.r#ref) {
+                self.remember(slot, knob, *value, now.value);
+            }
+        }
     }
-    /// Knobs set back: a batch Live refuses (one greyed-out knob refuses its whole device's) is tried a value at a time. The
-    /// parameters Live wouldn't take.
-    async fn set_each(&self, devices: IndexMap<String, Vec<Value>>, signal: Signal) -> Result<Vec<String>, RuntimeError> {
+    /// Knobs set quietly, device by device. For trials and restoration a greyed-out
+    /// knob can refuse its whole batch, so try the batch one value at a time and
+    /// return the parameters Live wouldn't take. A final best needs all its knobs.
+    async fn set_on_devices(
+        &self,
+        devices: IndexMap<String, Vec<Value>>,
+        retry_singly: bool,
+        committed: impl Fn(&[Value]),
+        signal: Signal,
+    ) -> Result<Vec<String>, RuntimeError> {
         let r = &self.render;
         let mut refused = vec![];
         r.history
             .quietly(None, async {
                 for (reference, values) in devices {
                     for chunk in values.chunks(64) {
-                        if r.step("set_device_parameters", json!({"deviceRef":reference,"values":chunk}), signal.clone()).await.is_ok() {
-                            continue;
+                        match r.step("set_device_parameters", json!({"deviceRef":reference,"values":chunk}), signal.clone()).await {
+                            Ok(_) => {
+                                committed(chunk);
+                                continue;
+                            }
+                            Err(error) if !retry_singly => return Err(error),
+                            Err(_) => signal.check()?,
                         }
-                        signal.check()?;
                         for value in chunk {
                             if r.step("set_device_parameters", json!({"deviceRef":reference,"values":[value]}), signal.clone())
                                 .await
-                                .is_err()
+                                .is_ok()
                             {
+                                committed(std::slice::from_ref(value));
+                            } else {
                                 signal.check()?;
                                 refused.push(value["parameterRef"].as_str().unwrap_or_default().to_owned());
                             }
@@ -552,36 +568,48 @@ impl Goal {
             .await?;
         Ok(refused)
     }
-    async fn set_slot(&self, slot: &str, knobs: &[Knob], values: &[f64], signal: Signal) -> Result<Knobs, RuntimeError> {
+    async fn set_slot(&self, slot: &str, knobs: &[Knob], values: &[f64], signal: Signal) -> Result<(Knobs, usize, String), RuntimeError> {
         if !self.current.borrow().contains_key(slot) {
             return Err(RuntimeError::plain(not_in_the_search(slot)));
         }
-        let fresh = self.render.read_knobs(slot, signal.clone()).await?;
+        let (fresh, at, identity) = self.render.read_track_knobs(slot, signal.clone()).await?;
         let moved = given_values(knobs, values);
         let (devices, lost) = by_device(&fresh, &moved);
         if !lost.is_empty() {
             return Err(RuntimeError::plain(moved_or_went(slot, &lost)));
         }
-        self.set_on_devices(devices, signal).await?;
-        for (knob, value) in moved {
-            let was = knob_now(&fresh, &knob).map_or(knob.value, |(_, now)| now.value);
-            self.remember(slot, &knob, value, was);
+        // Check the entire winning setting before the first write. Otherwise
+        // a producer's edit becomes the search's own last value and putting
+        // the candidate back later would silently erase the edit.
+        for (knob, _) in &moved {
+            let Some((_, now)) = knob_now(&fresh, knob) else { continue };
+            let last = self.current.borrow().get(slot).and_then(|row| row.get(&key(knob))).copied();
+            if last.is_some_and(|value| !near(now, value, now.value)) {
+                return Err(observation(format!(
+                    "{} {} changed on “{slot}” since the last trial. Kumi left it as it is.",
+                    device_of(knob),
+                    knob.name
+                )));
+            }
         }
-        Ok(fresh)
+        self.set_on_devices(devices, false, |batch| self.note_batch(slot, &fresh, &moved, batch), signal).await?;
+        Ok((fresh, at, identity))
     }
     /// Kumi's safety limiters at these places on the track as read back at unity: their inputs were turned down for the search.
-    async fn limiter_at_unity(&self, read: &Knobs, places: &[usize], signal: Signal) -> Result<(), RuntimeError> {
+    async fn limiter_at_unity(&self, read: &Knobs, places: &[usize], slot: Option<&str>, signal: Signal) -> Result<(), RuntimeError> {
         let r = &self.render;
         for at in places {
-            let (Some(input), Some(reference)) = (gain_at(read, *at), read.devices[*at].get("ref").and_then(Value::as_str)) else {
-                continue;
+            let device = read.devices.get(*at).filter(|device| is_stock_limiter(device));
+            let (Some(input), Some(reference)) = (gain_at(read, *at), device.and_then(|device| device.get("ref")).and_then(Value::as_str))
+            else {
+                return Err(observation("Live couldn't confirm the safety limiter and its input on the copy."));
             };
             let unity = if input.min < 0. {
                 0.
             } else if input.min == 0. && input.max == 1. {
                 0.5
             } else {
-                continue;
+                return Err(observation("Live couldn't confirm the limiter's input range."));
             };
             r.history
                 .quietly(
@@ -593,8 +621,59 @@ impl Goal {
                     ),
                 )
                 .await?;
+            if let Some(slot) = slot {
+                if let Some(values) = self.current.borrow_mut().get_mut(slot) {
+                    values.insert(key(input), unity);
+                }
+            }
         }
         Ok(())
+    }
+    /// Remove the duplicate in one operation. Never undo its mute or rename
+    /// separately: if inserting another track retired the old positional undo
+    /// authority, that would leave an earlier take playing under the wrong name.
+    async fn undo_best(&self, steps: &[String]) -> bool {
+        let r = &self.render;
+        let creation = steps
+            .iter()
+            .find(|id| r.history.entries.borrow().get(*id).is_some_and(|entry| entry.borrow().record.family == ChangeFamily::Structure));
+        let Some(id) = creation else { return false };
+        let gone = r.history.quietly(None, r.take_back(id, r.cleanup(), true)).await.is_none();
+        if gone {
+            r.history.forget(steps);
+        }
+        gone
+    }
+
+    /// A reused name isn't the winner, even if the replacement looks the same.
+    async fn confirm_best(&self, name: &str, identity: &str) -> Result<(), RuntimeError> {
+        let tracks = self.render.goal_tracks(self.render.cleanup()).await.map_err(|_| {
+            observation(format!("Live couldn't confirm “{name}”. It may still be playing beside the candidate. Check it before saving."))
+        })?;
+        if unique_track(&tracks, name).is_some_and(|track| object_identity(track) == identity) {
+            Ok(())
+        } else {
+            Err(observation("The new best changed in Live. Check the copies before continuing."))
+        }
+    }
+
+    /// Both winners needed different names while they coexisted. Restore the plain
+    /// name only if it is free now and the staged copy can still be identified.
+    async fn rename_best(&self, staged: &str, identity: &str, name: &str, steps: &mut Vec<String>) -> bool {
+        let r = &self.render;
+        let Ok(tracks) = self.render.goal_tracks(r.cleanup()).await else { return false };
+        if tracks.iter().any(|row| row.get("name").and_then(Value::as_str) == Some(name)) {
+            return false;
+        }
+        let Some(reference) = unique_track(&tracks, staged)
+            .filter(|row| object_identity(row) == identity)
+            .and_then(|row| row.get("ref"))
+            .and_then(Value::as_str)
+        else {
+            return false;
+        };
+        let rename = r.step("rename", json!({"kind":"track","ref":reference,"name":name}), r.cleanup());
+        r.history.quietly(Some(steps), rename).await.is_ok()
     }
     /// A track read whole (`BEST_PRINT`); None when no track has its name.
     async fn best_print(&self, name: &str, signal: Signal) -> Result<Option<Value>, RuntimeError> {
@@ -613,11 +692,16 @@ impl Goal {
     }
     /// What's to be done with the last best: it goes only if Kumi can show it's as Kumi kept it. A failed proof can only add a
     /// track, never lose one.
-    async fn last_best(&self, signal: Signal) -> Result<LastBest, RuntimeError> {
-        let Some(kept) = self.render.best_kept.borrow().clone() else { return Ok(LastBest::Free) };
+    async fn check_best(&self, kept: &KeptBest, signal: Signal) -> Result<LastBest, RuntimeError> {
         let why = match (self.best_print(&kept.name, signal.clone()).await, &kept.print) {
             (Ok(None), _) => return Ok(LastBest::Gone),
-            (Ok(Some(now)), Some(print)) if now == *print => return Ok(LastBest::Free),
+            (Ok(Some(now)), Some(print)) if now == *print => {
+                let tracks = self.render.goal_tracks(signal).await?;
+                if unique_track(&tracks, &kept.name).is_some_and(|track| object_identity(track) == kept.identity) {
+                    return Ok(LastBest::Free);
+                }
+                "Kumi couldn't confirm it's the same track".into()
+            }
             (Ok(Some(now)), Some(print)) => what_changed(print, &now),
             (Ok(Some(_)), None) => "Kumi couldn't read it when it kept it".to_owned(),
             (Err(error), _) => {
@@ -625,7 +709,7 @@ impl Goal {
                 format!("Kumi couldn't read it: {}", error.to_string().trim_end_matches('.'))
             }
         };
-        Ok(LastBest::Stays(kept.name, why))
+        Ok(LastBest::Stays(kept.name.clone(), why))
     }
     /// One candidate back as the goal first found it, without Kumi's limiters. What's done leaves `candidate`, so what's left of
     /// it is what a later goal can still put back. With `only_its_own`, the track was found by its old place, not its name, and
@@ -662,7 +746,7 @@ impl Goal {
             leaving.push(word.clone());
         }
         let (devices, _) = by_device(&read, &back);
-        let refused = self.set_each(devices, signal.clone()).await?;
+        let refused = self.set_on_devices(devices, true, |_| {}, signal.clone()).await?;
         for (reference, (word, name)) in names {
             if refused.contains(&reference) {
                 said.refused.push(name);
@@ -689,7 +773,7 @@ impl Goal {
         if !candidate.limiters.is_empty() {
             let devices = r.device_rows(&read.reference, signal.clone()).await?;
             let now = r.knobs_on(read.reference.clone(), devices, signal.clone()).await?;
-            self.limiter_at_unity(&now, &limiter_places(&now.devices, &candidate.limiters), signal).await?;
+            self.limiter_at_unity(&now, &limiter_places(&now.devices, &candidate.limiters), None, signal).await?;
         }
         Ok(said)
     }
@@ -784,36 +868,11 @@ impl GoalRig for Goal {
             for (trial, moved, fresh, devices, lost) in plans {
                 // (a knob whose device moved or went can't be set: the search leaves it be)
                 let mut refused: HashSet<String> = lost.iter().map(key).collect();
-                r.history
-                    .quietly(None, async {
-                        for (reference, values) in devices {
-                            if r.step("set_device_parameters", json!({"deviceRef":reference,"values":values}), signal.clone()).await.is_ok()
-                            {
-                                continue;
-                            }
-                            signal.check()?;
-                            for value in values {
-                                if r.step("set_device_parameters", json!({"deviceRef":reference,"values":[value]}), signal.clone())
-                                    .await
-                                    .is_err()
-                                {
-                                    signal.check()?;
-                                    if let Some((knob, _)) = moved.iter().find(|(knob, _)| {
-                                        knob_now(&fresh, knob)
-                                            .is_some_and(|(_, now)| Some(now.r#ref.as_str()) == value["parameterRef"].as_str())
-                                    }) {
-                                        refused.insert(key(knob));
-                                    }
-                                }
-                            }
-                        }
-                        Ok::<_, RuntimeError>(())
-                    })
-                    .await?;
-                for (knob, value) in moved {
-                    if !refused.contains(&key(&knob)) {
-                        let was = knob_now(&fresh, &knob).map_or(knob.value, |(_, now)| now.value);
-                        self.remember(&trial.slot, &knob, value, was);
+                let rejected =
+                    self.set_on_devices(devices, true, |batch| self.note_batch(&trial.slot, &fresh, &moved, batch), signal.clone()).await?;
+                for (knob, _) in &moved {
+                    if knob_now(&fresh, knob).is_some_and(|(_, now)| rejected.contains(&now.r#ref)) {
+                        refused.insert(key(knob));
                     }
                 }
                 if !refused.is_empty() {
@@ -875,10 +934,10 @@ impl GoalRig for Goal {
         self.check_stopped().await?;
         let signal = self.signal(given);
         let result = async {
-            let fresh = self.set_slot(slot, knobs, values, signal.clone()).await?;
+            let (fresh, _, _) = self.set_slot(slot, knobs, values, signal.clone()).await?;
             if !self.limiters_on(slot, &fresh).is_empty() {
                 let read = self.render.read_knobs(slot, signal.clone()).await?;
-                self.limiter_at_unity(&read, &self.limiters_on(slot, &read), signal.clone()).await?;
+                self.limiter_at_unity(&read, &self.limiters_on(slot, &read), Some(slot), signal.clone()).await?;
             }
             Ok::<_, RuntimeError>(())
         }
@@ -894,104 +953,185 @@ impl GoalRig for Goal {
             }
         }
     }
+    fn will_tidy(&self) {
+        self.finishing.set(true);
+    }
     async fn keep_best(&self, slot: &str, knobs: &[Knob], values: &[f64], given: Signal) -> Result<String, RuntimeError> {
         self.check_stopped().await?;
         let signal = self.signal(given);
         let r = &self.render;
         let result: Result<String, RuntimeError> = async {
-            let fresh = self.set_slot(slot, knobs, values, signal.clone()).await?;
+            let (fresh, original_at, original_id) = self.set_slot(slot, knobs, values, signal.clone()).await?;
             self.known.borrow_mut().clear();
             *self.beside.borrow_mut() = None;
-            let last = self.last_best(signal.clone()).await?;
-            *r.best_kept.borrow_mut() = None;
-            let previous = std::mem::take(&mut *r.best_steps.borrow_mut());
-            if matches!(last, LastBest::Free) {
-                r.history
-                    .quietly(None, async {
-                        for id in previous.iter().rev() {
-                            let discard = r
-                                .history
-                                .entries
-                                .borrow()
-                                .get(id)
-                                .is_some_and(|entry| entry.borrow().record.family == ChangeFamily::Structure);
-                            let _ = r.take_back(id, signal.clone(), discard).await;
-                        }
-                    })
-                    .await;
-            } else {
-                r.history.forget(&previous);
-            }
+            // The bridge can undo a duplicate even after someone recorded on it.
+            // Leave an unconfirmed copy for the producer to check.
+            let mut requested_copy = false;
+            let mut staged_print = None;
+            let waits = !self.finishing.get();
             let name = "Kumi · Goal best";
             let mut steps = vec![];
-            let result: Result<String, RuntimeError> = r
+            let staged: Result<(String, String, bool), RuntimeError> = r
                 .history
                 .quietly(Some(&mut steps), async {
-                    let before = r.rows("track", json!({"fields":["name"]}), signal.clone()).await?;
-                    let at = before
-                        .iter()
-                        .position(|row| row.get("name").and_then(Value::as_str) == Some(slot))
-                        .ok_or_else(|| observation(format!("The track “{slot}” is gone.")))?;
-                    r.step("change_structure", json!({"action":"duplicate-track","ref":before[at].get("ref")}), signal.clone()).await?;
-                    let after = r.rows("track", json!({"fields":["name"]}), signal.clone()).await?;
+                    let before = self.render.goal_tracks(signal.clone()).await?;
+                    let source = unique_track(&before, slot)
+                        .filter(|track| !object_identity(track).is_empty())
+                        .ok_or_else(|| observation(format!("Kumi couldn't identify “{slot}” to make a copy.")))?;
+                    let at = before.iter().position(|track| track == source).unwrap();
+                    if original_at != at || original_id != object_identity(source) || source.get("ref").and_then(Value::as_str).is_none() {
+                        return Err(observation("The candidate moved before Live could copy it."));
+                    }
+                    requested_copy = true;
+                    let made =
+                        r.step("change_structure", json!({"action":"duplicate-track","ref":source.get("ref")}), signal.clone()).await?;
+                    let result = made.get("live").and_then(|answer| answer.get("result"));
+                    let created = result.and_then(|row| row.get("objectIdentity")).and_then(Value::as_str);
+                    let original = result.and_then(|row| row.get("name")).and_then(Value::as_str);
+                    if let Some(original) = original {
+                        staged_print = self.best_print(original, signal.clone()).await.ok().flatten();
+                    }
+                    let after = self.render.goal_tracks(signal.clone()).await?;
+                    if after.len() != before.len() + 1
+                        || before.iter().enumerate().any(|(index, row)| {
+                            let shifted = &after[index + usize::from(index > at)];
+                            row.get("name") != shifted.get("name") || row.get("objectIdentity") != shifted.get("objectIdentity")
+                        })
+                    {
+                        return Err(observation("The tracks changed while Live was making the copy."));
+                    }
                     let copy = after
                         .get(at + 1)
                         .and_then(|copy| copy.get("ref"))
                         .and_then(Value::as_str)
                         .ok_or_else(|| observation("The copy didn't appear."))?;
-                    let name_new = if after.iter().any(|row| row.get("name").and_then(Value::as_str) == Some(name)) {
-                        format!("{name} {}", &uuid::Uuid::new_v4().to_string()[..3])
-                    } else {
-                        name.into()
-                    };
+                    let identity = object_identity(&after[at + 1]);
+                    if identity.is_empty()
+                        || created.is_some_and(|created| created != identity)
+                        || before.iter().any(|track| object_identity(track) == identity)
+                    {
+                        return Err(observation("Live couldn't identify the new copy."));
+                    }
+                    if original.is_some_and(|s| after[at + 1].get("name").and_then(Value::as_str) != Some(s)) {
+                        return Err(observation("The new copy was renamed in Live."));
+                    }
+                    let mut name_new = name.to_owned();
+                    let mut suffix = 2;
+                    while after.iter().any(|row| row.get("name").and_then(Value::as_str) == Some(&name_new)) {
+                        name_new = format!("{name} {suffix}");
+                        suffix += 1;
+                    }
                     r.step("rename", json!({"kind":"track","ref":copy,"name":name_new}), signal.clone()).await?;
+                    // Renaming can retire the short ref. Recheck the actual
+                    // occupant before touching the mixer, including on a paused goal.
+                    let tracks = r.goal_tracks(signal.clone()).await?;
+                    let copy = unique_track(&tracks, &name_new)
+                        .filter(|row| object_identity(row) == identity && tracks.get(at + 1) == Some(*row))
+                        .and_then(|row| row.get("ref"))
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| observation("The new best changed while Live was preparing it."))?;
                     // A paused goal's candidates weren't tidied: they still play, so the best waits muted beside them rather
-                    // than playing the part twice. (A finished goal muted its top ones for an A/B.)
-                    let waits = !self.tidied.get();
+                    // than playing the part twice. (A finished goal mutes its top ones for an A/B.)
                     let muted = r.step("set_mixer", json!({"trackRef":copy,"mute":waits}), signal.clone()).await.is_ok();
-                    let tracks = r.rows("track", json!({"fields":["name"]}), signal.clone()).await?;
-                    let name_now = tracks
-                        .iter()
-                        .find(|row| row.get("ref").and_then(Value::as_str) == Some(copy))
-                        .and_then(|row| row.get("name"))
-                        .filter(|v| !v.is_null())
-                        .map(js_string)
-                        .unwrap_or_else(|| name_new.clone());
+                    if !waits && !muted {
+                        return Err(observation("Live couldn't confirm the new best would play."));
+                    }
                     // (a copy's devices have identities of their own: its limiters are where the candidate's are)
                     let places = self.limiters_on(slot, &fresh);
-                    if let Ok(read) = r.read_knobs(&name_now, signal.clone()).await {
+                    let (read, copied_at, copied_id) = r.read_track_knobs(&name_new, signal.clone()).await?;
+                    if copied_at != at + 1 || copied_id != identity {
+                        return Err(observation("The new best moved while Live was preparing it."));
+                    }
+                    {
                         // Live copies a track a moment behind what was just set on it: a real Live's copy held the last trial's
                         // value, though the track read as the winner's. So the copy is held to what it's the best at.
-                        let behind: Vec<(Knob, f64)> = given_values(knobs, values)
-                            .into_iter()
-                            .filter_map(|(knob, value)| {
-                                let (_, now) = knob_now(&fresh, &knob)?;
-                                let copied = read.knobs.iter().find(|copied| copied.device == now.device && copied.name == now.name)?;
-                                (!near(copied, copied.value, value)).then(|| (copied.clone(), value))
-                            })
-                            .collect();
+                        let mut behind = vec![];
+                        for (knob, value) in given_values(knobs, values) {
+                            let copied = knob_now(&fresh, &knob)
+                                .and_then(|(_, now)| {
+                                    read.knobs.iter().find(|copied| copied.device == now.device && copied.name == now.name)
+                                })
+                                .ok_or_else(|| observation("Live couldn't confirm all the winning knobs on the copy."))?;
+                            if !near(copied, copied.value, value) {
+                                behind.push((copied.clone(), value));
+                            }
+                        }
                         if !behind.is_empty() {
-                            self.set_on_devices(by_device(&read, &behind).0, signal.clone()).await?;
+                            let (devices, lost) = by_device(&read, &behind);
+                            if !lost.is_empty() {
+                                return Err(observation("The copied devices changed before Live could set the winning knobs."));
+                            }
+                            self.set_on_devices(devices, false, |_| {}, signal.clone()).await?;
                         }
                         if !places.is_empty() {
-                            let _ = self.limiter_at_unity(&read, &places, signal.clone()).await;
+                            self.limiter_at_unity(&read, &places, None, signal.clone()).await?;
                         }
                     }
-                    // Read last, with all Kumi does to it done.
-                    let print = self.best_print(&name_now, signal.clone()).await.ok().flatten();
-                    *r.best_kept.borrow_mut() = Some(KeptBest { name: name_now.clone(), print });
-                    if let LastBest::Stays(last, why) = &last {
-                        *self.beside.borrow_mut() = Some(last_best_beside(last, why, &name_new));
-                    }
-                    if waits {
-                        r.tell(if muted { best_waits_muted(&name_new, slot) } else { best_plays_beside(&name_new, slot) }, None);
-                    }
-                    // (the name it was given, which the goal says: an older best may hold the plain one)
-                    Ok(name_new)
+                    Ok((name_new, identity, muted))
                 })
                 .await;
-            r.best_steps.borrow_mut().extend(steps);
-            result
+            let (mut kept, identity, muted) = match staged {
+                Ok(best) => best,
+                Err(error) => {
+                    if !requested_copy {
+                        return Err(error);
+                    }
+                    let check = format!("Check for a copy of “{slot}” in Live before saving. It may play alongside the original.");
+                    if signal.is_cancelled() {
+                        r.tell(&check, None);
+                    }
+                    return Err(observation(format!("{error} {check}")));
+                }
+            };
+            // Verify both tracks after staging. Never risk the earlier take if
+            // another edit raced the copy or this bridge lost the new track.
+            let old = r.best_kept.borrow().clone();
+            let mut last = match &old {
+                None => LastBest::Free,
+                Some(old) if old.name == kept => LastBest::Gone,
+                Some(old) => self
+                    .check_best(old, r.cleanup())
+                    .await
+                    .unwrap_or_else(|_| LastBest::Stays(old.name.clone(), "Kumi couldn't check it again".into())),
+            };
+            let printed = self.best_print(&kept, r.cleanup()).await;
+            if matches!(printed, Ok(None)) {
+                return Err(observation("The new best is gone or renamed. Check the candidates in Live."));
+            }
+            let print = printed.ok().flatten();
+            // Setting the winning knobs can change devices. It cannot edit clips or mixer levels.
+            if staged_print
+                .as_ref()
+                .zip(print.as_ref())
+                .is_some_and(|(before, now)| before["clips"] != now["clips"] || before["mixer"] != now["mixer"])
+            {
+                return Err(observation("The new best changed in Live. Check the copies before continuing."));
+            }
+            // Keep the undo records if confirmation fails. The producer may
+            // need to inspect the copy before deciding what to take back.
+            self.confirm_best(&kept, &identity).await?;
+            let previous = r.best_steps.take();
+            if let Some(KeptBest { name: old_name, .. }) = old {
+                if matches!(last, LastBest::Free) {
+                    if print.is_none() || !self.undo_best(&previous).await {
+                        last = LastBest::Stays(old_name, "Live couldn't safely remove the earlier copy".into());
+                    } else if kept != name && self.rename_best(&kept, &identity, name, &mut steps).await {
+                        kept = name.to_owned();
+                    }
+                }
+                r.history.forget(&previous);
+                *r.best_kept.borrow_mut() = None;
+                self.confirm_best(&kept, &identity).await?;
+            }
+            *r.best_kept.borrow_mut() = Some(KeptBest { name: kept.clone(), identity, print });
+            *r.best_steps.borrow_mut() = steps;
+            if let LastBest::Stays(last, why) = &last {
+                *self.beside.borrow_mut() = Some(last_best_beside(last, why, &kept));
+            }
+            if waits {
+                r.tell(if muted { best_waits_muted(&kept, slot) } else { best_plays_beside(&kept, slot) }, None);
+            }
+            Ok(kept)
         }
         .await;
         match result {
@@ -1004,7 +1144,7 @@ impl GoalRig for Goal {
     }
     async fn tidy(&self, top: &[String], given: Signal) -> Result<Vec<String>, RuntimeError> {
         self.check_stopped().await?;
-        self.tidied.set(true);
+        self.will_tidy();
         let tidy = LiveTidy { render: &self.render, signal: self.signal(given), tracks: RefCell::new(vec![]) };
         let slots = self.slots.borrow().iter().map(|slot| slot.name.clone()).collect();
         Ok(kumi_agent::core::goal_rig::tidy(&tidy, slots, top).await)
@@ -1093,44 +1233,49 @@ fn couldnt_put_back(names: &str, error: &RuntimeError) -> String {
     format!("Kumi couldn't put {names} back as the goal found it ({}): check its knobs.", error.to_string().trim_end_matches('.'))
 }
 
+fn unique_track<'a>(tracks: &'a [JsonObject], name: &str) -> Option<&'a JsonObject> {
+    let mut named = tracks.iter().filter(|row| row.get("name").and_then(Value::as_str) == Some(name));
+    let track = named.next()?;
+    named.next().is_none().then_some(track)
+}
+
 /// A finished goal's candidates tidied in Live: each found again by its name in the Set's tracks as they are now, a
 /// candidate the model made (its Structure change) taken back.
 struct LiveTidy<'a> {
     render: &'a LiveRenderer,
     signal: Signal,
-    /// The Set's tracks as tidying began: where a slot is found when a later read fails.
+    /// A fresh read must still identify the same candidate after earlier removals.
     tracks: RefCell<Vec<JsonObject>>,
 }
 
 #[async_trait(?Send)]
 impl GoalDaw for LiveTidy<'_> {
     async fn track_names(&self) -> Option<Vec<String>> {
-        let tracks = self.render.rows("track", json!({"fields":["name"]}), self.signal.clone()).await.ok()?;
+        let tracks = self.render.rows("track", json!({"fields":["name","objectIdentity"]}), self.signal.clone()).await.ok()?;
         let names = tracks.iter().filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_owned)).collect();
         *self.tracks.borrow_mut() = tracks;
         Some(names)
     }
     async fn track_of(&self, slot: &str) -> Option<String> {
-        let fresh = match self.render.rows("track", json!({"fields":["name"]}), self.signal.clone()).await {
-            Ok(fresh) => fresh,
-            Err(_) => self.tracks.borrow().clone(),
-        };
-        fresh
-            .iter()
-            .find(|row| row.get("name").and_then(Value::as_str) == Some(slot))
-            .and_then(|row| row.get("ref"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+        let fresh = self.render.rows("track", json!({"fields":["name","objectIdentity"]}), self.signal.clone()).await.ok()?;
+        let before = self.tracks.borrow();
+        let original = unique_track(&before, slot)?;
+        let now = unique_track(&fresh, slot)?;
+        if object_identity(original).is_empty() || object_identity(original) != object_identity(now) {
+            return None;
+        }
+        now.get("ref")?.as_str().map(str::to_owned)
     }
-    async fn mute(&self, track: &str) {
-        let _ = self.render.step("set_mixer", json!({"trackRef":track,"mute":true}), self.signal.clone()).await;
+    async fn mute(&self, track: &str) -> bool {
+        self.render.step("set_mixer", json!({"trackRef":track,"mute":true}), self.signal.clone()).await.is_ok()
     }
     fn made_by_kumi(&self, slot: &str) -> Option<String> {
+        let identity = object_identity(unique_track(&self.tracks.borrow(), slot)?);
         self.render.history.entries.borrow().values().rev().find_map(|entry| {
             let entry = entry.borrow();
             (entry.tool.as_deref() == Some("add_tracks_and_scenes")
                 && entry.record.state == ChangeState::Applied
-                && entry.record.title.contains(&format!("“{slot}”")))
+                && entry.created_track.as_ref() == Some(&identity))
             .then(|| entry.record.id.clone())
         })
     }

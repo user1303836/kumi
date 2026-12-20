@@ -11,53 +11,60 @@ pub struct Event {
     pub event: Option<String>,
     pub id: Option<String>,
 }
-/// Incremental eventsource parsing. A final event without a blank line is deliberately not flushed.
+/// Shared framing for provider SSE and the local-model normalizer in front of it.
 #[derive(Default)]
-pub struct SseParser {
+pub(crate) struct Lines {
     line: Vec<u8>,
     skip_lf: bool,
     started: bool,
+}
+impl Lines {
+    pub(crate) fn next(&mut self, bytes: &mut &[u8]) -> Option<String> {
+        if bytes.is_empty() {
+            return None;
+        }
+        // CR ends a line immediately. Its LF may arrive in a later read.
+        if std::mem::take(&mut self.skip_lf) && bytes[0] == b'\n' {
+            *bytes = &bytes[1..];
+        }
+        let Some(end) = memchr::memchr2(b'\r', b'\n', bytes) else {
+            self.line.extend_from_slice(bytes);
+            *bytes = &[];
+            return None;
+        };
+        self.line.extend_from_slice(&bytes[..end]);
+        self.skip_lf = bytes[end] == b'\r';
+        *bytes = &bytes[end + 1..];
+        Some(self.take())
+    }
+
+    pub(crate) fn take(&mut self) -> String {
+        let mut text =
+            String::from_utf8(std::mem::take(&mut self.line)).unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+        if !std::mem::replace(&mut self.started, true) && text.starts_with('\u{feff}') {
+            text.remove(0);
+        }
+        text
+    }
+}
+
+/// Incremental eventsource parsing. A final event without a blank line is deliberately not flushed.
+#[derive(Default)]
+pub struct SseParser {
+    lines: Lines,
     data: Vec<String>,
     event: Option<String>,
     id: Option<String>,
 }
 impl SseParser {
-    pub fn push(&mut self, bytes: &[u8]) -> Vec<Event> {
+    pub fn push(&mut self, mut bytes: &[u8]) -> Vec<Event> {
         let mut events = Vec::new();
-        let mut at = 0;
-        while at < bytes.len() {
-            if self.skip_lf {
-                self.skip_lf = false;
-                self.finish_line(&mut events);
-                if bytes[at] == b'\n' {
-                    at += 1;
-                    continue;
-                }
-            }
-            // A line's bytes are taken in one piece, up to the next line end: a token's event is a few dozen bytes
-            // and an answer is thousands of them.
-            let Some(end) = memchr::memchr2(b'\r', b'\n', &bytes[at..]) else {
-                self.line.extend_from_slice(&bytes[at..]);
-                break;
-            };
-            self.line.extend_from_slice(&bytes[at..at + end]);
-            match bytes[at + end] {
-                b'\r' => self.skip_lf = true,
-                _ => self.finish_line(&mut events),
-            }
-            at += end + 1;
+        while let Some(line) = self.lines.next(&mut bytes) {
+            self.finish_line(&line, &mut events);
         }
         events
     }
-    fn finish_line(&mut self, events: &mut Vec<Event>) {
-        let bytes = std::mem::take(&mut self.line);
-        let text = String::from_utf8_lossy(&bytes);
-        let text = if !self.started {
-            self.started = true;
-            text.strip_prefix('\u{feff}').unwrap_or(&text)
-        } else {
-            &text
-        };
+    fn finish_line(&mut self, text: &str, events: &mut Vec<Event>) {
         if text.is_empty() {
             if !self.data.is_empty() {
                 events.push(Event { data: self.data.join("\n"), event: self.event.take(), id: self.id.take() });
@@ -100,17 +107,19 @@ pub fn safe_json(text: &str) -> Result<Value, LanguageModelError> {
     Ok(value)
 }
 pub fn json_stream(body: ByteStream) -> impl Stream<Item = Result<Value, LanguageModelError>> {
-    futures::stream::unfold((body, SseParser::default(), VecDeque::new()), |(mut body, mut parser, mut pending)| async move {
+    futures::stream::unfold((Some(body), SseParser::default(), VecDeque::new()), |(mut body, mut parser, mut pending)| async move {
         loop {
             if let Some(next) = pending.pop_front() {
                 return Some((next, (body, parser, pending)));
             }
-            match body.next().await {
+            match body.as_mut()?.next().await {
                 Some(Ok(bytes)) => {
                     for event in parser.push(&bytes) {
-                        if event.data != "[DONE]" {
-                            pending.push_back(safe_json(&event.data));
+                        if event.data.trim() == "[DONE]" {
+                            body = None;
+                            break;
                         }
+                        pending.push_back(safe_json(&event.data));
                     }
                 }
                 Some(Err(error)) => return Some((Err(error), (body, parser, pending))),

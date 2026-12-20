@@ -130,6 +130,13 @@ impl McpEndpoint for Fixture {
                 expected["args"]["fields"] = actual["args"]["fields"].clone();
             }
         }
+        if name == "live_discover"
+            && actual["args"]["kind"] == "track"
+            && expected["args"]["fields"] == json!(["ref", "name", "color"])
+            && actual["args"]["fields"] == json!(["ref", "name", "color", "objectIdentity"])
+        {
+            expected["args"]["fields"] = actual["args"]["fields"].clone();
+        }
         // Goals now read the immutable product name and enabled state before reusing a limiter, and each device's identity, to
         // find it again however the chain moves (#399).
         // Adapt only that exact read projection; keep the frozen oracle's data, mutations and
@@ -462,13 +469,39 @@ fn a_best_kept_beside_an_older_one_is_told_by_the_name_it_was_given() {
     on_a_paused_clock(async {
         let folder = tempfile::tempdir().unwrap();
         let mut case = goal_case(folder.path(), "held-goal-cache-settle-best", "goal-nam");
-        // The read that names the copy, two calls after the duplicate is asked for.
+        // This synthetic variant has a previous best from the outset, not a
+        // second insertion racing the duplicate. Carry its identity, the shifted
+        // render track and the new name through the reads up to confirmation.
         let duplicate = case["calls"].as_array().unwrap().iter().position(|call| call["args"]["action"] == "duplicate-track").unwrap();
-        let reply = &mut case["responses"][duplicate + 2]["reply"];
-        reply["structuredContent"]["items"].as_array_mut().unwrap().push(json!({"ref":"7:track:9","parentRef":"7:set:song","name":BEST}));
-        reply["content"][0]["text"] = json!(stringify(&reply["structuredContent"]));
+        for offset in [-9, -1, 2, 7, 8, 14] {
+            let i = duplicate.checked_add_signed(offset).unwrap();
+            assert_eq!(case["calls"][i]["args"]["kind"], "track");
+            case["calls"][i]["args"]["fields"] = json!(["ref", "name", "color", "objectIdentity"]);
+            let reply = &mut case["responses"][i]["reply"];
+            let tracks = reply["structuredContent"]["items"].as_array_mut().unwrap();
+            for (at, track) in tracks.iter_mut().enumerate() {
+                track["objectIdentity"] = json!(match (offset, at) {
+                    // Match the identities from the earlier arm reads in Fixture::answer.
+                    (-9 | -1, 3) | (_, 4) => "live:7:track:3".into(),
+                    (_, 3) => "live:copy".into(),
+                    _ => format!("live:7:track:{at}"),
+                });
+                if track["name"] == BEST {
+                    track["name"] = json!(format!("{BEST} 2"));
+                }
+            }
+            tracks.push(json!({"ref":format!("7:track:{}",tracks.len()),"parentRef":"7:set:song","name":BEST,"objectIdentity":"live:old"}));
+            reply["content"][0]["text"] = json!(stringify(&reply["structuredContent"]));
+        }
+        // Kumi verifies the renamed copy before changing its mixer. Move only
+        // that look earlier in this synthetic case, keeping both mixer calls.
+        assert_eq!(case["calls"][duplicate + 5]["name"], "live_mixer_preview");
+        assert_eq!(case["calls"][duplicate + 6]["name"], "live_mixer_apply");
+        for part in ["calls", "responses"] {
+            case[part].as_array_mut().unwrap()[duplicate + 5..=duplicate + 7].rotate_right(1);
+        }
         let bench = Bench::new(&case, "goal-nam", folder.path()).await;
-        // (the name the rename is sent, which a uuid makes its own)
+        // Check the actual name Kumi asked Live to assign.
         let renamed = Rc::new(RefCell::new(String::new()));
         let kept = renamed.clone();
         *bench.endpoint.on_call.borrow_mut() = Some(Box::new(move |actual, expected| {
@@ -482,7 +515,7 @@ fn a_best_kept_beside_an_older_one_is_told_by_the_name_it_was_given() {
         for op in case["operations"].as_array().unwrap() {
             let value = bench.run(&mut goal, op, Signal::new()).await.unwrap();
             if op["type"] == "keep" {
-                assert!(!renamed.borrow().is_empty(), "the copy got a name of its own");
+                assert!(!renamed.borrow().is_empty(), "the copy needed its own name, got {value}");
                 assert_eq!(value.as_str().unwrap(), *renamed.borrow());
                 return;
             }

@@ -420,6 +420,35 @@ fn export_then_import_shows_the_same_words_and_carries_on_with_any_model() {
     }
 }
 
+#[test]
+fn reused_provider_ids_still_pair_each_exported_result_with_its_own_step() {
+    let mut conversation = conversation();
+    let call = |id: &str, name: &str| json!({"type":"tool-call","toolCallId":id,"toolName":name,"input":{}});
+    let result = |id: &str, text: &str| json!({"type":"tool-result","toolCallId":id,"output":{"type":"text","value":text}});
+    conversation.checkpoint.messages = vec![
+        json!({"role":"user","content":"Read the routing"}),
+        json!({"role":"assistant","content":[call("one","remember"),call("two","read_clips")]}),
+        json!({"role":"tool","content":[result("one","private note"),result("two","clips here")]}),
+        json!({"role":"assistant","content":[call("one","read_devices"),call("two","read_tracks")]}),
+        json!({"role":"tool","content":[result("two","tracks here"),result("one","devices here")]}),
+        json!({"role":"assistant","content":[call("one","read_notes"),call("two","read_routes")]}),
+        json!({"role":"tool","content":[result("two","routes here"),result("one","notes here")]}),
+    ];
+    let source =
+        Source { id: "k3x9a1b2", conversation: &conversation, title: "Read it", place: None, words: ("Live", "Set"), created: NOW - 100 };
+    let full = options(true);
+    let saved = json(&source, &full);
+    let doc: Value = serde_json::from_str(&saved).unwrap();
+    assert_paired(doc["messages"].as_array().unwrap());
+    assert_paired(&import(&saved, NOW, "kumi").unwrap().conversation.checkpoint.messages);
+    for output in [saved, markdown(&source, &full), html(&source, &full)] {
+        assert!(!output.contains("private note"));
+        for what in ["clips", "tracks", "devices", "routes", "notes"] {
+            assert_eq!(output.matches(&format!("{what} here")).count(), 1, "{what}");
+        }
+    }
+}
+
 /// Each call answered right after its message, once, and every result answering a call.
 fn assert_paired(messages: &[Value]) {
     let mut open: Vec<String> = Vec::new();
@@ -488,6 +517,11 @@ fn an_import_hides_nothing_from_the_transcript_and_passes_nothing_off_as_kumis()
         assert!(!text.contains(gone), "{gone} came in:\n{text}");
     }
     assert_eq!(imported.id, None, "an id Kumi can't use");
+    for place in ["unsaved", "imported"] {
+        let mut original = file.clone();
+        original["id"] = json!(place);
+        assert_eq!(import(&original.to_string(), NOW, "kumi").unwrap().id, None, "a place is not a conversation ID");
+    }
     let changes = imported.conversation.changes.as_ref().unwrap();
     assert_eq!(changes.len(), 1, "a change that isn't one goes");
     assert_eq!(changes[0].title, "Bad [2J title");
@@ -536,6 +570,11 @@ fn file_names_carry_the_title_and_the_id() {
         "kumi-one-two-three-four-five-six-seven-eight-k3x9a1b2.json"
     );
     assert_eq!(file_name("../../etc/passwd", "../x", Format::Markdown), "kumi-etc-passwd-x.md");
+    let exact = "a".repeat(40);
+    assert_eq!(file_name(&exact, "mx123abc", Format::Json), format!("kumi-{exact}-mx123abc.json"));
+    for title in ["Größer Café", "Gro\u{308}ßer Cafe\u{301}"] {
+        assert_eq!(file_name(title, "mx123abc", Format::Markdown), "kumi-grosser-cafe-mx123abc.md");
+    }
 }
 
 #[test]
@@ -715,6 +754,10 @@ fn markdown_runs_no_markup_and_loads_no_picture_whatever_the_words_try() {
         markdown(&source, &options(false))
     };
     let tricky = SavedConversation { checkpoint: KernelCheckpoint { version: 1, messages, origin: None, tools: None }, ..answer("") };
+    let sections = markdown_of(&answer("# Signal flow\n\n## Routing\n\n### Sends\n\n##### Returns\n\n#keep\n\n~~~\n## Code\n~~~"));
+    for line in ["### Signal flow", "#### Routing", "##### Sends", "###### Returns", "#keep", "## Code"] {
+        assert!(sections.lines().any(|s| s == line), "missing {line:?} in {sections}");
+    }
     let out = markdown_of(&tricky);
     for line in outside_fences(&out) {
         assert!(!line.contains('<') && !line.contains("!["), "{line:?} runs or loads outside a fence:\n{out}");

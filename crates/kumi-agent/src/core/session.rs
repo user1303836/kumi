@@ -1035,14 +1035,26 @@ impl Session {
             Err(RuntimeError::plain("Operation cancelled"))
         }
     }
-    fn enqueue(&self, work: impl Future<Output = Result<(), RuntimeError>> + 'static) {
+    fn enqueue(&self, what: &'static str, work: impl Future<Output = Result<(), RuntimeError>> + 'static) {
         let previous = self.0.saving.borrow().clone();
         let (tx, rx) = oneshot::channel();
         *self.0.saving.borrow_mut() = async { rx.await.unwrap_or(Ok(())) }.boxed_local().shared();
+        let owner = Rc::downgrade(&self.0);
         tokio::task::spawn_local(async move {
-            let _ = previous.await;
-            let _ = work.await;
-            let _ = tx.send(Ok(()));
+            let previous = previous.await;
+            let mut result = work.await.map_err(|_| RuntimeError::plain(format!(
+                "Kumi couldn't save {what}. Keep a copy of important replies. Check free space, folder permissions and the size of the exchange."
+            )));
+            if let Some(owner) = owner.upgrade() {
+                if owner.state.borrow().state == TurnState::Closed {
+                    // Notices no longer reach the terminal. Carry the first failure through
+                    // the rest of the queue so close can report it after cleanup.
+                    result = previous.and(result);
+                } else if let Err(error) = &result {
+                    Session(owner).notice(error.message());
+                }
+            }
+            let _ = tx.send(result);
         });
     }
     async fn bounded<T: 'static>(&self, work: impl Future<Output = Result<T, RuntimeError>> + 'static) -> Result<T, RuntimeError> {
@@ -2313,7 +2325,7 @@ impl Session {
             (s.place.clone(), s.conversation_id.clone(), s.copied_from.is_some())
         };
         if let (Some(store), Some(place), false) = (self.0.options.conversations.clone(), place, copy) {
-            self.enqueue(async move { store.set_current(&place, &id).await });
+            self.enqueue("the conversation selection", async move { store.set_current(&place, &id).await });
         }
     }
     fn save_conversation(&self, turn: bool) {
@@ -2362,7 +2374,7 @@ impl Session {
         };
         if let (Some(store), Some(place)) = (self.0.options.conversations.clone(), place) {
             let log = self.0.options.log.clone();
-            self.enqueue(async move {
+            self.enqueue("the latest conversation", async move {
                 let kept = if name.is_some() || from.is_some() {
                     store.create(&place, &id, &conversation, name.as_deref(), from.as_deref()).await
                 } else {
@@ -2541,7 +2553,7 @@ impl Session {
                 self.0.state.borrow_mut().noted = Some(noted);
                 let (store, daw) = (store.clone(), self.0.options.profile.id.unwrap_or(DawId::Ableton));
                 let (place, name) = (project.id.clone(), project.name.clone());
-                self.enqueue(async move { store.note_place(&place, daw, &name).await });
+                self.enqueue("the project name", async move { store.note_place(&place, daw, &name).await });
             }
         }
         if snapshot.project.is_some() && self.0.notes.is_some() {
@@ -2576,7 +2588,7 @@ impl Session {
                     log.moved(&to);
                 }
                 let unsaved = self.unsaved();
-                self.enqueue(async move { store.move_conversation(&id, unsaved, &to).await });
+                self.enqueue("the conversation in the new project", async move { store.move_conversation(&id, unsaved, &to).await });
             }
             // Its goal goes with it, so the next new Set doesn't find it.
             if let Some(project) = &snapshot.project {
@@ -3223,7 +3235,7 @@ impl Session {
                     };
                     this.drop_wanted();
                     if let (Some(store), Some(place)) = (this.0.options.conversations.clone(), place) {
-                        this.enqueue(async move { store.fresh(&place).await });
+                        this.enqueue("the new conversation selection", async move { store.fresh(&place).await });
                     }
                     if integrated {
                         this.observe(&op, None, false).await?;
@@ -4338,7 +4350,7 @@ impl Session {
                 l.drafts.close().await;
             }
             let saving = this.0.saving.borrow().clone();
-            let _ = this.bounded(saving).await;
+            let saved = this.bounded(saving).await;
             // Its log is all on the disk before another Kumi may take the conversation up.
             if let Some(log) = this.0.options.log.clone() {
                 let _ = this
@@ -4364,7 +4376,7 @@ impl Session {
                 })
                 .await;
             let result = this.drop_resources().await;
-            let _ = tx.send(result);
+            let _ = tx.send(saved.and(result));
         });
         closing.await
     }
@@ -4383,6 +4395,47 @@ impl Session {
 #[cfg(test)]
 mod audio_notice_tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_save_is_visible_and_doesnt_prevent_the_next_save() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let notices = Rc::new(RefCell::new(Vec::new()));
+                let received = notices.clone();
+                let session = create_session(SessionOptions::new(
+                    Rc::new(|_| panic!("no model needed")),
+                    Box::new(|_| panic!("no DAW needed")),
+                    Rc::new(move |event| {
+                        if let SessionEvent::Notice { message } = event {
+                            received.borrow_mut().push(message);
+                        }
+                    }),
+                ))
+                .unwrap();
+                session.enqueue("the latest conversation", async { Err(RuntimeError::plain("private path /missing")) });
+                let written = session.0.saving.borrow().clone();
+                assert!(written.await.is_err());
+                assert_eq!(notices.borrow().len(), 1);
+                assert!(!notices.borrow()[0].contains("/missing"));
+                session.enqueue("the latest conversation", async { Ok(()) });
+                let written = session.0.saving.borrow().clone();
+                assert!(written.await.is_ok());
+                // The user closes while the next save is pending. Closed sessions drop notices.
+                let (send, wait) = oneshot::channel();
+                session.enqueue("the latest conversation", async {
+                    let _ = wait.await;
+                    Err(RuntimeError::plain("private path /missing"))
+                });
+                session.enqueue("the project name", async { Ok(()) });
+                let mut closing = std::pin::pin!(session.close());
+                assert!(futures::poll!(&mut closing).is_pending());
+                send.send(()).unwrap();
+                let failure = closing.await.unwrap_err().message();
+                assert!(failure.contains("conversation") && !failure.contains("/missing"), "{failure}");
+                assert_eq!(notices.borrow().len(), 1);
+            })
+            .await;
+    }
 
     #[test]
     fn audio_notice_callbacks_do_not_retain_the_session() {

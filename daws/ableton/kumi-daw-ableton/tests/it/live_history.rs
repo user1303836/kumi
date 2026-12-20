@@ -232,6 +232,13 @@ async fn a_sessions_history_keeps_at_most_its_cap_however_changes_come_in() {
             let members = history.entries.borrow()[&group].borrow().members.clone().unwrap();
             assert_eq!(members.len(), MAX_ENTRIES - 1);
             assert!(members.iter().all(|id| history.entries.borrow().contains_key(id)), "each member is kept");
+            // A take rewrite needs two confirmed undos. A trimmed member must
+            // never count as one, even if the other is eventually undone.
+            let restored = Rc::new(std::cell::Cell::new(0));
+            let notify = restored.clone();
+            history.watch_undo(&[&members[0], &members[4]], move |_| notify.set(notify.get()+10));
+            let notify = restored.clone();
+            history.watch_undo(&[&members[5], &members[6]], move |_| notify.set(notify.get()+1));
             // One by one past the cap: each brings it back down, the group's first members going.
             for n in MAX_ENTRIES + 100..MAX_ENTRIES + 103 {
                 history.remember(record(n), format!("t{n}"), None);
@@ -239,6 +246,7 @@ async fn a_sessions_history_keeps_at_most_its_cap_however_changes_come_in() {
             assert_eq!(history.entries.borrow().len(), MAX_ENTRIES);
             // The group's undo takes back the members Kumi keeps, and says only Live's own undo has the first steps.
             let undone = history.undo(&group, Signal::new(), false).await.unwrap();
+            assert_eq!(restored.get(), 1);
             assert_eq!(
                 (undone.text.as_str(), undone.is_error),
                 ("Kumi took back 19,996 of its 20,100 changes; the first 104 are past the 20,000 changes Kumi keeps, so only Live's own undo (Cmd-Z in Live) can take them back.", true)

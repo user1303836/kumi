@@ -326,7 +326,7 @@ impl Set {
                 .iter()
                 .enumerate()
                 .map(|(index, track)| {
-                    json!({"ref":format!("7:track:{index}"),"parentRef":"7:set:song","name":track.name,"color":0,"armed":track.armed,"isFrozen":false})
+                    json!({"ref":format!("7:track:{index}"),"parentRef":"7:set:song","name":track.name,"objectIdentity":track.id.to_string(),"color":0,"armed":track.armed,"isFrozen":false})
                 })
                 .collect(),
             "device" => tracks[at[0]]
@@ -424,7 +424,8 @@ impl Set {
                     let new = Track::new(name, &[]);
                     made.push(new.id);
                     tracks.insert(at, new);
-                    created.push(json!({"kind":"track","ref":format!("7:track:{at}"),"name":name}));
+                    created
+                        .push(json!({"kind":"track","ref":format!("7:track:{at}"),"name":name,"objectIdentity":tracks[at].id.to_string()}));
                 }
                 self.undos.borrow_mut().insert(transaction, Undo::Remove(made));
                 answer["created"] = json!(created);
@@ -442,6 +443,7 @@ impl Set {
                 for device in &mut copy.devices {
                     device.identity = next_identity();
                 }
+                answer["result"] = json!({"ref":format!("7:track:{}",at+1),"objectIdentity":copy.id.to_string(),"name":copy.name});
                 self.undos.borrow_mut().insert(transaction, Undo::Remove(vec![copy.id]));
                 tracks.insert(at + 1, copy);
             }
@@ -1080,6 +1082,7 @@ fn tidying_takes_back_only_the_track_the_model_added() {
     on_a_paused_clock(async {
         let live = Live::new(&[("Keep", &["Synth"]), ("Copied", &["Synth"])]).await;
         live.change("add_tracks_and_scenes", json!({"tracks":[{"name":"Made","kind":"midi"}],"scenes":[]})).await;
+        live.change("add_tracks_and_scenes", json!({"tracks":[{"name":"My “Copied” strings","kind":"midi"}],"scenes":[]})).await;
         let goal = live.goal(&["Keep", "Made", "Copied"]).await;
         live.change("change_structure", json!({"action":"duplicate-track","ref":"7:track:1"})).await;
         let titles: Vec<String> = live.history.entries.borrow().values().map(|entry| entry.borrow().record.title.clone()).collect();
@@ -1091,6 +1094,7 @@ fn tidying_takes_back_only_the_track_the_model_added() {
 
         assert!(!live.set.has_track("Made"), "the model's own track went");
         assert!(live.set.has_track("Copied copy"), "the duplicate wasn't taken back");
+        assert!(live.set.has_track("My “Copied” strings"), "a title containing a candidate's name doesn't own that candidate");
         assert!(live.set.muted("Copied"));
         assert_eq!(said, ["“Copied” stays, muted."]);
         assert!(live.set.muted("Keep"), "the top one, for an A/B");
@@ -1164,9 +1168,10 @@ fn a_finished_goals_best_plays() {
         let goal = live.goal(&["Candidate"]).await;
         let slot = slot_named(&goal, "Candidate");
         goal.close().await.unwrap();
-        goal.tidy(&["Candidate".to_owned()], Signal::new()).await.unwrap();
-
+        goal.will_tidy();
         keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
+        assert!(!live.set.muted("Candidate"));
+        goal.tidy(&["Candidate".to_owned()], Signal::new()).await.unwrap();
 
         assert!(live.set.muted("Candidate"));
         assert!(!live.set.muted(BEST));
@@ -1190,6 +1195,283 @@ fn a_best_as_kumi_kept_it_is_replaced() {
         assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.8);
         assert_eq!(live.set.tracks.borrow().iter().filter(|track| track.name.starts_with(BEST)).count(), 1);
         assert_eq!(goal.kept_only(), None);
+    });
+}
+
+#[test]
+fn a_failed_replacement_keeps_the_last_best_and_warns_if_a_copy_was_made() {
+    for stage in ["live_track_structure_preview", "live_object_rename_preview"] {
+        on_a_paused_clock(async {
+            let live = Live::new(&[("Candidate", &["Synth"])]).await;
+            let goal = live.goal(&["Candidate"]).await;
+            let slot = slot_named(&goal, "Candidate");
+            goal.close().await.unwrap();
+            keep(&goal, &slot, &[("Synth", "Tone", 0.7)]).await;
+            let set = Rc::downgrade(&live.set);
+            let failed = Cell::new(false);
+            *live.set.on_call.borrow_mut() = Some(Box::new(move |name, _| {
+                if name == stage {
+                    failed.set(true);
+                    return Err(RuntimeError::plain("Live didn't answer."));
+                }
+                // The producer can add a clip after the last content read but
+                // before undo. A matching ID no longer proves the copy disposable.
+                if failed.get() && name == "live_discover" {
+                    let set = set.upgrade().unwrap();
+                    if let Some(copy) = set.tracks.borrow_mut().iter_mut().find(|t| t.name == "Candidate copy") {
+                        copy.clips.push("new recording".into());
+                    };
+                }
+                Ok(())
+            }));
+            let why = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
+            assert!(!why.starts_with(BEST), "{stage}: {why}");
+            let copied = stage == "live_object_rename_preview";
+            let expected = if copied { 3 } else { 2 };
+            assert_eq!(live.set.tracks.borrow().len(), expected, "{stage}");
+            if copied {
+                assert!(why.contains("Check"), "{why}");
+                assert!(live.set.has_track("Candidate copy"));
+                live.set.tracks.borrow_mut()[1].clips.push("producer edit".into());
+            }
+            assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.7, "{stage}");
+            assert!(live.set.muted(BEST));
+            *live.set.on_call.borrow_mut() = None;
+            let best = keep(&goal, &slot, &[("Synth", "Tone", 0.9)]).await;
+            assert_eq!(best, BEST, "{stage}");
+            assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.9);
+            assert_eq!(live.set.tracks.borrow().len(), expected, "{stage}");
+            if copied {
+                assert!(live.set.tracks.borrow().iter().any(|t| t.clips.iter().any(|c| c == "producer edit")));
+            }
+        });
+    }
+}
+
+#[test]
+fn the_original_is_restored_after_live_refuses_a_later_device() {
+    on_a_paused_clock(async {
+        let live = Live::new(&[("Candidate", &["Synth", "Filter"])]).await;
+        let goal = live.goal(&["Candidate"]).await;
+        let slot = slot_named(&goal, "Candidate");
+        goal.close().await.unwrap();
+        *live.set.on_call.borrow_mut() = Some(Box::new(move |name, args| {
+            if name == "live_device_parameter_preview" && text(&args["deviceRef"]).ends_with(":d1") {
+                return Err(RuntimeError::plain("Filter refused a change."));
+            }
+            Ok(())
+        }));
+        let why = keep(&goal, &slot, &[("Synth", "Tone", 0.7), ("Filter", "Drive", 0.9)]).await;
+        assert!(!why.starts_with(BEST), "{why}");
+        *live.set.on_call.borrow_mut() = None;
+        let said = goal.put_back(Signal::new()).await;
+        assert_eq!(live.set.knob("Candidate", "Synth", "Tone"), 0.5, "{said:?}");
+        assert_eq!(live.set.knob("Candidate", "Filter", "Drive"), 0.2);
+    });
+}
+
+// Live retires an older copy's positional undo if the new duplicate
+// displaced it. Never unmute or rename that earlier take before trying.
+#[test]
+fn a_displaced_best_stays_muted_and_is_reported_when_live_refuses_its_undo() {
+    on_a_paused_clock(async {
+        let live = Live::new(&[("Candidate", &["Synth"])]).await;
+        let goal = live.goal(&["Candidate"]).await;
+        let slot = slot_named(&goal, "Candidate");
+        goal.close().await.unwrap();
+        keep(&goal, &slot, &[("Synth", "Tone", 0.7)]).await;
+        let set = Rc::downgrade(&live.set);
+        *live.set.on_call.borrow_mut() = Some(Box::new(move |name, args| {
+            if name == "live_undo"
+                && matches!(set.upgrade().unwrap().undos.borrow().get(text(&args["transactionId"])), Some(Undo::Remove(_)))
+            {
+                return Err(RuntimeError::plain("The duplicate has moved."));
+            }
+            Ok(())
+        }));
+        let newer = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
+        assert_ne!(newer, BEST);
+        assert!(live.set.muted(BEST));
+        assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.7);
+        assert_eq!(live.set.knob(&newer, "Synth", "Tone"), 0.8);
+        let said = goal.kept_only().unwrap();
+        assert!(said.contains("safely remove") && said.contains(&newer) && said.contains("Both may play"), "{said}");
+    });
+}
+
+#[test]
+fn a_copy_without_its_limiter_or_the_winning_knob_doesnt_retire_the_previous_take() {
+    for limiter in [true, false] {
+        on_a_paused_clock(async {
+            let live = Live::new(&[("Candidate", &["Synth"])]).await;
+            let goal = live.goal(&["Candidate"]).await;
+            let slot = slot_named(&goal, "Candidate");
+            goal.close().await.unwrap();
+            keep(&goal, &slot, &[("Synth", "Tone", 0.7)]).await;
+            let set = Rc::downgrade(&live.set);
+            let hide = Cell::new(true);
+            *live.set.on_call.borrow_mut() = Some(Box::new(move |name, args| {
+                if name == "live_discover" && args["kind"] == "device" && args["parent"] == "7:track:1" && hide.replace(false) {
+                    let set = set.upgrade().unwrap();
+                    let mut tracks = set.tracks.borrow_mut();
+                    if limiter {
+                        tracks[1].devices.pop();
+                    } else {
+                        tracks[1].devices[0].knobs.retain(|(name, _)| name != "Tone");
+                    }
+                }
+                Ok(())
+            }));
+            let why = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
+            assert_eq!(live.set.tracks.borrow().len(), 3, "{why}");
+            assert!(!why.starts_with(BEST) && why.contains("Check"), "{why}");
+            assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.7);
+        });
+    }
+}
+
+#[test]
+fn an_edited_copy_survives_a_failed_confirmation_even_with_its_original_identity() {
+    for edit in ["early rename", "rename", "lost reply", "clip alone"] {
+        on_a_paused_clock(async {
+            let live = Live::new(&[("Candidate", &["Synth"])]).await;
+            let goal = live.goal(&["Candidate"]).await;
+            let slot = slot_named(&goal, "Candidate");
+            goal.close().await.unwrap();
+            keep(&goal, &slot, &[("Synth", "Tone", 0.7)]).await;
+            let set = Rc::downgrade(&live.set);
+            *live.set.on_call.borrow_mut() = Some(Box::new(move |name, args| {
+                if name == "live_discover" && args["kind"] == "track" {
+                    let set = set.upgrade().unwrap();
+                    let mut tracks = set.tracks.borrow_mut();
+                    if let Some(copy) = tracks.iter_mut().find(|t| {
+                        if edit == "early rename" {
+                            t.name == "Candidate copy"
+                        } else {
+                            t.name.starts_with(BEST) && t.name != BEST && t.muted
+                        }
+                    }) {
+                        copy.clips.push("my edit".into());
+                        if edit.ends_with("rename") {
+                            copy.name = "Mine".into();
+                        } else if edit == "lost reply" {
+                            return Err(RuntimeError::plain("Live didn't answer."));
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let why = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
+            assert!(live.set.tracks.borrow().iter().any(|t| t.clips.iter().any(|c| c == "my edit")), "{why}");
+            assert!(!why.starts_with(BEST) && why.contains("Check"), "{why}");
+            assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.7);
+            assert!(live.set.muted(BEST));
+        });
+    }
+}
+
+#[test]
+fn replacing_a_candidate_or_its_copy_cannot_change_the_replacement() {
+    for stage in ["candidate", "copy", "renamed"] {
+        on_a_paused_clock(async {
+            let live = Live::new(&[("Candidate", &["Synth"])]).await;
+            let goal = live.goal(&["Candidate"]).await;
+            let slot = slot_named(&goal, "Candidate");
+            goal.close().await.unwrap();
+            let set = Rc::downgrade(&live.set);
+            let replaced = Rc::new(Cell::new(false));
+            let replaced_in = replaced.clone();
+            let original = match stage {
+                "candidate" => "Candidate",
+                "copy" => "Candidate copy",
+                _ => BEST,
+            };
+            let set_knobs = Cell::new(false);
+            *live.set.on_call.borrow_mut() = Some(Box::new(move |name, _| {
+                if name == "live_device_parameter_apply" {
+                    set_knobs.set(true);
+                }
+                if set_knobs.get() && name != "live_device_parameter_apply" && !replaced_in.get() {
+                    let set = set.upgrade().unwrap();
+                    let mut tracks = set.tracks.borrow_mut();
+                    if let Some(track) = tracks.iter_mut().find(|t| t.name == original) {
+                        track.id = next_identity();
+                        track.muted = false;
+                        replaced_in.set(true);
+                    }
+                }
+                Ok(())
+            }));
+            let why = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
+            assert!(replaced.get(), "{stage}: {why}");
+            assert!(!why.starts_with(BEST), "{stage}: {why}");
+            assert!(live.set.has_track(original));
+            assert!(!live.set.muted(original), "{stage} replacement was muted");
+            if stage == "candidate" {
+                assert_eq!(live.set.tracks.borrow().len(), 1, "the replacement wasn't copied");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_new_best_that_disappeared_or_was_replaced_cannot_cost_the_previous_take() {
+    for replace in [false, true] {
+        on_a_paused_clock(async {
+            let live = Live::new(&[("Candidate", &["Synth"])]).await;
+            let goal = live.goal(&["Candidate"]).await;
+            let slot = slot_named(&goal, "Candidate");
+            goal.close().await.unwrap();
+            keep(&goal, &slot, &[("Synth", "Tone", 0.7)]).await;
+            let set = Rc::downgrade(&live.set);
+            let changed = Rc::new(Cell::new(false));
+            let changed_in = changed.clone();
+            *live.set.on_call.borrow_mut() = Some(Box::new(move |name, _| {
+                if name == "live_run_python" && !changed_in.get() {
+                    let set = set.upgrade().unwrap();
+                    let mut tracks = set.tracks.borrow_mut();
+                    if let Some(at) = tracks.iter().position(|t| t.name.starts_with(BEST) && t.name != BEST) {
+                        changed_in.set(true);
+                        if replace {
+                            tracks[at].id = next_identity();
+                            tracks[at].clips.push("the producer's edit".into());
+                        } else {
+                            tracks.remove(at);
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let why = keep(&goal, &slot, &[("Synth", "Tone", 0.8)]).await;
+            assert!(changed.get());
+            assert!(!why.starts_with(BEST), "{why}");
+            assert!(live.set.muted(BEST));
+            assert_eq!(live.set.knob(BEST, "Synth", "Tone"), 0.7);
+            if replace {
+                assert!(live.set.tracks.borrow().iter().any(|t| t.name != BEST && t.clips.iter().any(|c| c == "the producer's edit")));
+            }
+        });
+    }
+}
+
+#[test]
+fn a_candidate_that_couldnt_be_muted_is_reported_even_in_the_top_two() {
+    on_a_paused_clock(async {
+        let live = Live::new(&[("Candidate", &["Synth"]), ("Other", &["Synth"])]).await;
+        let goal = live.goal(&["Candidate", "Other"]).await;
+        goal.close().await.unwrap();
+        *live.set.on_call.borrow_mut() = Some(Box::new(|name, _| {
+            if name == "live_mixer_preview" {
+                return Err(RuntimeError::plain("Live didn't answer."));
+            }
+            Ok(())
+        }));
+        let said = goal.tidy(&["Candidate".to_owned()], Signal::new()).await.unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        for name in ["Candidate", "Other"] {
+            assert!(said.iter().any(|line| line.contains(name) && line.contains("may be playing")), "{said:?}");
+            assert!(!live.set.muted(name));
+        }
     });
 }
 
@@ -1224,7 +1506,7 @@ fn a_best_the_producer_worked_on_stays() {
             let said = goal.kept_only().unwrap();
             assert_eq!(
                 said,
-                format!("The last “{BEST}” stays where it is ({why} since Kumi kept it), so the new best is beside it on “{new}”."),
+                format!("The last “{BEST}” stays where it is ({why} since Kumi kept it). The new best is on “{new}”. Both may play together. Mute “{BEST}” and unmute “{new}” to hear the new take on its own."),
                 "{what}"
             );
 
@@ -1461,6 +1743,11 @@ fn a_knob_the_producer_turned_during_the_search_stays_and_is_said() {
         goal.close().await.unwrap();
         live.set.turn("Candidate", "Synth", "Tone", 0.9);
 
+        let why = keep(&goal, &slot, &[("Synth", "Drive", 0.7), ("Synth", "Tone", 0.8)]).await;
+        assert!(!why.starts_with(BEST) && why.contains("Tone"), "{why}");
+        assert_eq!(live.set.knob("Candidate", "Synth", "Tone"), 0.9);
+        assert_eq!(live.set.knob("Candidate", "Synth", "Drive"), 0.3, "checked every knob before the first write");
+        assert!(!live.set.has_track(BEST));
         let said = goal.put_back(Signal::new()).await;
 
         assert_eq!(live.set.knob("Candidate", "Synth", "Tone"), 0.9);

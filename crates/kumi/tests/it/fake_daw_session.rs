@@ -541,7 +541,8 @@ async fn own_open(
     options.listen = true;
     options.timeout_ms = Some(20_000);
     options.close_timeout_ms = Some(5_000);
-    options.conversations = Some(create_conversation_store(dir.path()));
+    options.conversations =
+        Some(kumi_agent::core::conversations::create_conversation_store_in(dir.path(), None, kumi::daw::registry::places()));
     let session = create_session(options).unwrap();
     session.start().await.unwrap();
     Own { session, main, events, changes, simulator, _dir: dir }
