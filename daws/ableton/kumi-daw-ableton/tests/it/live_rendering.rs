@@ -428,13 +428,33 @@ fn a_best_kept_beside_an_older_one_is_told_by_the_name_it_was_given() {
     on_a_paused_clock(async {
         let folder = tempfile::tempdir().unwrap();
         let mut case = goal_case(folder.path(), "held-goal-cache-settle-best", "goal-nam");
-        // The read that names the copy, two calls after the duplicate is asked for.
+        // This synthetic variant has a previous best from the outset, not a
+        // second insertion racing the duplicate. Carry its identity, the shifted
+        // render track and the new name through the reads up to confirmation.
         let duplicate = case["calls"].as_array().unwrap().iter().position(|call| call["args"]["action"] == "duplicate-track").unwrap();
-        let reply = &mut case["responses"][duplicate + 2]["reply"];
-        reply["structuredContent"]["items"].as_array_mut().unwrap().push(json!({"ref":"7:track:9","parentRef":"7:set:song","name":BEST}));
-        reply["content"][0]["text"] = json!(stringify(&reply["structuredContent"]));
+        for offset in [-1, 2, 7, 8, 14] {
+            let i = duplicate.checked_add_signed(offset).unwrap();
+            assert_eq!(case["calls"][i]["args"]["kind"], "track");
+            if offset != 8 {
+                case["calls"][i]["args"]["fields"] = json!(["ref", "name", "color", "objectIdentity"]);
+            }
+            let reply = &mut case["responses"][i]["reply"];
+            let tracks = reply["structuredContent"]["items"].as_array_mut().unwrap();
+            for (at, track) in tracks.iter_mut().enumerate() {
+                track["objectIdentity"] = json!(match (offset, at) {
+                    (-1, 3) | (_, 4) => "render".into(),
+                    (_, 3) => "copy".into(),
+                    _ => format!("track-{at}"),
+                });
+                if track["name"] == BEST {
+                    track["name"] = json!(format!("{BEST} 2"));
+                }
+            }
+            tracks.push(json!({"ref":format!("7:track:{}",tracks.len()),"parentRef":"7:set:song","name":BEST,"objectIdentity":"old"}));
+            reply["content"][0]["text"] = json!(stringify(&reply["structuredContent"]));
+        }
         let bench = Bench::new(&case, "goal-nam", folder.path()).await;
-        // (the name the rename is sent, which a uuid makes its own)
+        // Check the actual name Kumi asked Live to assign.
         let renamed = Rc::new(RefCell::new(String::new()));
         let kept = renamed.clone();
         *bench.endpoint.on_call.borrow_mut() = Some(Box::new(move |actual, expected| {

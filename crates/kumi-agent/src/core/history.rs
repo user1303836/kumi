@@ -75,6 +75,10 @@ pub struct Applied<M> {
     /// removed in its place if the DAW won't undo it. Not kept past this connection: identities aren't either.
     #[serde(skip)]
     pub created: Option<String>,
+    /// A single added track. Follow its identity only for this DAW connection.
+    /// A history title alone never authorizes a goal to remove it.
+    #[serde(skip)]
+    pub created_track: Option<String>,
     /// The tool that made the change: whether it can change what's heard (a rename, the transport or an empty track
     /// can't). Not kept past this Kumi: a change read back from disk goes by its family.
     #[serde(skip)]
@@ -104,6 +108,7 @@ impl<M> Applied<M> {
             trimmed: None,
             shift: None,
             created: None,
+            created_track: None,
             tool: None,
             clip: None,
             watch_undo: None,
@@ -705,6 +710,11 @@ impl<H: ChangeHost> History<H> {
     pub fn made(&self, change: &str, identity: String) {
         if let Some(entry) = self.entries.borrow().get(change) {
             entry.borrow_mut().created = Some(identity);
+        }
+    }
+    pub fn made_track(&self, change: &str, identity: String) {
+        if let Some(entry) = self.entries.borrow().get(change) {
+            entry.borrow_mut().created_track = Some(identity);
         }
     }
     /// Notes the tool that made a change.

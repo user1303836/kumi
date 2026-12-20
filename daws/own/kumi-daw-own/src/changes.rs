@@ -1160,7 +1160,11 @@ impl<S: RefScheme + 'static> OwnPlan<S> {
         if let Some(made) = applied.pointer("/created/ref").and_then(Value::as_str) {
             let layout = applied.get("layout").and_then(Value::as_u64);
             if layout_of(&self.link().book, &self.link().layout, layout).await != Layout::Older {
-                reply["ref"] = json!(self.link().book.borrow_mut().short_ref(made));
+                let short = self.link().book.borrow_mut().short_ref(made);
+                if kind.kind == "track-add" {
+                    self.history.made_track(&id, short.clone());
+                }
+                reply["ref"] = json!(short);
             } else {
                 reply["refNote"] = json!(format!("Tracks moved in {} meanwhile: read again for the ref of what this made", words.app));
             }

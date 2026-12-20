@@ -1008,6 +1008,9 @@ pub trait GoalRig {
         signal: Signal,
         options: Option<GenerationOptions>,
     ) -> Result<Generation, RuntimeError>;
+    /// Prepare a final best to play on its own. Wait until the copy succeeds before
+    /// tidying the candidates. Without this, a paused goal keeps its copy muted.
+    fn will_tidy(&self) {}
     /// The best so far on a track of its own ("Kumi · Goal best"), replacing the last copy; its name, or why not.
     async fn keep_best(&self, slot: &str, knobs: &[Knob], values: &[f64], signal: Signal) -> Result<String, RuntimeError>;
     /// What the best just kept leaves out, when it holds only a part of its track: said beside where the best is.

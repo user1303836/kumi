@@ -34,8 +34,9 @@ impl GoalDaw for Project {
     async fn track_of(&self, slot: &str) -> Option<String> {
         Some(slot.into())
     }
-    async fn mute(&self, track: &str) {
+    async fn mute(&self, track: &str) -> bool {
         self.tidied.borrow_mut().push(track.into());
+        true
     }
     fn made_by_kumi(&self, _: &str) -> Option<String> {
         None
@@ -147,8 +148,9 @@ impl GoalDaw for Tidying {
     async fn track_of(&self, slot: &str) -> Option<String> {
         (!self.gone.iter().any(|gone| *gone == slot)).then(|| slot.to_string())
     }
-    async fn mute(&self, track: &str) {
+    async fn mute(&self, track: &str) -> bool {
         self.done.borrow_mut().push(format!("muted {track}"));
+        true
     }
     fn made_by_kumi(&self, slot: &str) -> Option<String> {
         self.made.iter().any(|made| *made == slot).then(|| slot.to_string())
@@ -185,11 +187,11 @@ async fn a_candidate_that_cant_be_taken_back_stays_muted_and_said() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_candidate_that_went_is_left_out() {
+async fn a_candidate_that_went_is_left_alone_and_reported() {
     let daw = Tidying { made: vec!["Gone"], kept: vec![], gone: vec!["Gone"], done: RefCell::default() };
     let said = tidy(&daw, names(&["Gone"]), &[]).await;
     assert!(daw.done.borrow().is_empty());
-    assert!(said.is_empty());
+    assert!(said[0].contains("couldn't find “Gone”"));
 }
 
 #[test]

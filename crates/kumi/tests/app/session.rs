@@ -2515,7 +2515,7 @@ local_test!(goal_reaches_target_cleans_in_order_keeps_best_and_lesson, {
     assert_eq!(status.best.as_ref().unwrap().score, 96.);
     assert_eq!(status.generation, 3);
     assert_eq!(status.why.as_deref(), Some("reached 96%"));
-    assert_eq!(*rig.cleanup.borrow(), ["close", "tidy:Candidate", "keep:Candidate", "put back"]);
+    assert_eq!(*rig.cleanup.borrow(), ["close", "keep:Candidate", "tidy:Candidate", "put back"]);
     assert_eq!(h.record.calls.borrow().len(), 1);
     assert_eq!(h.session.lessons().await.unwrap().len(), 1);
     h.session.close().await.unwrap();
@@ -2546,6 +2546,11 @@ local_test!(a_goal_says_why_its_best_wasnt_kept, {
     h.session.submit("/loop make my pad sound like the reference", None).await.unwrap();
     assert!(h.notice("Its best wasn't kept: “EQ” moved or went on “Candidate” since the search began."));
     assert!(!h.notice("the best is on"), "no best is named");
+    assert_eq!(
+        *rig.cleanup.borrow(),
+        ["close", "keep:Candidate", "put back"],
+        "no candidate is muted or removed if keeping the best failed"
+    );
     h.session.close().await.unwrap();
 });
 local_test!(a_goals_end_says_when_its_best_holds_only_a_part_of_its_track, {
@@ -2610,6 +2615,22 @@ local_test!(goal_pauses_persists_resumes_without_setup_and_stop_finishes, {
     h.session.close().await.unwrap();
     let kept = store.load("unsaved").await.unwrap().unwrap();
     assert_eq!(kept.status, GoalRun::Paused);
+    assert!(kept.best_track.is_some());
+    // If a replacement fails on resume, the old location cannot be advertised as
+    // holding the new result, either in this session or after another restart.
+    {
+        let copy = create_goal_store(dir.path().join("failed-resume"));
+        copy.save("unsaved", &kept).await.unwrap();
+        let mut raw = SearchRig::new(vec![96.]);
+        raw.keep_says = "the copy couldn't be made";
+        let h = goal_harness(Rc::new(raw), true, |o| o.goals = Some(copy.clone()));
+        h.session.start().await.unwrap();
+        h.session.submit("/loop", None).await.unwrap();
+        assert!(h.notice("Its best wasn't kept"));
+        assert!(h.session.goal_status().unwrap().best_track.is_none());
+        h.session.close().await.unwrap();
+        assert!(copy.load("unsaved").await.unwrap().unwrap().best_track.is_none());
+    }
     let mut raw = SearchRig::new(vec![65.]);
     raw.ms = 10;
     let rig = Rc::new(raw);

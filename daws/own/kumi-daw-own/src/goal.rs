@@ -96,8 +96,8 @@ pub struct OwnGoalRig<S: RefScheme + 'static> {
     focus: Option<Focus>,
     screen: Option<Screen>,
     heard: RefCell<HeardCache<Cached>>,
-    /// The finished goal's candidates were tidied (the top ones muted for an A/B): its best plays on its own.
-    tidied: Cell<bool>,
+    /// A finished goal will mute its candidates after the best is kept, so its best plays on its own.
+    finishing: Cell<bool>,
     /// What the best last kept leaves out: it holds only a part of its track.
     kept_only: RefCell<Option<String>>,
     /// The safety limiters this rig put on candidates: taken back if the goal never opens (or a candidate never joins), and
@@ -152,7 +152,7 @@ impl<S: RefScheme + 'static> OwnGoalRig<S> {
             focus: request.focus,
             screen: None,
             heard: RefCell::new(HeardCache::default()),
-            tidied: Cell::new(false),
+            finishing: Cell::new(false),
             kept_only: RefCell::new(None),
             limiters: RefCell::new(vec![]),
         };
@@ -726,6 +726,9 @@ impl<S: RefScheme + 'static> GoalRig for OwnGoalRig<S> {
         tell_timing(trials.len(), render_from - set_from, heard_from - render_from, now_ms() - heard_from);
         Ok(generation)
     }
+    fn will_tidy(&self) {
+        self.finishing.set(true);
+    }
     async fn keep_best(&self, slot: &str, knobs: &[Knob], values: &[f64], given: Signal) -> Result<String, RuntimeError> {
         let r = &self.renderer;
         let signal = abort::any([given, r.lifetime()]);
@@ -754,28 +757,6 @@ impl<S: RefScheme + 'static> GoalRig for OwnGoalRig<S> {
             }
             if !moved.is_empty() {
                 return Ok(Err(moved_or_went(slot, &moved)));
-            }
-            // The last best goes (Kumi's undo of keeping it, whichever goal kept it), then a fresh copy of the slot at these
-            // values is kept. One the producer worked on since stays theirs (the bridge refuses the undo): muted again when
-            // the mute a paused goal put on it was taken back first, so it doesn't play beside the original.
-            let previous = r.goal_best.take();
-            let best_track = r.goal_best_track.take();
-            let mut unmuted = false;
-            for (at, id) in previous.iter().enumerate().rev() {
-                if let Err(why) = r.undo(id).await {
-                    let why = why.trim_end_matches('.');
-                    let muted = match best_track.as_deref().filter(|_| unmuted) {
-                        Some(short) => {
-                            let long = r.link.book.borrow().lengthen(&json!({"ref": short}))["ref"].as_str().unwrap_or(short).to_owned();
-                            r.change("track_mute", json!({"ref": long, "mute": true}), signal.clone()).await.is_ok()
-                        }
-                        None => !unmuted,
-                    };
-                    let after = if muted { "" } else { " and plays now: mute it to hear the new best alone" };
-                    r.tell_app(&last_best_stays(BEST, why, after));
-                    break;
-                }
-                unmuted |= at > 0;
             }
             let args = json!({"action": "make", "ref": track, "count": 1, "label": "Kumi: goal best"});
             let mut only_part = None;
@@ -834,9 +815,9 @@ impl<S: RefScheme + 'static> GoalRig for OwnGoalRig<S> {
                 Err(why) => return Ok(Err(why)),
             };
             *self.kept_only.borrow_mut() = only_part.map(|window| {
-                // (Whole patterns: what the range plays, wherever else the song plays them. A finished goal has muted its
+                // (Whole patterns: what the range plays, wherever else the song plays them. A finished goal tries to mute its
                 // leader for an A/B, which a whole copy stands in for and a part doesn't.)
-                let muted = if self.tidied.get() { format!(" “{slot}” is muted for the A/B, so the rest of it is silent until you unmute it.") } else { String::new() };
+                let muted = if self.finishing.get() { format!(" When “{slot}” is muted for the A/B, the rest of it is silent until you unmute it.") } else { String::new() };
                 let said = format!(
                     "“{BEST}” holds only the patterns of beats {} to {} of “{slot}”, what the goal listened to (the whole track is too much to copy at once).{muted}",
                     window.from,
@@ -846,8 +827,8 @@ impl<S: RefScheme + 'static> GoalRig for OwnGoalRig<S> {
                 said
             });
             // A paused goal's candidates weren't tidied: the producer's track still plays as it was, so the best waits
-            // muted beside it rather than playing the part twice. (A finished goal muted its candidates for an A/B.)
-            if !self.tidied.get() {
+            // muted beside it rather than playing the part twice. (A finished goal mutes its candidates for an A/B.)
+            if !self.finishing.get() {
                 match r.change("track_mute", json!({"ref": copy, "mute": true}), signal.clone()).await {
                     Ok((id, _)) => {
                         kept.push(id);
@@ -856,8 +837,30 @@ impl<S: RefScheme + 'static> GoalRig for OwnGoalRig<S> {
                     Err(_) => r.tell_app(&best_plays_beside(BEST, slot)),
                 }
             }
+            // Only retire the last best after its replacement is permanent. Register the new
+            // ref first so the book follows it if removing the old track moves it in Renoise.
+            let short=r.link.book.borrow_mut().short_ref(copy);
+            let previous = r.goal_best.take();
+            let best_track = r.goal_best_track.take();
+            let mut unmuted = false;
+            for (at, id) in previous.iter().enumerate().rev() {
+                if let Err(why) = r.undo(id).await {
+                    let why = why.trim_end_matches('.');
+                    let muted = match best_track.as_deref().filter(|_| unmuted) {
+                        Some(short) => {
+                            let long = r.link.book.borrow().lengthen(&json!({"ref": short}))["ref"].as_str().unwrap_or(short).to_owned();
+                            r.change("track_mute", json!({"ref": long, "mute": true}), signal.clone()).await.is_ok()
+                        }
+                        None => !unmuted,
+                    };
+                    let after = if muted { "" } else { " and plays now: mute it to hear the new best alone" };
+                    r.tell_app(&last_best_stays(BEST, why, after));
+                    break;
+                }
+                unmuted |= at > 0;
+            }
             *r.goal_best.borrow_mut() = kept;
-            *r.goal_best_track.borrow_mut() = Some(r.link.book.borrow_mut().short_ref(&copy));
+            *r.goal_best_track.borrow_mut() = Some(short);
             // The winner is heard: the render it scored from at these very values, out loud.
             let heard = {
                 let cache = self.heard.borrow();
@@ -902,7 +905,7 @@ impl<S: RefScheme + 'static> GoalRig for OwnGoalRig<S> {
         }
     }
     async fn tidy(&self, top: &[String], given: Signal) -> Result<Vec<String>, RuntimeError> {
-        self.tidied.set(true);
+        self.will_tidy();
         let tidy = OwnTidy { rig: self, signal: abort::any([given, self.renderer.lifetime()]) };
         let slots = self.slots.borrow().iter().map(|slot| slot.info.name.clone()).collect();
         Ok(kumi_agent::core::goal_rig::tidy(&tidy, slots, top).await)
@@ -932,15 +935,17 @@ impl<S: RefScheme + 'static> GoalDaw for OwnTidy<'_, S> {
         self.rig.renderer.forget_tracks();
         self.rig.track_now(slot, &self.signal).await.ok()
     }
-    async fn mute(&self, track: &str) {
-        let _ = self.rig.renderer.change("track_mute", json!({"ref": track, "mute": true}), self.signal.clone()).await;
+    async fn mute(&self, track: &str) -> bool {
+        self.rig.renderer.change("track_mute", json!({"ref": track, "mute": true}), self.signal.clone()).await.is_ok()
     }
     fn made_by_kumi(&self, slot: &str) -> Option<String> {
+        let slots = self.rig.slots.borrow();
+        let candidate = &slots.iter().find(|found| found.info.name == slot)?.short;
         self.rig.renderer.plan.history.entries.borrow().values().rev().find_map(|entry| {
             let entry = entry.borrow();
             (entry.tool.as_deref() == Some("track_add")
                 && entry.record.state == ChangeState::Applied
-                && entry.record.title.contains(&format!("“{slot}”")))
+                && entry.created_track.as_ref() == Some(candidate))
             .then(|| entry.record.id.clone())
         })
     }
