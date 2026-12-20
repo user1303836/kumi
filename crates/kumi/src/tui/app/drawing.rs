@@ -143,7 +143,7 @@ impl TuiApp {
             (i32::from(state.pinned.is_some()), i32::from(!state.attachments.is_empty()), state.held.len().min(3) as i32)
         };
         let mut area = Rect::new(0, 2, left, (box_top - dock - 3 - chip - files - waiting).max(1));
-        self.draw_progress(&mut screen, &mut area);
+        let progress = self.draw_progress(&mut screen, &mut area);
         // The drawer goes right under the conversation, so what goes with the next message (waiting messages, files,
         // the pin) stays by the box, as it does beside the side pane; the strip sits between them and the box.
         let under = if drawer { 0 } else { dock };
@@ -198,7 +198,7 @@ impl TuiApp {
         if waiting != 0 && open.is_empty() && menu.is_empty() {
             self.draw_held(&mut screen, frame::INSET, box_top - under - 1 - chip - files - waiting, text, waiting);
         }
-        let mut cursor = Some(self.draw_composer(&mut screen, Rect::new(0, box_top, boxed, box_height), &layout, visible, &menu));
+        let mut cursor = Some(self.draw_composer(&mut screen, Rect::new(0, box_top, boxed, box_height), &layout, visible, &menu, progress));
         if open.is_empty() {
             self.draw_menu(&mut screen, box_top, boxed, menu);
         }
@@ -581,7 +581,7 @@ impl TuiApp {
             } else {
                 (&[][..], None, None)
             };
-            let running = steps.last().filter(|s| s.state == StepState::Running);
+            let running = steps.iter().rev().find(|s| s.state == StepState::Running);
             // Thinking between steps, with a headline: "thinking · 31s", the headline beneath.
             let thinking = thinking.filter(|_| running.is_none());
             let label =
@@ -676,10 +676,10 @@ impl TuiApp {
             if let Some(running) = running {
                 let mut detail = running.doing.clone().unwrap_or_else(|| doing_label(running.tool.as_deref(), &running.label));
                 // A long step away from Live can go on in the background while the producer carries on.
-                if running.started_at.is_some_and(|at| now - at >= BACKGROUND_HINT_MS) && self.session().can_background() {
-                    // In tmux, ctrl-b is its prefix: twice sends it on.
-                    let keys = if self.0.profile.tmux { "ctrl-b twice" } else { "ctrl-b" };
-                    detail = format!("{detail} · {keys} keeps you working while this runs");
+                if running.started_at.is_some_and(|at| now - at >= BACKGROUND_HINT_MS) {
+                    if let Some(keys) = self.background_key() {
+                        detail = format!("{detail} · {keys} keeps you working while this runs");
+                    }
                 }
                 return NowLine {
                     dot,
@@ -740,7 +740,15 @@ impl TuiApp {
     }
     /// The input box, in a rounded frame as omp draws its own: what the voice is doing and the box's hint set into its
     /// top edge, its rows inside, the last of them on its bottom edge (`╰─ text ─╯`), so a line takes two rows.
-    fn draw_composer(&self, screen: &mut Screen, box_: Rect, layout: &EditorLayout, visible: i32, menu: &super::complete::Menu) -> Cursor {
+    fn draw_composer(
+        &self,
+        screen: &mut Screen,
+        box_: Rect,
+        layout: &EditorLayout,
+        visible: i32,
+        menu: &super::complete::Menu,
+        progress: bool,
+    ) -> Cursor {
         let x = box_.x + frame::INSET;
         let width = Self::box_text(box_.width);
         let (top, bottom) = (box_.y, box_.y + box_.height - 1);
@@ -804,13 +812,29 @@ impl TuiApp {
         } else if state.stop_requested || state.cancelling {
             "Stopping…".into()
         } else if busy && !state.editor.is_empty() && !is_command(string::trim(&state.editor.text())) {
-            if (state.current.is_some() || state.pending_turn) && state.needs_own_turn() {
+            let turn = state.current.is_some() || state.pending_turn;
+            let own = turn && state.needs_own_turn();
+            let hint = if own {
                 self.keys_hint(&[(&["composer.send"], "sends after the answer"), (&["app.stop"], "stops")])
-            } else if state.current.is_some() || state.pending_turn {
+            } else if turn {
                 self.keys_hint(&[(&["composer.send"], "sends now"), (&["composer.send-after"], "after"), (&["app.stop"], "stops")])
             } else {
                 self.keys_hint(&[(&["composer.send"], "sends when ready")])
+            };
+            if text_width(&hint) <= width {
+                hint
+            } else if own || !turn {
+                self.keys_hint(&[(&["composer.send"], "to queue")])
+            } else {
+                let hint = self.keys_hint(&[(&["composer.send"], "now"), (&["composer.send-after"], "after")]);
+                if text_width(&hint) <= width {
+                    hint
+                } else {
+                    self.keys_hint(&[(&["composer.send-after"], "to queue")])
+                }
             }
+        } else if busy && progress {
+            self.progress_keys(width)
         } else if busy {
             self.keys_hint(&[(&["app.stop"], "to stop")])
         } else if !state.attachments.is_empty() {

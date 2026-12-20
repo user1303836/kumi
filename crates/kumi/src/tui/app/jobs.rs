@@ -83,6 +83,21 @@ impl TuiApp {
         let ended = {
             let mut state = self.0.state.borrow_mut();
             let before = state.jobs.insert(status.id, status.clone());
+            if status.moved && before.is_none() && !state.replaying {
+                state.handoff = state.current.as_ref().and_then(|entry| {
+                    let mut answer = entry.borrow_mut();
+                    let Entry::Assistant { steps, .. } = &mut *answer else { return None };
+                    // For a single moved call we also know which transcript row to relabel.
+                    // A group has no individual call IDs so its job is reported by the progress line.
+                    if let Some(tool) = &status.tool {
+                        if let Some(step) = steps.iter_mut().rev().find(|s| s.state == StepState::Running && s.tool.as_ref() == Some(tool))
+                        {
+                            step.label = format!("moved to job {}", status.id);
+                        }
+                    }
+                    Some((entry.id, steps.len(), status.id))
+                });
+            }
             status.state.ended() && before.is_none_or(|before| !before.state.ended())
         };
         // Shown again from a log, a job's card comes back; its status in the terminal and its request carrying on don't.

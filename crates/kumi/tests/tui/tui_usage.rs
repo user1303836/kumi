@@ -145,6 +145,53 @@ case!(updates_and_the_answer_stay_in_order_even_after_the_steps_fill_the_screen,
     h.close().await;
 });
 
+case!(long_requests_report_the_last_outcome_and_still_running_work_with_remapped_keys, async {
+    let ctrl = Rc::new(Control::default());
+    ctrl.set("jobs", json!(true));
+    ctrl.set("can-background", json!(true));
+    let h = Harness::with(120, 26, ctrl, |o| {
+        o.keys = Some(Ok(json!({"app.background":"f8", "conversation.details":"f7", "app.stop":"f9"})));
+    });
+    h.start().await;
+    h.connect();
+    asked(&h, "check these layers").await;
+    h.emit(json!({"type":"tool-start","id":"long","name":"listen"}));
+    h.emit(json!({"type":"doing","text":"hearing bar 17"}));
+    // Other calls can finish first. NOW should keep following the outstanding step.
+    for id in 1..=4 {
+        h.emit(json!({"type":"tool-start","id":id.to_string(),"name":"live_discover"}));
+        h.emit(json!({"type":"tool-end","id":id.to_string(),"name":"live_discover","isError":false,"elapsedMs":280}));
+    }
+    h.has("✓ looked at your Set → hearing bar 17");
+    h.has("f7 live details · f8 background · f9 to stop");
+    let screen = h.screen();
+    assert!(screen.iter().any(|row| row.rsplit('│').nth(1).is_some_and(|right| right.contains("hearing bar 17"))), "{}", screen.join("\n"));
+    h.emit(json!({"type":"tool-end","id":"long","name":"listen","isError":true,"elapsedMs":5200}));
+    h.has("listening failed → waiting for the model");
+    h.resize(32, 16);
+    h.wait_for("1 failed").await;
+    h.resize(120, 26);
+    // Reusing a previous call ID must close the new call. A tool handed to a job is still at work.
+    h.emit(json!({"type":"tool-start","id":"long","name":"search_web"}));
+    h.emit(json!({"type":"job","id":2,"kind":"tool","moved":true,"tool":"search_web","title":"Sound design","state":"running","whenDone":"tell","startedAt":0,"steps":0,"sources":0}));
+    h.emit(json!({"type":"tool-end","id":"long","name":"search_web","isError":false,"elapsedMs":100}));
+    h.has("moved to job 2 → waiting for the model");
+    h.emit(json!({"type":"job","id":2,"kind":"tool","moved":true,"title":"Sound design","state":"failed","whenDone":"tell","startedAt":0,"endedAt":4000,"steps":1,"sources":0,"line":"no results"}));
+    h.has("moved to job 2 → waiting for the model");
+    assert!(!h.screen().iter().any(|line| line.contains('✓') && line.contains("→ waiting for the model")));
+    h.has("1 failed");
+    h.emit(json!({"type":"retry","reason":"busy","waitMs":60000}));
+    h.has("retrying in");
+    assert!(!has(&h.screen(), "waiting for the model"));
+    h.resize(32, 16);
+    h.wait_for("f9 to stop").await;
+    h.type_text("more bass").await;
+    h.has("enter now · tab after");
+    h.emit(json!({"type":"text","text":"I'll check the source track."}));
+    assert!(!has(&h.screen(), "Progress ·"));
+    h.close().await;
+});
+
 case!(the_context_meter_shows_from_half_full_or_as_set, async {
     for (meter, input, shown) in [
         (ContextMeter::Auto, 81_000., None),

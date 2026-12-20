@@ -854,6 +854,7 @@ impl TuiApp {
             }
             SessionEvent::Kernel(KernelEvent::ToolStart { id, name }) => {
                 self.thought_ends();
+                let label = self.clean_line(&step_label(&name), usize::MAX);
                 let mut state = self.0.state.borrow_mut();
                 state.stream.between_replies();
                 if state.planning.as_deref() == Some(id.as_str()) {
@@ -865,7 +866,7 @@ impl TuiApp {
                             steps.push(Step {
                                 id,
                                 after: Some(text.len()),
-                                label: step_label(&name).into(),
+                                label,
                                 tool: Some(name),
                                 state: StepState::Running,
                                 started_at: Some(perf_now()),
@@ -881,7 +882,8 @@ impl TuiApp {
                 if let Some(entry) = &state.current {
                     let mut changed = false;
                     if let Entry::Assistant { steps, .. } = &mut *entry.borrow_mut() {
-                        if let Some(step) = steps.iter_mut().find(|s| s.id == id) {
+                        // A provider may number its calls from zero again on the next model step.
+                        if let Some(step) = steps.iter_mut().rev().find(|s| s.state == StepState::Running && s.id == id) {
                             step.state = if is_error { StepState::Error } else { StepState::Done };
                             step.ms = Some(elapsed_ms as f64);
                             step.ended_at = Some(perf_now());
