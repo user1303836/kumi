@@ -547,6 +547,8 @@ pub struct FoundExchange {
 /// What `observe` is told besides the signal.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ObserveHints {
+    /// An opt-in copy of musical fields from this very observation, before the model's track list is folded.
+    pub device: Option<Rc<std::cell::RefCell<crate::core::device::DeviceContext>>>,
     /// What the producer pointed at; it's checked against Live and given to the model.
     pub pinned: Option<PinnedNode>,
     /// The same answer goes on (a match run's next round): its counts carry on.

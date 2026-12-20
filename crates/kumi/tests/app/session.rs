@@ -641,10 +641,38 @@ local_test!(a_message_the_model_has_no_room_for_goes_back_in_the_box_without_the
     h.session.close().await.unwrap();
 });
 local_test!(refresh_failure_never_calls_inference_or_exposes_private_errors, {
-    let h = harness(None, |_| {});
+    use std::sync::{Arc, Mutex};
+    struct Host(Mutex<Value>);
+    #[async_trait]
+    impl kumi::desktop::DeviceHost for Host {
+        fn context(&self, project: Value) {
+            *self.0.lock().unwrap() = project;
+        }
+        async fn invoke(&self, _: Value) -> Result<Value, String> {
+            panic!("A device edit without a revision must never reach the host")
+        }
+    }
+    let host = Arc::new(Host(Mutex::new(Value::Null)));
+    let h = harness(None, |o| o.device = Some(host.clone()));
+    project(&h, SET_A);
+    h.observation.borrow_mut().identity = Some(ProjectIdentity {
+        daw: kumi_types::daw::DawId::Ableton,
+        id: Some(SET_A.into()),
+        name: "Fixture Set".into(),
+        file: Some("private.als".into()),
+        saved_at: None,
+        open_identity: None,
+    });
     h.session.start().await.unwrap();
+    let current = host.0.lock().unwrap().clone();
+    assert_eq!(current["id"], SET_A);
+    assert!(!current.to_string().contains("private.als"));
+    let device = h.record.created.borrow()[0].tools.iter().find(|tool| tool.name() == "desktop_device").unwrap().clone();
+    let edit = json!({"action":"transpose","args":{"semitones":2}});
+    assert!(device.execute(edit.as_object().unwrap().clone(), Signal::new()).await.unwrap().is_error);
     h.record.refresh_error.set(true);
     h.session.submit("current state?", None).await.unwrap();
+    assert!(host.0.lock().unwrap().is_null());
     assert!(h.record.calls.borrow().is_empty());
     assert!(h.error("Context refresh failed"));
     assert!(!format!("{:?}", h.events.borrow()).contains("secret-token"));
@@ -892,6 +920,13 @@ local_test!(added_files_go_with_the_words_and_pictures_to_the_model, {
     let (picture, reference) = (file("synth.png", 1500), file("reference.wav", 3 * 1024 * 1024 + 1));
     let h = harness(None, |_| {});
     h.session.start().await.unwrap();
+    // Cancel as soon as submit starts, before a file read can resume on this task.
+    let mut preparing = Box::pin(h.session.submit_with("stop this", None, vec![attach(&picture, "image/png")]));
+    assert!(futures::poll!(preparing.as_mut()).is_pending());
+    assert!(h.session.submit("overtake", None).await.unwrap_err().message().contains("busy"));
+    h.session.cancel().await.unwrap();
+    preparing.await.unwrap();
+    assert!(h.record.calls.borrow().is_empty());
     h.session.submit_with("make this", None, vec![attach(&picture, "image/png"), attach(&reference, "audio/wav")]).await.unwrap();
     {
         let calls = h.record.calls.borrow();
@@ -1080,6 +1115,26 @@ fn project(h: &Harness, id: &str) {
     o.key = id.into();
     o.project = Some(ProjectRef { id: id.into(), name: id.into() });
 }
+local_test!(queued_conversation_write_reports_failure_and_the_next_save_can_succeed, {
+    let dir = tempfile::tempdir().unwrap();
+    let store = create_conversation_store(dir.path());
+    let h = harness(None, |o| o.conversations = Some(store.clone()));
+    project(&h, SET_A);
+    h.session.start().await.unwrap();
+    let id = now(&h).await.id;
+    // A directory where the file should be refuses a write even when running as root.
+    let blocker = dir.path().join(SET_A).join("conversations").join(format!("{id}.json"));
+    std::fs::create_dir_all(&blocker).unwrap();
+    h.session.submit("remember this", None).await.unwrap();
+    // Export waits for the queued save and can still use the in-memory conversation.
+    assert!(h.session.conversation_to_export().await.is_some());
+    assert!(h.error("couldn't save conversation data"));
+    assert!(!h.error(&dir.path().to_string_lossy()));
+    std::fs::remove_dir(&blocker).unwrap();
+    h.session.submit("this too", None).await.unwrap();
+    h.session.close().await.unwrap();
+    assert_eq!(store.current(SET_A).await.unwrap().unwrap().conversation.turns, Some(2));
+});
 local_test!(saved_conversation_restart_new_and_explicit_resume, {
     let dir = tempfile::tempdir().unwrap();
     let store = create_conversation_store(dir.path());

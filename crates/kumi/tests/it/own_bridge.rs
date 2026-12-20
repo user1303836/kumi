@@ -95,15 +95,27 @@ fn reaper_snapshot() -> Value {
 async fn reapers_observation_is_its_project_in_short_refs_at_its_place() {
     tokio::task::LocalSet::new()
         .run_until(async {
+            let mut snapshot = reaper_snapshot();
+            snapshot["tracks"][1]["recordInput"] = json!({"kind":"midi","device":"2","channel":11});
+            snapshot["tracks"][1]["arm"] = json!(true);
+            snapshot["tracks"][1]["monitoring"] = json!("on");
             let host = Rc::new(Host {
-                answers: RefCell::new(vec![("status", json!({"connected": true}), false), ("snapshot", reaper_snapshot(), false)]),
+                answers: RefCell::new(vec![("status", json!({"connected": true}), false), ("snapshot", snapshot, false)]),
                 asked: RefCell::default(),
             });
             let states = Rc::new(RefCell::new(vec![]));
             let reaper = create_reaper_integration(options(host.clone(), states.clone()));
             reaper.start(Signal::new()).await.unwrap();
             assert_eq!(*states.borrow(), [ConnectionState::Connecting, ConnectionState::Connected]);
-            let seen = reaper.observe(Signal::new(), None).await.unwrap();
+            let device = Rc::new(RefCell::new(kumi_agent::core::device::DeviceContext::default()));
+            let hints = Some(ObserveHints { device: Some(device.clone()), ..Default::default() });
+            let seen = reaper.observe(Signal::new(), hints).await.unwrap();
+            let project = device.take();
+            assert_eq!(project.tempo, Some(124.));
+            assert_eq!(project.meter.as_deref(), Some("4/4"));
+            assert_eq!(project.selected_track_id.as_deref(), Some(BASS));
+            assert_eq!(project.tracks[1].model_ref.as_deref(), Some("track:2"));
+            assert_eq!(project.tracks[1].midi_input, Some(json!({"device":"2","channel":11,"armed":true,"monitoring":"on"})));
             assert_eq!(seen.label, "REAPER — Night Drive");
             assert_eq!(seen.project.as_ref().map(|p| p.id.as_str()), Some(format!("reaper-{PROJECT_ID}").as_str()));
             assert_eq!(seen.set.as_deref(), Some("4242:0x7f01"));
@@ -224,6 +236,7 @@ async fn renoises_refs_are_positions_under_the_songs_epoch_and_a_new_song_retire
             let snapshot = |epoch: &str, name: &str| {
                 json!({
                     "epoch": epoch,
+                    "layout": 17,
                     "project": {"id": null, "identity": format!("99:{epoch}"), "name": name, "bpm": 140, "lpb": 4},
                     "transport": {"playing": true},
                     "tracks": [{"ref": format!("{epoch}:track:1"), "index": 1, "name": "Kick", "type": "sequencer"}],
@@ -236,8 +249,11 @@ async fn renoises_refs_are_positions_under_the_songs_epoch_and_a_new_song_retire
             });
             let renoise = create_renoise_integration(options(host.clone(), Rc::new(RefCell::new(vec![]))));
             renoise.start(Signal::new()).await.unwrap();
-            let seen = renoise.observe(Signal::new(), None).await.unwrap();
+            let device = Rc::new(RefCell::new(kumi_agent::core::device::DeviceContext::default()));
+            let hints = ObserveHints { device: Some(device.clone()), ..Default::default() };
+            let seen = renoise.observe(Signal::new(), Some(hints.clone())).await.unwrap();
             assert_eq!(seen.label, "Renoise — Acid");
+            assert_eq!(device.take().selected_track_id.as_deref(), Some("3:track:1@17"));
             let context: Value = serde_json::from_str(&seen.context).unwrap();
             assert_eq!(context["song"]["bpm"], 140, "Renoise's project is its song");
             assert_eq!(context["tracks"][0]["ref"], "track:1");
@@ -245,7 +261,8 @@ async fn renoises_refs_are_positions_under_the_songs_epoch_and_a_new_song_retire
             // Another song opens: the old refs are retired, and the new song's tracks get names never used before, so
             // a stale track:1 in the conversation can't read the new song's first track.
             host.answers.borrow_mut().push(("snapshot", snapshot("4", "Breaks"), false));
-            let next = renoise.observe(Signal::new(), None).await.unwrap();
+            let next = renoise.observe(Signal::new(), Some(hints)).await.unwrap();
+            assert_eq!(device.take().selected_track_id.as_deref(), Some("4:track:1@17"));
             let context: Value = serde_json::from_str(&next.context).unwrap();
             assert_eq!(context["tracks"][0]["ref"], "track:2");
             host.answers.borrow_mut().push(("read", json!({"items": [], "epoch": "4"}), false));

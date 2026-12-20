@@ -265,6 +265,7 @@ pub(super) async fn run_session(io: CliIo, config: AppConfig, secrets: &mut Vec<
     // The session: on a thread of its own, so no front end waits on what it does (the full screen, plain mode and -p
     // alike). A test's stand-ins can't cross to another thread, so a session given them is built in this one.
     let recipe = Recipe {
+        device: None,
         daw: provider.id(),
         env: io.env.clone(),
         inference: inference.clone(),

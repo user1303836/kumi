@@ -14,6 +14,7 @@ use kumi_agent::{
     core::{
         context::IntegrationContext,
         contracts::*,
+        device::{DeviceContext, DeviceTrack},
         fold::fold_tracks_with,
         phrases::{Intent, PhraseTrack},
         plan::make_changes,
@@ -1557,13 +1558,9 @@ impl<S: RefScheme + 'static> OwnIntegration<S> {
     }
 
     /// The observation from the host's snapshot.
-    fn observation(
-        &self,
-        snapshot: &Value,
-        pinned: Option<&PinnedNode>,
-        references: &[PinnedNode],
-        instruments: Option<&HashMap<String, String>>,
-    ) -> Observation {
+    fn observation(&self, snapshot: &Value, hints: Option<&ObserveHints>, instruments: Option<&HashMap<String, String>>) -> Observation {
+        let pinned = hints.and_then(|hints| hints.pinned.as_ref());
+        let references = hints.map(|hints| hints.references.as_slice()).unwrap_or_default();
         self.see_epoch(snapshot.get("epoch").and_then(Value::as_str));
         note_epoch(&self.seen_in, &self.book.borrow().scheme, snapshot);
         if self.layout.get().is_none() {
@@ -1719,7 +1716,11 @@ impl<S: RefScheme + 'static> OwnIntegration<S> {
         self.looks_again.set(0);
         self.read.set(true);
         *self.looked.borrow_mut() = Some(snapshot.clone());
-        *self.printed.borrow_mut() = Some(fingerprint_of(snapshot));
+        let fingerprint = fingerprint_of(snapshot);
+        if let Some(device) = hints.and_then(|h| h.device.as_ref()) {
+            *device.borrow_mut() = device_context(snapshot, &fingerprint, &tracks);
+        }
+        *self.printed.borrow_mut() = Some(fingerprint);
         Observation {
             key: key.clone(),
             revision: None,
@@ -2064,7 +2065,6 @@ impl<S: RefScheme + 'static> Integration for OwnIntegration<S> {
         // FOCUS's first read waits for this look, whatever it comes to: an answer, a refusal, an error or a stop.
         let _told = Told(&self.looked_once);
         self.looks.set(self.looks.get().wrapping_add(1));
-        let pinned = hints.as_ref().and_then(|hints| hints.pinned.as_ref());
         let references = hints.as_ref().map(|hints| hints.references.as_slice()).unwrap_or_default();
         signal.check()?;
         self.changes.new_turn();
@@ -2092,7 +2092,7 @@ impl<S: RefScheme + 'static> Integration for OwnIntegration<S> {
                 self.set_connected(true);
                 self.read_flags(&signal).await;
                 let instruments = self.instruments_named(references, &snapshot, &signal).await?;
-                Ok(self.observation(&snapshot, pinned, references, instruments.as_ref()))
+                Ok(self.observation(&snapshot, hints.as_ref(), instruments.as_ref()))
             }
             // Busy (a dialog, a load): still there, and still connected. Kumi waits a little for it and looks once more
             // (as Live's #256); still busy, the look keeps the project, and the focus says why it waits.
@@ -2108,7 +2108,7 @@ impl<S: RefScheme + 'static> Integration for OwnIntegration<S> {
                 match self.look(&signal).await {
                     Ok(Ok(snapshot)) => {
                         let instruments = self.instruments_named(references, &snapshot, &signal).await?;
-                        Ok(self.observation(&snapshot, pinned, references, instruments.as_ref()))
+                        Ok(self.observation(&snapshot, hints.as_ref(), instruments.as_ref()))
                     }
                     Ok(Err(refused)) if refused.there => Ok(self.unread(&refused.why, refused.busy)),
                     Ok(Err(refused)) => Ok(self.no_access(Some(&refused.why))),
@@ -2409,6 +2409,43 @@ fn shown_setup(setup: &Value) -> Value {
         }
     }
     shown
+}
+
+/// Project the latest snapshot once. Positional refs are valid only in the layout that supplied them.
+fn device_context(snapshot: &Value, fingerprint: &Value, shown: &[JsonObject]) -> DeviceContext {
+    let selected = snapshot.pointer("/selection/trackRef").and_then(Value::as_str);
+    let layout = snapshot.get("layout").and_then(Value::as_u64);
+    let mut context = DeviceContext {
+        tempo: fingerprint["tempo"].as_f64(),
+        meter: fingerprint["meter"].as_str().map(str::to_owned),
+        truncated: snapshot.get("moreTracks") == Some(&Value::Bool(true)) || snapshot.pointer("/truncated/tracks").is_some(),
+        ..Default::default()
+    };
+    for (row, short) in snapshot.get("tracks").and_then(Value::as_array).into_iter().flatten().filter(|t| t.is_object()).zip(shown) {
+        let Some(reference) = row.get("ref").and_then(Value::as_str) else { continue };
+        let id = layout.map_or_else(|| reference.to_owned(), |layout| format!("{reference}@{layout}"));
+        if Some(reference) == selected {
+            context.selected_track_id = Some(id.clone());
+        }
+        let midi_input = row.get("recordInput").filter(|input| input["kind"] == "midi").map(|input| {
+            json!({
+                "device": input.get("device").and_then(Value::as_str),
+                "channel": input.get("channel").and_then(Value::as_u64),
+                "monitoring": row.get("monitoring").and_then(Value::as_str),
+                "armed": row.get("arm").and_then(Value::as_bool),
+            })
+        });
+        let kind = if row.get("master") == Some(&Value::Bool(true)) { Some("master") } else { row.get("type").and_then(Value::as_str) };
+        context.tracks.push(DeviceTrack {
+            id,
+            reference: reference.into(),
+            model_ref: short.get("ref").and_then(Value::as_str).map(str::to_owned),
+            name: row.get("name").and_then(Value::as_str).unwrap_or_default().into(),
+            kind: kind.map(str::to_owned),
+            midi_input,
+        });
+    }
+    context
 }
 
 /// A project's fingerprint, as Kumi logs it with the producer's reactions (Live's, from what a look reads): its name,

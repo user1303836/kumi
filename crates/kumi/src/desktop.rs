@@ -25,6 +25,7 @@ use std::sync::{
 
 pub use kumi_agent::core::{
     contracts::{KernelEvent, SessionEvent, TurnState},
+    device::DeviceHost,
     protocol::{op, Capabilities, Op, Reply},
     threaded::{Back as Update, NativeSession as Session, Snapshot},
 };
@@ -54,6 +55,16 @@ impl Drop for Lease {
 
 /// Start asynchronously. Configuration errors arrive as [Update::Fatal] on the same stream.
 pub fn open(target: Target, env: Env) -> Result<Session, RuntimeError> {
+    open_session(target, env, None)
+}
+
+/// As [open], with a trusted host for the foreground conversation's desktop device.
+/// Keep the same host for the session lifetime. Calls and context updates originate on the session thread.
+pub fn open_with_device(target: Target, env: Env, device: Arc<dyn DeviceHost>) -> Result<Session, RuntimeError> {
+    open_session(target, env, Some(device))
+}
+
+fn open_session(target: Target, env: Env, device: Option<Arc<dyn DeviceHost>>) -> Result<Session, RuntimeError> {
     if ACTIVE.swap(true, Ordering::Acquire) {
         return Err(RuntimeError::plain("Close the current desktop session before opening another."));
     }
@@ -78,6 +89,7 @@ pub fn open(target: Target, env: Env) -> Result<Session, RuntimeError> {
                 let mut secrets = secrets(&env);
                 add_credentials(&inference, &mut secrets).await;
                 let recipe = Recipe {
+                    device,
                     daw,
                     env,
                     inference,
