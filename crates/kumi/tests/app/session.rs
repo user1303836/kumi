@@ -2351,6 +2351,7 @@ struct SearchRig {
     ms: u64,
     values_score: bool,
     settled: RefCell<Vec<f64>>,
+    settle_refusal: Option<&'static str>,
     /// What keeping the best answers: the best's name, unless the test says why not.
     keep_says: &'static str,
     /// What putting the candidates back says.
@@ -2372,6 +2373,7 @@ impl SearchRig {
             ms: 1,
             values_score: false,
             settled: RefCell::new(vec![]),
+            settle_refusal: None,
             keep_says: "Kumi · Goal best",
             put_back_says: None,
             fails: false,
@@ -2450,7 +2452,7 @@ impl GoalRig for SearchRig {
         assert!(!signal.is_cancelled());
         *self.settled.borrow_mut() = values.to_vec();
         self.cleanup.borrow_mut().push("settle".into());
-        Ok(None)
+        Ok(self.settle_refusal.map(str::to_owned))
     }
     async fn tidy(&self, top: &[String], signal: Signal) -> Result<Vec<String>, RuntimeError> {
         assert!(!signal.is_cancelled());
@@ -3849,9 +3851,10 @@ local_test!(a_match_whose_search_failed_still_says_what_putting_back_said, {
 local_test!(match_polish_confirms_improvement_at_full_length_and_restores_if_not_better, {
     // Exercise the full search budget independently of the host timer resolution.
     tokio::time::pause();
-    for improves in [false, true] {
+    for (improves, refused) in [(false, false), (true, false), (true, true), (false, true)] {
         let mut raw = SearchRig::new(vec![50.]);
         raw.values_score = improves;
+        raw.settle_refusal = refused.then_some("Filter Freq changed before the settings could be applied.");
         let rig = Rc::new(raw);
         let h = match_harness(vec![Some(("Drift", 50.)), None], |o| {
             o.match_budget = Some(MatchBudget { rounds: 0, polish_ms: Some(50), ..MATCH_BUDGET });
@@ -3863,7 +3866,14 @@ local_test!(match_polish_confirms_improvement_at_full_length_and_restores_if_not
         h.session.submit("match this reference", None).await.unwrap();
         assert_eq!(h.record.calls.borrow().len(), 2);
         assert_eq!(rig.cleanup.borrow().as_slice(), ["close", "settle", "put back"]);
-        if improves {
+        if refused {
+            let calls = h.record.calls.borrow();
+            let summary = &calls[1];
+            assert!(summary.contains("Filter Freq changed"), "{summary}");
+            for claim in ["kept on the track", "settings are as you left them", "Drift, tuned"] {
+                assert!(!summary.contains(claim), "{summary}");
+            }
+        } else if improves {
             assert!(h.record.calls.borrow()[1].contains("kept on the track"), "{}", h.record.calls.borrow()[1]);
             assert!(rig.settled.borrow()[0] > 0.2);
         } else {
