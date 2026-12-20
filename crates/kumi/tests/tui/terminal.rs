@@ -1261,6 +1261,11 @@ async fn plain_mode_runs_the_tables_text_commands_and_names_the_full_screen_apps
                 calls.contains(&"aside:what does a pad do?".into()) && calls.contains(&"goal:make the bass punchier".into()),
                 "{calls:?}"
             );
+            f.input.write("/help SIDE /btw\n/help no-such-command\n");
+            until_said(&f, "[help] No matches").await;
+            let filtered = f.text();
+            let filtered = &filtered[text.len()..];
+            assert!(filtered.contains("[help] /btw: ") && !filtered.contains("[help] /model: "), "{filtered}");
             // A loop's words go as a turn: the session reads it.
             f.input.write("/loop make it louder\n");
             flush().await;

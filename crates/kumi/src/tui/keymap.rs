@@ -235,6 +235,8 @@ pub enum Scope {
     /// While text is selected, or just after a copy.
     Selection,
     Help,
+    /// While filtering the help by key, command or description.
+    HelpSearch,
     Aside,
     Job,
     List,
@@ -263,6 +265,7 @@ impl Scope {
         Scope::Search,
         Scope::Selection,
         Scope::Help,
+        Scope::HelpSearch,
         Scope::Aside,
         Scope::Job,
         Scope::List,
@@ -286,7 +289,7 @@ impl Scope {
     /// Where a search or a filter is being typed: what's typed goes into it before any key is read, so a character is a
     /// key here only for an action that's somewhere else too (closing the view).
     pub fn takes_text(self) -> bool {
-        matches!(self, Scope::DetailsSearch | Scope::MapFilter)
+        matches!(self, Scope::HelpSearch | Scope::DetailsSearch | Scope::MapFilter)
     }
 
     /// Where it is, as Kumi says it to the producer.
@@ -300,6 +303,7 @@ impl Scope {
             Scope::Search => "while looking back through what was sent",
             Scope::Selection => "over selected text",
             Scope::Help => "in the help",
+            Scope::HelpSearch => "while searching the help",
             Scope::Aside => "in a side answer",
             Scope::Job => "in a job's details",
             Scope::List => "in a list",
@@ -329,8 +333,8 @@ const fn act(id: &'static str, scopes: &'static [Scope], keys: &'static [&'stati
 }
 
 use Scope::{
-    Aside, Box as InBox, ChatGpt, Details, DetailsSearch, Help, Job, KeyBox, List, Map, MapFilter, Menu, Search, Selection, Setup, Tabs,
-    Tree, Voice,
+    Aside, Box as InBox, ChatGpt, Details, DetailsSearch, Help, HelpSearch, Job, KeyBox, List, Map, MapFilter, Menu, Search, Selection,
+    Setup, Tabs, Tree, Voice,
 };
 
 /// Every action, in the order their keys are tried where they share one: an action listed first has the key first, and
@@ -340,7 +344,7 @@ pub const ACTIONS: &[Action] = &[
     // the selection go first.
     act(
         "voice.talk",
-        &[InBox, Menu, Tabs, Tree, Voice, Search, Help, Aside, Job, List, KeyBox, ChatGpt, Details, DetailsSearch],
+        &[InBox, Menu, Tabs, Tree, Voice, Search, Help, HelpSearch, Aside, Job, List, KeyBox, ChatGpt, Details, DetailsSearch],
         &["ctrl+shift?+t"],
         "Talk instead of typing: press it again to stop, or hold it while you talk",
     ),
@@ -436,17 +440,21 @@ pub const ACTIONS: &[Action] = &[
     act("conversation.page-up", &[InBox], &["any+pageup"], "Scroll the conversation up a page"),
     act("conversation.page-down", &[InBox], &["any+pagedown"], "Scroll the conversation down a page"),
     act("app.redraw", &[InBox], &["ctrl+alt?+shift?+l"], "Draw the screen again"),
-    // `?` on an empty box opens the help as a character typed, which no key takes: keys.json can add keys (f1).
-    act("app.help", &[InBox], &[], "Open the help"),
+    // A question mark in an empty box also opens the help. F1 keeps any draft.
+    act("app.help", &[InBox], &["f1"], "Open the help"),
     act("app.settings", &[InBox], &["f2"], "Open settings"),
     // The help.
-    act("help.close", &[Help], &["any+escape", "any+enter", "ctrl+alt?+shift?+c", "?"], "Close the help"),
-    act("help.up", &[Help], &["any+up"], "Scroll up a row"),
-    act("help.down", &[Help], &["any+down"], "Scroll down a row"),
-    act("help.page-up", &[Help], &["any+pageup"], "Scroll up a page"),
-    act("help.page-down", &[Help], &["any+pagedown"], "Scroll down a page"),
-    act("help.top", &[Help], &["any+home"], "The top of the help"),
-    act("help.end", &[Help], &["any+end"], "The end of the help"),
+    act("help.find", &[Help], &["ctrl+f"], "Search the help"),
+    act("help.search-erase", &[HelpSearch], &["any+backspace"], "Erase a character from the search"),
+    act("help.search-clear", &[HelpSearch], &["ctrl+u"], "Clear the help search"),
+    act("help.search-drop", &[HelpSearch], &["any+escape", "ctrl+f", "any+enter", "ctrl+c"], "Back to the whole help"),
+    act("help.close", &[Help, HelpSearch], &["any+escape", "any+enter", "ctrl+alt?+shift?+c", "?", "f1"], "Close the help"),
+    act("help.up", &[Help, HelpSearch], &["any+up"], "Scroll up a row"),
+    act("help.down", &[Help, HelpSearch], &["any+down"], "Scroll down a row"),
+    act("help.page-up", &[Help, HelpSearch], &["any+pageup"], "Scroll up a page"),
+    act("help.page-down", &[Help, HelpSearch], &["any+pagedown"], "Scroll down a page"),
+    act("help.top", &[Help, HelpSearch], &["any+home"], "The top of the help"),
+    act("help.end", &[Help, HelpSearch], &["any+end"], "The end of the help"),
     // A side answer (/btw).
     act("aside.close", &[Aside], &["any+escape", "any+enter", "ctrl+alt?+shift?+c", "space"], "Close the side answer"),
     act("aside.up", &[Aside], &["any+up"], "Scroll up a row"),

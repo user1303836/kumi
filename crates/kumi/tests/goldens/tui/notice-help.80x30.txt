@@ -1,7 +1,7 @@
   Kumi  ·  Night Drive                                                  ● Live
 
 
-╭─ Keys and commands ────────────────────────────────────────────── ↓ 86 more ─╮
+╭─ Keys and commands ────────────────────────────────────────────── ↓ 87 more ─╮
 │                                                                              │
 │  Send and steer                                                              │
 │    enter               Send. While Kumi works, it reads your message after   │
@@ -25,6 +25,6 @@
 │    ctrl+home           The start of the conversation                         │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
-╭──────────────────────────────────────────────── ↑↓ to scroll · esc to close ─╮
+╭────────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮
 ╰─ Ask Kumi about your Set                                                    ─╯
 

@@ -98,7 +98,8 @@ fn each_command_reads_as_its_own_with_its_words() {
     let now = everything();
     let cases = [
         ("/quit", Effect::Quit),
-        ("/help", Effect::Help),
+        ("/help", Effect::Help { filter: String::new() }),
+        ("/help find a track", Effect::Help { filter: "find a track".into() }),
         ("/settings theme", Effect::Settings { filter: "theme".into() }),
         ("/changelog", Effect::Changelog),
         ("/jobs", Effect::Jobs),

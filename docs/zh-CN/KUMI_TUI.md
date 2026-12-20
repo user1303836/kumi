@@ -133,7 +133,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | `/update` | 获取最新的 Kumi：它会先询问，然后关闭、更新，再以同一段对话重新打开 |
 | `/changelog` | Kumi 的新功能：自你更新前的版本以来的全部条目（没有则显示最近三个版本），以及完整历史所在的位置 |
 | `/settings [filter]` | 更改主题、进度提示、通知等。按 F2 打开设置可保留草稿。试试 `/settings theme` |
-| `/help` | 按键和命令，分节显示在可滚动的面板中；在空输入框中按 `?` 也能打开 |
+| `/help` | 输入 `/help undo` 等带关键词的命令，或在帮助中按 Ctrl-F，可搜索按键和命令 |
 | `/quit` | 关闭 Kumi |
 
 `/new`、`/reconnect`、`/refresh`、`/undo` 和 `/takeback` 只在 Kumi 没有在回答时有效；在回答过程中使用时，Kumi 会说明这一点，并保持原状。
@@ -190,7 +190,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | `@` | 准确地指代一样东西：音轨、设备、乐器，或你的声音、调色板、技巧。在 `@` 后输入即可找到，按 Tab 或 Enter 放入所选（`@Drums`），Kumi 收到的正是那一个。Backspace 会整个删除它；↑ 和 Ctrl-G 会把它还原为文字，需要重新指代 |
 | 长段粘贴 | 超过 10 行或 1,000 个字符的粘贴会成为一个整体，例如 `[pasted 41 lines]`：Backspace 会整个删除它，Kumi 收到全部内容，对话中显示这个块和第一行的开头。Kumi 工作时暂存的消息、用 Alt-↑ 取回的、停止后放回的，以及用 ↑ 或 Ctrl-R 找回的，都保持为块。一条消息最多 256 KB：更长的会在输入框下方提示，按 Enter 它仍留在框中。历史文件只保留长消息的前 4,096 个字符，以 `…` 结尾；Kumi 启动后发送的消息用 ↑ 能完整找回 |
 | 输入框为空时按 Backspace | 撤回最后添加的文件 |
-| 输入框为空时按 `?` | 与 `/help` 一样打开按键和命令；在其他地方则输入问号。要让消息以问号开头，先输入一个空格，或直接粘贴 |
+| F1，或在空输入框中按 `?` | 保留草稿并打开帮助。要让消息以问号开头，先输入一个空格，或直接粘贴 |
 
 **停止与移动**
 
@@ -215,7 +215,7 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 | Shift-Tab | 进入标签页（再按一次切到下一个标签页）：↑↓ 和 Page Up/Down 移动。在修改上，Enter、→ 或空格展开它的图示，Enter 或 ← 收起，展开时按 `u` 撤销；在记住的内容上，Enter 执行 forget；在 JOBS 的行上，Enter 打开任务，按 `x` 停止。Esc 或 Tab 返回 |
 | 鼠标 | 点击行末的 **undo** 或 **forget**、修改的文字（展开图示）或任务的文字（打开任务）、标签页名称，或点击设备树中的设备以指向它；点击图钉取消固定。拖过文本，松开时即复制；双击复制一个词，三击复制一行（Kumi 折行的行会完整复制）。拖动期间显示保持不动，提示处会短暂显示“Copied”。此时按 Ctrl-C 会再复制一次，而不会停止 Kumi 或退出；Kumi 空闲时按 Esc 只会让这一行消失。在 settings.json 中设置 `"copyOnSelect": false` 后，选中的文字会保留，Ctrl-C 或右键复制，Esc 取消选择。按住 Shift 拖动使用终端自己的选择功能（iTerm2 中为 Option），用于 Kumi 的复制到不了剪贴板时（例如通过 SSH 且终端不允许时） |
 
-**面板**（`/model`、`/effort`、`/login`、`/memory` 等）：用 ↑↓、滚轮或单击高亮一行，按 Enter 确认，按 Esc 关闭。用 Page Up 和 Page Down 翻页，用 Home 和 End 跳到首尾。列表没有标签页时，按 Tab 移到下一项，按 Shift+Tab 移到上一项。在 `/model`、`/memory`、`/resume` 和 `/recipes` 中，输入文字可筛选列表，按 Ctrl+U 清除筛选。在 `/model` 中，ctrl+f 设定备用模型。在 `/resume` 中，Tab 在 This Set 和 All Sets 之间切换，ctrl+f 可重命名、置顶、删除所选对话或复制它的 ID。对话属于其他工程时，Kumi 会询问：在 Live 中打开它的工程（推荐）、在这里作为副本继续，或取消（Esc）。**Your answer**（以带编号选项的问题结尾的回答）：按编号再按 Enter 即可回答。Kumi 推荐的选项带有标记，并一开始就被选中；没有人在时（运行过 `/goal`、`/loop` 或匹配，或 Kumi 的窗口已在其他窗口后面 2 分钟），倒计时结束后 Kumi 会选它（“Taking 2 (recommended) in 60 s · any key cancels”）。在密钥输入框中，粘贴密钥后按 Enter；Kumi 会向提供方验证它，无法连接提供方时则不经验证直接保存。在 ChatGPT 登录面板中，`c` 复制链接（或代码），`d` 改用代码登录而不用浏览器，`b` 改回浏览器。在 `/btw` 面板中，↑↓、Page Up/Down 和鼠标滚轮滚动，←→ 翻看之前的回答，`c` 复制，Esc、Enter 或 Space 关闭面板。在任务详情中，↑↓ 和滚轮滚动，`x` 停止任务，`r` 重新运行，`c` 复制报告，Esc 关闭。在帮助中，↑↓、Page Up/Down、Home、End 和滚轮滚动，Esc、Enter 或 `?` 关闭它；输入或粘贴文字也会关闭它，输入的内容会进入输入框。设置 `"mouse": "off"` 时，滚轮不会滚动其中任何一个。
+**面板**（`/model`、`/effort`、`/login`、`/memory` 等）：用 ↑↓、滚轮或单击高亮一行，按 Enter 确认，按 Esc 关闭。用 Page Up 和 Page Down 翻页，用 Home 和 End 跳到首尾。列表没有标签页时，按 Tab 移到下一项，按 Shift+Tab 移到上一项。在 `/model`、`/memory`、`/resume` 和 `/recipes` 中，输入文字可筛选列表，按 Ctrl+U 清除筛选。在 `/model` 中，ctrl+f 设定备用模型。在 `/resume` 中，Tab 在 This Set 和 All Sets 之间切换，ctrl+f 可重命名、置顶、删除所选对话或复制它的 ID。对话属于其他工程时，Kumi 会询问：在 Live 中打开它的工程（推荐）、在这里作为副本继续，或取消（Esc）。**Your answer**（以带编号选项的问题结尾的回答）：按编号再按 Enter 即可回答。Kumi 推荐的选项带有标记，并一开始就被选中；没有人在时（运行过 `/goal`、`/loop` 或匹配，或 Kumi 的窗口已在其他窗口后面 2 分钟），倒计时结束后 Kumi 会选它（“Taking 2 (recommended) in 60 s · any key cancels”）。在密钥输入框中，粘贴密钥后按 Enter；Kumi 会向提供方验证它，无法连接提供方时则不经验证直接保存。在 ChatGPT 登录面板中，`c` 复制链接（或代码），`d` 改用代码登录而不用浏览器，`b` 改回浏览器。在 `/btw` 面板中，↑↓、Page Up/Down 和鼠标滚轮滚动，←→ 翻看之前的回答，`c` 复制，Esc、Enter 或 Space 关闭面板。在任务详情中，↑↓ 和滚轮滚动，`x` 停止任务，`r` 重新运行，`c` 复制报告，Esc 关闭。在帮助中，用 ↑↓、Page Up/Down、Home、End 或滚轮滚动。按 Ctrl-F 后，可按任意顺序输入按键、命令、标题或说明中的词语来搜索。按 Ctrl-U 清空搜索词，按 Esc 回到原来的阅读位置。未搜索时，按 Esc、F1、Enter 或 `?` 关闭帮助。输入或粘贴的文字会直接进入草稿。设置 `"mouse": "off"` 时，滚轮不会滚动其中任何一个。
 
 **自定义按键。** `~/.kumi/keys.json` 可以给 Kumi 的动作换上别的按键（`KUMI_KEYS_FILE` 可指定文件的其他位置）：
 
@@ -225,20 +225,20 @@ Kumi 占据整个终端窗口，并在 Kumi 关闭、崩溃或被停止时把窗
 
 - 每个动作的列表会取代它原来的按键，空列表则让它不再有按键。按键写作 `ctrl`、`alt`（或 `option`）、`shift` 加上名称：`enter`、`tab`、`esc`、`backspace`、`delete`、`insert`、`up` 或 `↑`（其他方向键同理）、`home`、`end`、`pageup`、`pagedown`、`space`、`f1` 到 `f12`，或单个字符（`ctrl+-`、`ctrl++`）。用空格隔开的两个键（`esc esc`）表示先后按下：只有当输入框里没有别的动作接收第一个键时，它才开始这一组；第二个键要在半秒内按下；这样的组合只在输入框里有效。
 - 多个动作共用一个键时，先试 keys.json 里的，再按一贯的顺序试 Kumi 自己的。
-- 在输入文字的地方（输入框、列表、`/` 和 `@` 菜单），单个字符不能作为按键；正在输入的搜索或筛选（对话详情、地图）独有的动作也不能。在那里它会被当作文字输入。输入框为空时，`?` 总是打开帮助；也可以给 `app.help` 再加按键（`f1`）。
+- 在输入文字的地方（输入框、列表、`/` 和 `@` 菜单），单个字符不能作为按键；正在输入的搜索或筛选（帮助、对话详情、地图）独有的动作也不能。在那里它会被当作文字输入。输入框为空时，`?` 总是打开帮助。`app.help` 的默认按键是 `f1`。
 - 启动时，Kumi 会把用不上的内容说一次：不认识的动作、读不懂的按键、输入文字处的单个字符、keys.json 给了同一个键的两个动作，以及排在 Kumi 自身按键之前的键。
 - 帮助（`/help`、`?`）、输入框下方、面板、地图和设置里的提示，以及 Kumi 的通知，都按 keys.json 写出按键。
 
 | 位置 | 动作与 Kumi 自己的按键 |
 | --- | --- |
 | 输入框 | `composer.send`（enter）、`composer.send-after`（Kumi 工作时的 tab）、`composer.take-back-waiting`（alt+↑）、`composer.new-line`（ctrl+j、alt+enter、shift+enter）、`composer.up`、`composer.down`、`composer.left`、`composer.right`、`composer.word-left`（alt+←、ctrl+←、alt+b）、`composer.word-right`（alt+→、ctrl+→、alt+f）、`composer.line-start`（home、ctrl+a）、`composer.line-end`（end、ctrl+e）、`composer.backspace`、`composer.take-back-file`（输入框为空时的 backspace）、`composer.delete`（delete、ctrl+d）、`composer.cut-word`（ctrl+w、alt+backspace、ctrl+backspace）、`composer.cut-to-end`（ctrl+k）、`composer.cut-to-start`（ctrl+u）、`composer.yank`（ctrl+y）、`composer.yank-earlier`（alt+y）、`composer.undo`（ctrl+-、ctrl+_）、`composer.history-search`（ctrl+r）、`composer.editor`（ctrl+g）、`composer.stash`（ctrl+s） |
-| Kumi | `app.stop`（esc）、`app.take-back`（输入框为空时的 esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（没有自己的按键：`?`）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
+| Kumi | `app.stop`（esc）、`app.take-back`（输入框为空时的 esc esc）、`app.interrupt`（ctrl+c）、`app.quit`（ctrl+d）、`app.background`（ctrl+b）、`app.paste-picture`（ctrl+v）、`app.redraw`（ctrl+l）、`app.settings`（f2）、`app.help`（f1）、`voice.talk`（ctrl+t）、`conversation.page-up`、`conversation.page-down`、`conversation.start`（ctrl+home）、`conversation.latest`（ctrl+end）、`conversation.details`（ctrl+o） |
 | 窗格 | `pane.toggle`（ctrl+\\）、`pane.tabs`（shift+tab）、`pane.tree`（tab）；标签页里有 `tabs.up`、`tabs.down`、`tabs.page-up`、`tabs.page-down`、`tabs.open`（enter）、`tabs.next`（shift+tab）、`tabs.leave`（esc、tab）；设备树里有 `tree.up`、`tree.down`、`tree.pin`（enter）、`tree.leave`（esc、tab） |
 | `/` 和 `@` 菜单 | `menu.up`、`menu.down`、`list.page-up`、`list.page-down`、`menu.complete`（tab）、`menu.run`（enter；在 `@` 中与 tab 一样放入选中的那一项）、`menu.close`（esc） |
 | 回看（ctrl+r） | `search.back`（ctrl+r）、`search.erase`（backspace）、`search.take`（enter、tab）、`search.cancel`（esc、ctrl+c） |
 | 聆听时 | `voice.send`（enter）、`voice.drop`（esc、ctrl+c） |
 | 选中的文字 | `selection.copy`（ctrl+c）、`selection.clear`（esc） |
-| 帮助 | `help.up`、`help.down`、`help.page-up`、`help.page-down`、`help.top`（home）、`help.end`（end）、`help.close`（esc、enter、ctrl+c、`?`） |
+| 帮助 | `help.up`、`help.down`、`help.page-up`、`help.page-down`、`help.top`（home）、`help.end`（end）、`help.close`（esc、enter、ctrl+c、`?`、f1）、`help.find`（ctrl+f）、`help.search-erase`、`help.search-clear`（ctrl+u）、`help.search-drop`（esc、ctrl+f、enter、ctrl+c） |
 | 旁问回答（`/btw`） | `aside.up`、`aside.down`、`aside.page-up`、`aside.page-down`、`aside.earlier`（←）、`aside.later`（→）、`aside.copy`（c）、`aside.close`（esc、enter、space、ctrl+c） |
 | 任务详情 | `job.up`、`job.down`、`job.page-up`、`job.page-down`、`job.stop`（x）、`job.again`（r）、`job.copy`（c）、`job.close`（esc、enter、space、ctrl+c） |
 | 设置 | `settings.previous`（←）、`settings.next`（→）、`list.first`（home）、`list.last`（end）、`list.page-up`、`list.page-down`、`list.clear`（ctrl+u） |

@@ -1486,6 +1486,65 @@ fn help_scrolled(h: &Harness) -> (usize, usize) {
     let count = |at: usize| found.get(at).map_or(0, |count| count.as_str().parse::<usize>().unwrap());
     (count(1) + count(3), count(2) + count(4))
 }
+case!(help_search_finds_keys_and_commands_and_leaves_the_draft_and_scroll_in_place, async {
+    let file = json!({ "help.close": ["q"], "help.down": ["j"], "composer.undo": ["ctrl+z"] });
+    let h = Harness::with(80, 25, Rc::new(Control::default()), |o| o.keys = Some(Ok(file)));
+    h.start().await;
+    h.connect();
+    h.type_text("open draft\x1bOP").await;
+    h.wait_for("Keys and commands").await;
+    h.has("ctrl+f find");
+    h.type_text("\x1b[6~").await;
+    let before = help_scrolled(&h);
+    assert!(before.0 > 1);
+    h.type_text("\x06CTRL-z undo").await;
+    h.wait_for("1 match").await;
+    h.has("Undo in the box");
+    assert!(!has(&h.screen(), "j scroll"));
+    assert!(!has(&h.screen(), "/settings"));
+    h.type_text("\x15\x1b[200~/settings\x1b[201~").await;
+    h.wait_for("Find: /settings").await;
+    h.has("1 match");
+    h.type_text("q").await;
+    h.wait_for("No matches").await;
+    h.type_text("\x7f").await;
+    h.wait_until_hidden("No matches").await;
+    h.type_text("\x15/quit👩‍🎤").await;
+    h.wait_for("No matches").await;
+    h.type_text("\x7f").await;
+    h.wait_for("Find: /quit▏").await;
+    h.has("Close Kumi");
+    h.escape().await;
+    h.wait_for("Keys and commands").await;
+    assert_eq!(help_scrolled(&h), before);
+    h.type_text("q").await;
+    h.wait_until_hidden("Keys and commands").await;
+    h.has("open draft");
+    h.type_text(" intact\r").await;
+    h.wait_for_call("submit:open draft intact").await;
+    h.close().await;
+});
+
+case!(short_help_screens_show_the_matching_command_and_keep_text_after_a_remapped_key, async {
+    let keys = json!({ "help.find": "/", "help.search-drop": [], "help.close": "q" });
+    let h = Harness::with(24, 8, Rc::new(Control::default()), |o| o.keys = Some(Ok(keys)));
+    h.start().await;
+    h.connect();
+    h.type_text("/help /settings\r").await;
+    h.wait_for("/settings").await;
+    h.escape().await;
+    h.wait_for("Help").await;
+    h.type_text("qdraft\x1bOP").await;
+    h.wait_for("Help").await;
+    h.type_text("/quit").await;
+    h.wait_for("/quit").await;
+    h.escape().await;
+    h.wait_for("Help").await;
+    h.type_text("q ok\r").await;
+    h.wait_for_call("submit:draft ok").await;
+    h.close().await;
+});
+
 case!(the_help_pages_to_its_end_at_every_size, async {
     for (width, height) in [(80, 30), (120, 36), (160, 40)] {
         let h = Harness::new(width, height);

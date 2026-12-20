@@ -4,7 +4,7 @@ use super::super::keymap::{action, label, Keymap};
 use super::super::{
     icons::{command_icon, IconStyle},
     render::Cursor,
-    width::text_width,
+    width::{text_width, truncate_left},
     wrap::{wrap, Span},
 };
 use super::draw_panel::Line;
@@ -13,6 +13,7 @@ use super::input::about;
 use super::*;
 use crate::has::Has;
 use kumi_agent::core::commands::{named, COMMANDS};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The widest the keys column gets: a key wider than this has what it does on the rows under it.
 const KEYS_MOST: i32 = 18;
@@ -121,8 +122,8 @@ pub(super) fn help_sections(has: Has, keymap: &Keymap, app: &str, tabs: &[String
                 "details.edit",
             ],
             "ctrl+o",
-            "The conversation in detail, with what each step was given and gave back: / searches it, { } go from request \
-             to request, [ prints it into the terminal's scrollback, v opens it in your editor",
+            "Follow the conversation live or read earlier steps and answers. / searches, { } jump between requests, \
+             [ prints to scrollback, v opens your editor",
         ),
     ];
     if has.mouse {
@@ -288,8 +289,8 @@ pub(super) fn help_sections(has: Has, keymap: &Keymap, app: &str, tabs: &[String
             },
         ),
         row("?", "This help, from an empty box"),
-        // `?` is a character typed; keys.json can give the help keys as well (f1).
-        keyed(&["app.help"], "", ""),
+        keyed(&["app.help"], "f1", "Open the help"),
+        keyed(&["help.find"], "ctrl+f", "Search the help by key, command or description"),
         keyed(&["app.settings"], "f2", "Open settings without losing the draft"),
     ];
     listed.extend(commands.into_iter().map(|command| vec![command]));
@@ -308,7 +309,7 @@ pub(super) fn help_sections(has: Has, keymap: &Keymap, app: &str, tabs: &[String
 /// the whole help through and wrapped under itself, with a blank row between sections. A command's row starts with its
 /// icon, as the `/` menu shows it (where `icons` draws glyphs). Where there's too little room beside the keys, what a
 /// key does goes under it. No row runs past `width` (5 cells or more: a panel is never narrower), and nothing is cut.
-pub(super) fn help_rows(sections: &[HelpSection], width: i32, icons: IconStyle) -> Vec<Vec<Span>> {
+fn help_rows(sections: &[HelpSection], width: i32, icons: IconStyle, headings: bool) -> Vec<Vec<Span>> {
     let width = width.max(1);
     let text = |line: &[Span]| line.iter().map(|span| span.text.as_str()).collect::<String>();
     let pad = |cells: i32| " ".repeat(cells.max(0) as usize);
@@ -320,10 +321,12 @@ pub(super) fn help_rows(sections: &[HelpSection], width: i32, icons: IconStyle) 
     let column = if beside { keys + 4 } else { 4 };
     let mut rows: Vec<Vec<Span>> = vec![];
     for (at, section) in sections.iter().enumerate() {
-        if at > 0 {
-            rows.push(vec![]);
+        if headings {
+            if at > 0 {
+                rows.push(vec![]);
+            }
+            rows.extend(wrap(&[sp(section.title, st::LABEL)], width));
         }
-        rows.extend(wrap(&[sp(section.title, st::LABEL)], width));
         for (key, does) in &section.rows {
             let words: Vec<String> = wrap(&[sp(does, st::TEXT)], (width - column).max(1)).iter().map(|line| text(line)).collect();
             let mark = icon(key);
@@ -351,38 +354,128 @@ pub(super) fn help_rows(sections: &[HelpSection], width: i32, icons: IconStyle) 
 }
 
 impl TuiApp {
-    /// What the help says in this session: the keys that work here, and the commands the `/` menu offers, in its words.
-    pub(super) fn help_sections(&self) -> Vec<HelpSection> {
-        let has = self.has();
-        let commands = COMMANDS.iter().filter(|command| has.offers(command)).map(|command| (command.name.into(), about(command)));
-        // The tabs shift+tab goes through: those on the strip.
-        let tabs: Vec<String> = self.0.tabs.titles().into_iter().map(|(_, title, _)| title).collect();
-        help_sections(has, &self.0.keymap, crate::daw::words().app, &tabs, commands.collect())
-    }
-    /// Opens the help: /help, or `?` on an empty box.
-    pub(super) fn open_help(&self) {
+    /// F1 works even with an unfinished request.
+    pub(super) fn open_help(&self, filter: &str) {
         self.0.tabs.leave();
         self.0.state.borrow_mut().tree_cursor = None;
-        self.open_overlay(HelpPanel { scroll: 0, shown: 1, most: 0 });
+        let mut panel = HelpPanel::default();
+        if !filter.is_empty() {
+            panel.return_to = Some(0);
+            panel.append(filter);
+        }
+        self.open_overlay(panel);
     }
 }
 
-/// The help, open over the conversation: scrolled `scroll` rows down; `shown` rows fit when it was last drawn, and it
-/// scrolls `most` rows at most.
+/// Compare before wrapping so a key or a phrase split over several rows is still searchable.
+fn filter_help(sections: &mut Vec<HelpSection>, query: &str) -> usize {
+    if !query.trim().is_empty() {
+        let matches = crate::has::help_filter(query);
+        // An exact command or shortcut should come before incidental mentions in other rows.
+        let exact = |key: &str| {
+            key.eq_ignore_ascii_case(query.trim()) || key.strip_prefix('/').is_some_and(|name| name.eq_ignore_ascii_case(query.trim()))
+        };
+        for section in &mut *sections {
+            section.rows.retain(|(key, does)| matches(&format!("{} {key} {does}", section.title)));
+            section.rows.sort_by_key(|(key, _)| !exact(key));
+        }
+        sections.retain(|section| !section.rows.is_empty());
+        sections.sort_by_key(|section| !exact(&section.rows[0].0));
+    }
+    sections.iter().map(|section| section.rows.len()).sum()
+}
+
+/// Reuse the wrapped rows while the conversation behind the help is updating.
+struct HelpPage {
+    width: i32,
+    headings: bool,
+    has: Has,
+    tabs: Vec<String>,
+    matches: usize,
+    query: String,
+    rows: Vec<Vec<Span>>,
+}
+
+#[derive(Default)]
 pub(super) struct HelpPanel {
     scroll: i32,
     shown: i32,
     most: i32,
+    page: Option<HelpPage>,
+    /// Where to go back to when the filter closes. None outside search.
+    return_to: Option<i32>,
+    query: String,
 }
-impl Overlay<TuiApp> for HelpPanel {
-    /// ↑↓, the pages, home and end scroll it; esc, enter, `?` and ctrl+c close it (keys.json can say other keys).
-    /// Anything else typed or pasted closes it and goes into the box, so none of what the producer goes on to type is
-    /// lost.
-    fn handle(&mut self, app: &TuiApp, event: InputEvent) -> Handled {
+
+impl HelpPanel {
+    pub(super) fn scope(&self) -> Scope {
+        if self.return_to.is_some() {
+            Scope::HelpSearch
+        } else {
+            Scope::Help
+        }
+    }
+
+    fn append(&mut self, text: &str) {
+        // Keep joined characters whole for backspace. Only the cleaned words reach the screen.
+        let remaining = 256usize.saturating_sub(self.query.chars().count());
+        self.query.extend(text.chars().take(remaining));
+        self.changed();
+    }
+
+    fn changed(&mut self) {
+        self.scroll = 0;
+        self.page = None;
+    }
+
+    fn prepare(&mut self, app: &TuiApp, width: i32, headings: bool) {
+        let has = app.has();
+        let tabs: Vec<String> = app.0.tabs.titles().into_iter().map(|(_, title, _)| title).collect();
+        if self.page.as_ref().is_some_and(|page| page.width == width && page.headings == headings && page.has == has && page.tabs == tabs) {
+            return;
+        }
+        let commands = COMMANDS.iter().filter(|command| has.offers(command)).map(|command| (command.name.into(), about(command)));
+        let mut sections = help_sections(has, &app.0.keymap, crate::daw::words().app, &tabs, commands.collect());
+        let query = app.clean(&self.query, usize::MAX).replace(['\n', '\r', '\t'], " ");
+        let matches = filter_help(&mut sections, &query);
+        let rows = if matches == 0 { vec![vec![sp("No matches", st::FAINT)]] } else { help_rows(&sections, width, app.0.icons, headings) };
+        self.page = Some(HelpPage { width, headings, has, tabs, matches, query, rows });
+    }
+    /// Resolve one chord. A typed character with no action still belongs to the editor.
+    fn act(&mut self, app: &TuiApp, event: &InputEvent) -> Option<Handled> {
         let page = (self.shown - 1).max(1);
-        for id in app.actions(Scope::Help, &event) {
+        let mut actions = app.actions(self.scope(), event);
+        // With search-drop unbound and only a printable close key, every exit would type into the
+        // query. Keep an unused Esc as a way back to the normal help keys.
+        if self.return_to.is_some()
+            && actions.is_empty()
+            && matches!(event, InputEvent::Key { name, .. } if name == "escape")
+            && app.0.keymap.key("help.search-drop").is_none()
+        {
+            actions.push("help.search-drop");
+        }
+        for id in actions {
             let scroll = match id {
-                "help.close" => return Handled::Close,
+                "help.find" => {
+                    self.return_to = Some(self.scroll);
+                    return Some(Handled::Kept);
+                }
+                "help.search-drop" => {
+                    self.query.clear();
+                    self.page = None;
+                    self.scroll = self.return_to.take().unwrap_or_default();
+                    return Some(Handled::Kept);
+                }
+                "help.search-erase" | "help.search-clear" => {
+                    if id == "help.search-clear" {
+                        self.query.clear();
+                    } else if let Some((at, _)) = self.query.grapheme_indices(true).next_back() {
+                        self.query.truncate(at);
+                    }
+                    self.changed();
+                    return Some(Handled::Kept);
+                }
+                "help.close" => return Some(Handled::Close),
                 "help.up" => self.scroll - 1,
                 "help.down" => self.scroll + 1,
                 "help.page-up" => self.scroll - page,
@@ -392,42 +485,114 @@ impl Overlay<TuiApp> for HelpPanel {
                 _ => continue,
             };
             self.scroll = scroll.clamp(0, self.most);
-            return Handled::Kept;
+            return Some(Handled::Kept);
         }
-        if matches!(event, InputEvent::Text { .. } | InputEvent::Paste { .. }) {
-            Handled::Pass(event)
-        } else {
-            Handled::Kept
+        None
+    }
+}
+
+impl Overlay<TuiApp> for HelpPanel {
+    /// The terminal can deliver a remapped key and the text following it in one read.
+    /// Text after a find key belongs to the query, text after a close key to the draft.
+    fn handle(&mut self, app: &TuiApp, event: InputEvent) -> Handled {
+        match event {
+            InputEvent::Text { text } => {
+                for (at, ch) in text.char_indices() {
+                    if self.return_to.is_some() {
+                        self.append(&text[at..]);
+                        break;
+                    }
+                    match self.act(app, &InputEvent::text(&ch.to_string())) {
+                        Some(Handled::Kept) => continue,
+                        Some(Handled::Close) if at + ch.len_utf8() < text.len() => {
+                            return Handled::Pass(InputEvent::text(&text[at + ch.len_utf8()..]));
+                        }
+                        Some(result) => return result,
+                        None => return Handled::Pass(InputEvent::text(&text[at..])),
+                    }
+                }
+                Handled::Kept
+            }
+            InputEvent::Paste { ref text } if self.return_to.is_some() => {
+                self.append(text);
+                Handled::Kept
+            }
+            InputEvent::Paste { .. } => Handled::Pass(event),
+            _ => self.act(app, &event).unwrap_or(Handled::Kept),
         }
     }
+
     /// Its title, then the rows that fit from under the header down to the box. How far it has scrolled is said beside
     /// the title, so no row loses its end to it. It's read rather than chosen from, so it takes more of a wide window
     /// than other panels, and less of it wraps.
     fn draw(&mut self, app: &TuiApp, screen: &mut Screen, area: Area) -> Option<Cursor> {
         let width = super::draw_panel::panel_width(100, area.boxed);
-        let rows = help_rows(&app.help_sections(), width - 4, app.0.icons);
-        let room = (area.box_top - 5 - 2).max(3);
+        let inner = width - 4;
+        let room = (area.box_top - 7).max(3).min((area.box_top - 4).max(1));
+        self.prepare(app, inner, room > 2 || self.return_to.is_none());
+        let page = self.page.as_ref().expect("just prepared");
+        let rows = &page.rows;
         (self.shown, self.most) = (room.min(rows.len() as i32), (rows.len() as i32 - room).max(0));
         self.scroll = self.scroll.clamp(0, self.most);
         let (above, below) = (self.scroll, self.most - self.scroll);
-        let mut title = Line::new("Keys and commands", st::TITLE);
-        title.right = match (above > 0, below > 0) {
+        let more = match (above > 0, below > 0) {
             (true, true) => Some(format!("↑ {above} · ↓ {below} more")),
             (true, false) => Some(format!("↑ {above} more")),
             (false, true) => Some(format!("↓ {below} more")),
             (false, false) => None,
+        };
+        let mut title = Line::new("Keys and commands", st::TITLE);
+        if self.return_to.is_some() {
+            let arrows = match (above > 0, below > 0) {
+                (true, true) => " ↑↓",
+                (true, false) => " ↑",
+                (false, true) => " ↓",
+                (false, false) => "",
+            };
+            let found = match (inner < 35, page.matches) {
+                (true, n) => format!("{n}{arrows}"),
+                (false, 1) => format!("1 match{arrows}"),
+                (_, n) => format!("{n} matches{arrows}"),
+            };
+            let room = inner - text_width(&found) - 2;
+            let label = if room >= 12 { "Find: " } else { "/" };
+            let query = truncate_left(&page.query, room - text_width(label) - 1);
+            title.text = format!("{label}{query}▏");
+            title.right = Some(sp(found, st::FAINT));
+        } else if inner < 40 {
+            title.text = "Help".into();
+            title.right = Some(sp(format!("{}/{}", above + self.shown, rows.len()), st::FAINT));
+        } else {
+            title.right = more.map(|more| sp(more, st::FAINT));
         }
-        .map(|more| sp(more, st::FAINT));
         let mut lines = vec![title];
-        for row in rows.into_iter().skip(self.scroll as usize).take(room as usize) {
+        for row in rows.iter().skip(self.scroll as usize).take(room as usize) {
             let mut line = Line::new("", st::TEXT);
-            line.spans = Some(row);
+            line.spans = Some(row.clone());
             lines.push(line);
         }
         app.draw_lines(screen, area.box_top, width, &lines, None)
     }
     fn hint(&self, app: &TuiApp) -> String {
-        app.keys_hint(&[(&["help.up", "help.down"], "to scroll"), (&["help.close"], "to close")])
+        let search = self.return_to.is_some();
+        let room = app.input_width();
+        let long = if search {
+            app.keys_hint(&[(&["help.search-clear"], "clear"), (&["help.search-drop"], "back")])
+        } else {
+            app.keys_hint(&[(&["help.find"], "find"), (&["help.up", "help.down"], "to scroll"), (&["help.close"], "to close")])
+        };
+        if text_width(&long) <= room {
+            long
+        } else if search {
+            app.keys_hint(&[(&["help.search-drop"], "back")])
+        } else {
+            let short = app.keys_hint(&[(&["help.find"], "find"), (&["help.close"], "close")]);
+            if text_width(&short) <= room {
+                short
+            } else {
+                app.keys_hint(&[(&["help.find"], "find")])
+            }
+        }
     }
     fn scroll(&mut self, _: &TuiApp, rows: i32) -> bool {
         self.scroll = (self.scroll + rows).clamp(0, self.most);
@@ -486,7 +651,7 @@ mod tests {
         let widths =
             |sections| (5..=120).flat_map(move |width| [IconStyle::Glyphs, IconStyle::Badges].map(|icons| (sections, width, icons)));
         for (sections, width, icons) in every_help().iter().flat_map(widths) {
-            let lines = lines(&help_rows(sections, width, icons));
+            let lines = lines(&help_rows(sections, width, icons, true));
             for line in &lines {
                 assert!(text_width(line) <= width, "{line:?} is wider than {width}");
             }
@@ -570,7 +735,7 @@ mod tests {
         // With Kumi's own keys, every row is as the help writes it.
         let own = said(&every_section());
         assert!(own.contains("ctrl+-  ctrl+_  Undo in the box") && own.contains("← →  Along the line"), "{own}");
-        assert!(!own.contains("Open the help"), "{own}");
+        assert!(own.contains("f1  Open the help") && own.contains("ctrl+f  Search the help"), "{own}");
     }
 
     #[test]
@@ -597,7 +762,7 @@ mod tests {
             [74, 96].into_iter().flat_map(move |width| [IconStyle::Glyphs, IconStyle::Badges].map(|icons| (sections, width, icons)))
         };
         for (sections, width, icons) in every_help().iter().flat_map(widths) {
-            let lines = lines(&help_rows(sections, width, icons));
+            let lines = lines(&help_rows(sections, width, icons, true));
             let joined = lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
             for (keys, does) in sections.iter().flat_map(|section| &section.rows) {
                 let does = does.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -618,7 +783,7 @@ mod tests {
 
     #[test]
     fn a_narrow_panel_puts_what_a_key_does_under_it() {
-        let lines = lines(&help_rows(&every_section(), 30, IconStyle::Glyphs));
+        let lines = lines(&help_rows(&every_section(), 30, IconStyle::Glyphs, true));
         let at = lines.iter().position(|line| line == "  enter").expect("enter on a row of its own");
         assert!(lines[at + 1].starts_with("    Send."), "{:?}", &lines[at..at + 2]);
         let quit = lines.iter().position(|line| line == "  ⊗ /quit").expect("a command on a row of its own, after its icon");

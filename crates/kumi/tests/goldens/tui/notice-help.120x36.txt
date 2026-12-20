@@ -1,7 +1,7 @@
   Kumi  ·  Night Drive                                                                                          ● Live
 
                                                                                 ╭─ FOCUS ──────────────────────────────╮
-╭─ Keys and commands ───────────────────────────────────────────── ↓ 81 more ─╮ │ Night Drive                          │
+╭─ Keys and commands ───────────────────────────────────────────── ↓ 82 more ─╮ │ Night Drive                          │
 │                                                                             │ │ Your selection will show here        │
 │  Send and steer                                                             │ │                                      │
 │    enter               Send. While Kumi works, it reads your message after  │ │                                      │
@@ -24,13 +24,13 @@
 │                        the tabs, it scrolls them)                           │ │                                      │
 │    ctrl+home           The start of the conversation                        │ │                                      │
 │    ctrl+end            Back to the latest                                   │ │                                      │
-│    ctrl+o              The conversation in detail, with what each step was  │ │                                      │
-│                        given and gave back: / searches it, { } go from      │ │                                      │
-│                        request to request, [ prints it into the terminal's  │ │                                      │
-│                        scrollback, v opens it in your editor                │ │                                      │
+│    ctrl+o              Follow the conversation live or read earlier steps   │ │                                      │
+│                        and answers. / searches, { } jump between requests,  │ │                                      │
+│                        [ prints to scrollback, v opens your editor          │ │                                      │
 │    drag                Copy text as you let go; double-click for a word,    │ │                                      │
+│                        triple-click for a line                              │ │                                      │
 ╰─────────────────────────────────────────────────────────────────────────────╯ │                                      │
                                                                                 │                                      │
-╭─────────────────────────────────────────────── ↑↓ to scroll · esc to close ─╮ │                                      │
+╭───────────────────────────────── ctrl+f find · ↑↓ to scroll · esc to close ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯
 
