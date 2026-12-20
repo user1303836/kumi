@@ -164,8 +164,17 @@ impl Inner {
         }
     }
     /// Closing, within the time the TUI gives it: quitting never waits on the network.
-    async fn close(&self) {
-        let _ = tokio::time::timeout(Duration::from_secs(6), self.session.op(op::Close {})).await;
+    async fn close(&self, code: i32) -> i32 {
+        match tokio::time::timeout(Duration::from_secs(6), self.session.op(op::Close {})).await {
+            Ok(Ok(())) => return code,
+            Ok(Err(error)) => self.say(&error.message()),
+            Err(_) => self.say("Kumi couldn't finish closing. Check that your conversation was saved."),
+        }
+        if code == ANSWERED {
+            FAILED
+        } else {
+            code
+        }
     }
 }
 
@@ -181,12 +190,10 @@ impl Terminal for Print {
                 Some(Err(error)) => {
                     *inner.said_error.borrow_mut() = Some(error.message());
                     inner.say(&format!("Kumi couldn't start: {}", error.message()));
-                    inner.close().await;
-                    return FAILED;
+                    return inner.close(FAILED).await;
                 }
                 None => {
-                    inner.close().await;
-                    return STOPPED;
+                    return inner.close(STOPPED).await;
                 }
             }
             let request = inner.options.request.clone();
@@ -214,8 +221,7 @@ impl Terminal for Print {
                     }
                 }
             };
-            inner.close().await;
-            code
+            inner.close(code).await
         }
         .boxed_local()
     }

@@ -1032,11 +1032,17 @@ impl Session {
         *self.0.saving.borrow_mut() = async { rx.await.unwrap_or(Ok(())) }.boxed_local().shared();
         let owner = Rc::downgrade(&self.0);
         tokio::task::spawn_local(async move {
-            let _ = previous.await;
-            let result = work.await;
-            if result.is_err() {
-                if let Some(owner) = owner.upgrade() {
-                    Session(owner).notice(format!("Kumi couldn't save {what}. Keep a copy of important replies before closing. Check free space, folder permissions and the size of the exchange."));
+            let previous = previous.await;
+            let mut result = work.await.map_err(|_| RuntimeError::plain(format!(
+                "Kumi couldn't save {what}. Keep a copy of important replies. Check free space, folder permissions and the size of the exchange."
+            )));
+            if let Some(owner) = owner.upgrade() {
+                if owner.state.borrow().state == TurnState::Closed {
+                    // Notices no longer reach the terminal. Carry the first failure through
+                    // the rest of the queue so close can report it after cleanup.
+                    result = previous.and(result);
+                } else if let Err(error) = &result {
+                    Session(owner).notice(error.message());
                 }
             }
             let _ = tx.send(result);
@@ -4175,7 +4181,7 @@ impl Session {
                 l.drafts.close().await;
             }
             let saving = this.0.saving.borrow().clone();
-            let _ = this.bounded(saving).await;
+            let saved = this.bounded(saving).await;
             // Its log is all on the disk before another Kumi may take the conversation up.
             if let Some(log) = this.0.options.log.clone() {
                 let _ = this
@@ -4201,7 +4207,7 @@ impl Session {
                 })
                 .await;
             let result = this.drop_resources().await;
-            let _ = tx.send(result);
+            let _ = tx.send(saved.and(result));
         });
         closing.await
     }
@@ -4245,6 +4251,19 @@ mod audio_notice_tests {
                 session.enqueue("the latest conversation", async { Ok(()) });
                 let written = session.0.saving.borrow().clone();
                 assert!(written.await.is_ok());
+                // The user closes while the next save is pending. Closed sessions drop notices.
+                let (send, wait) = oneshot::channel();
+                session.enqueue("the latest conversation", async {
+                    let _ = wait.await;
+                    Err(RuntimeError::plain("private path /missing"))
+                });
+                session.enqueue("the project name", async { Ok(()) });
+                let mut closing = std::pin::pin!(session.close());
+                assert!(futures::poll!(&mut closing).is_pending());
+                send.send(()).unwrap();
+                let failure = closing.await.unwrap_err().message();
+                assert!(failure.contains("conversation") && !failure.contains("/missing"), "{failure}");
+                assert_eq!(notices.borrow().len(), 1);
             })
             .await;
     }

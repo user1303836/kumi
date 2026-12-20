@@ -14,7 +14,10 @@ use crate::{
         },
         session_log::{log_name, read_log_file, ReadLog},
     },
-    kernel::budget::{json_bytes, transcript_of, SHORTENED},
+    kernel::{
+        agent::CARRY_ON_NOTE,
+        budget::{json_bytes, transcript_of, SHORTENED},
+    },
 };
 use async_trait::async_trait;
 use kumi_common::js::{
@@ -1265,6 +1268,16 @@ fn without_pictures(message: &Value) -> Cow<'_, Value> {
 }
 // Disk checkpoints also contain older string-form messages; keep those forms intact.
 fn bounded_messages(all: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+    // A reconnect prompt belongs to the same request. Starting there would lose
+    // the producer's words and the first part of the answer on reopening.
+    let begins = |message: &Value| {
+        if message["role"] != "user" {
+            return false;
+        }
+        let content = &message["content"];
+        let words = content.as_str().or_else(|| content[0]["text"].as_str()).unwrap_or_default();
+        !trim(words).ends_with(CARRY_ON_NOTE)
+    };
     let sizes: Vec<_> = all.iter().map(|m| json_bytes(m) + 1).collect();
     let mut total = sizes.iter().sum::<usize>() + 1;
     let mut start = 0;
@@ -1272,7 +1285,7 @@ fn bounded_messages(all: &[Value]) -> Result<Vec<Value>, RuntimeError> {
         loop {
             total -= sizes[start];
             start += 1;
-            if start >= all.len() || all[start]["role"] == "user" {
+            if start >= all.len() || begins(&all[start]) {
                 break;
             }
         }
@@ -1280,7 +1293,7 @@ fn bounded_messages(all: &[Value]) -> Result<Vec<Value>, RuntimeError> {
     let mut messages = all[start..].to_vec();
     let mut text_only = false;
     if messages.is_empty() {
-        if let Some(last) = all.iter().rposition(|m| m["role"] == "user") {
+        if let Some(last) = all.iter().rposition(begins) {
             // The last exchange as an array: its messages' bytes, the commas between them and the brackets.
             if sizes[last..].iter().sum::<usize>() + 1 <= 4 * MAX_CONVERSATION_BYTES {
                 messages = all[last..].to_vec();

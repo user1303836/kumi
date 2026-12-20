@@ -46,6 +46,16 @@ async fn a_large_tool_result_cant_make_a_successful_save_lose_the_latest_answer(
     assert!(stored.len() < 4096 && stored.contains("Study the routing") && stored.contains("The clip controls the decay."));
     assert!(!stored.contains("tool-result") && !stored.contains("tool-call"));
     assert!(serde_json::from_value::<Vec<kumi_ai::types::Message>>(Value::Array(messages)).is_ok());
+    // A model reconnect is part of the same exchange, even when only the tail fits.
+    let mut resumed = next.clone();
+    resumed.checkpoint.messages.extend([
+        json!({"role":"user","content":[{"type":"text","text":kumi_agent::kernel::agent::CARRY_ON_NOTE}]}),
+        json!({"role":"assistant","content":[{"type":"text","text":"Keep it."}]}),
+    ]);
+    reopened.save(A, id, &resumed).await.unwrap();
+    let continued = reopened.current(A).await.unwrap().unwrap().conversation;
+    let words = serde_json::to_string(&continued.checkpoint.messages).unwrap();
+    assert!(words.contains("Study the routing") && words.contains("The clip controls the decay.") && words.contains("Keep it."), "{words}");
     // If even the words don't fit, say so and preserve the previous readable file.
     next.saved_at = 3;
     next.checkpoint.messages[3]["content"][0]["text"] = json!("y".repeat(1_100_000));
