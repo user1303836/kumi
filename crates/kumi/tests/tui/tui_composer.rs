@@ -327,6 +327,19 @@ fn with_history(entries: &[&str]) -> (tempfile::TempDir, Rc<std::cell::RefCell<k
     (tmp, Rc::new(std::cell::RefCell::new(history)))
 }
 
+case!(taking_a_message_back_keeps_edits_to_recalled_words, async {
+    let (_tmp, history) = with_history(&["from history"]);
+    let h = Harness::with(120, 36, Rc::new(Control::default()), |o| o.history = Some(history));
+    h.start().await;
+    h.connect();
+    h.emit(serde_json::json!({"type":"state","state":"running"}));
+    h.type_text("later\t\x1b[A\x1b[A and more\x1b[1;3A").await;
+    h.emit(serde_json::json!({"type":"state","state":"idle"}));
+    h.type_text("\r").await;
+    h.wait_for_call("submit:later\nfrom history and more").await;
+    h.close().await;
+});
+
 case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
     let (_tmp, history) = with_history(&["make the kick punchier", "add reverb to the snare", "make the kick shorter"]);
     let h = Harness::with(120, 36, Rc::new(Control::default()), |o| o.history = Some(history));

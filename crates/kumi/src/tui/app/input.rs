@@ -534,6 +534,7 @@ impl TuiApp {
                 match id {
                     "composer.history-search" => self.search_back(),
                     "composer.editor" => self.edit_draft(),
+                    _ if self.picture_pending() => {}
                     _ => self.stash(),
                 }
             }
@@ -585,7 +586,7 @@ impl TuiApp {
                     return false;
                 }
                 // Past what the session takes at once, it stays in the box, said so.
-                if self.too_long(&raw) {
+                if self.picture_pending() || self.too_long(&raw) {
                     return true;
                 }
                 let (shown, words) = {
@@ -665,8 +666,7 @@ impl TuiApp {
                 let mut state = self.0.state.borrow_mut();
                 let Some(at) = state.held.iter().rposition(|h| h.delivery.get() == Delivery::Waiting) else { return false };
                 let item = state.held.remove(at);
-                state.editor.put_back(&[item.words]);
-                state.recall = None;
+                state.put_back([item.message]);
             }
             "composer.up" | "composer.down" => {
                 let width = self.input_width();
@@ -803,8 +803,6 @@ impl TuiApp {
             return Ok(());
         }
         let session = self.session();
-        self.remember_sent(&raw, &words);
-        self.0.state.borrow_mut().recall = None;
         let goal_running = {
             let state = self.0.state.borrow();
             state.goal.is_some() || state.objective.is_some()
@@ -816,7 +814,13 @@ impl TuiApp {
             state.turns_asked > 0 || state.starting
         };
         let now = Now { busy, goal_running, can: self.can(), fronts: self.has().fronts };
-        match commands::run(command, &now) {
+        let effect = commands::run(command, &now);
+        if matches!(effect, Effect::Message | Effect::Loop | Effect::Inspect) && self.picture_pending() {
+            return Ok(());
+        }
+        self.remember_sent(&raw, &words);
+        self.0.state.borrow_mut().recall = None;
+        match effect {
             Effect::Quit => {
                 self.clear_editor();
                 self.finish(0, None).await;
@@ -1219,13 +1223,12 @@ impl TuiApp {
             Effect::Message if now.busy => {
                 let when = {
                     let mut state = self.0.state.borrow_mut();
+                    let separate = state.needs_own_turn();
                     state.editor.clear();
                     if state.current.is_none() && !state.pending_turn {
                         state.activity = "getting ready".into();
                     }
-                    // A message naming something with @ waits for the answer: steering takes words alone, and what it
-                    // names would be lost.
-                    if (state.current.is_some() || state.pending_turn) && words.references().is_empty() {
+                    if (state.current.is_some() || state.pending_turn) && !separate {
                         "now"
                     } else {
                         "after"
@@ -1290,6 +1293,7 @@ impl TuiApp {
                         state.transcript.add(Entry::User { text: clean });
                     }
                     state.activity = if !text.is_empty() { "setting up the goal" } else { "picking the goal up" }.into();
+                    state.last_sent = None;
                     state.pending_turn = true;
                     state.turns_asked += 1;
                 }
@@ -1321,7 +1325,8 @@ impl TuiApp {
             }
             Effect::Loop | Effect::Inspect => {
                 self.clear_editor();
-                self.send(&raw).await;
+                let message = self.0.state.borrow_mut().take_message(raw, words);
+                self.send_message(message, None);
                 return Ok(());
             }
             Effect::Undo => {
@@ -1432,16 +1437,15 @@ impl TuiApp {
             Effect::Message => {
                 self.ready_for_more();
                 let text = string::trim(&self.clean(&shown, usize::MAX)).to_string();
-                {
+                let (message, entry) = {
                     let mut state = self.0.state.borrow_mut();
-                    state.transcript.add(Entry::User { text });
-                    state.last_sent = Some(raw.clone());
-                    state.last_words = Some(words.clone());
-                }
-                if self.instant(&raw).await {
+                    let entry = state.transcript.add(Entry::User { text });
+                    (state.take_message(raw, words), entry)
+                };
+                if message.attachments.is_empty() && message.words.references().is_empty() && self.instant(&message.text).await {
                     return Ok(());
                 }
-                self.send_naming(&raw, words.references()).await;
+                self.send_message(message, Some(entry));
                 return Ok(());
             }
         }
@@ -1498,6 +1502,14 @@ impl TuiApp {
         drop(state);
         self.0.scheduler.request();
     }
+    /// Clipboard capture is asynchronous. Don't send a message without the picture just requested.
+    fn picture_pending(&self) -> bool {
+        if !self.0.state.borrow().pasting {
+            return false;
+        }
+        self.toast("Still reading the picture. Send once it appears.", NoticeTone::Info);
+        true
+    }
     /// ctrl+v: a picture on the clipboard, such as a screenshot, goes with the next message.
     fn paste_picture(&self) {
         // One read at a time: PowerShell takes a couple of seconds to start.
@@ -1522,23 +1534,25 @@ impl TuiApp {
     /// answer says what changed, marked instant, and the change is in HISTORY with its undo. Anything else, or a phrase
     /// Kumi can't run as asked (a track it can't tell for sure), goes to the model as written.
     async fn instant(&self, raw: &str) -> bool {
-        if !self.0.preferences.get().instant
-            || !self.can().instant
-            || !self.0.state.borrow().attachments.is_empty()
-            || kumi_agent::core::phrases::parse(raw).is_none()
-        {
+        if !self.0.preferences.get().instant || !self.can().instant || kumi_agent::core::phrases::parse(raw).is_none() {
             return false;
         }
         let started = perf_now();
         {
             let mut state = self.0.state.borrow_mut();
             state.instant_running = true;
+            state.last_sent = None;
+            // The DAW can go idle before we know whether the model needs to handle this phrase.
+            state.turns_asked += 1;
             state.activity = "changing".into();
         }
         self.0.scheduler.request();
         let outcome = self.session().op(op::Instant { text: raw.into() }).await;
         self.0.state.borrow_mut().instant_running = false;
-        let Ok(Some(outcome)) = outcome else { return false };
+        let Ok(Some(outcome)) = outcome else {
+            self.turn_answered(false);
+            return false;
+        };
         let text = string::trim(&self.clean(&outcome.text, 2000)).to_string();
         let mut state = self.0.state.borrow_mut();
         state.transcript.add(Entry::Assistant {
@@ -1552,42 +1566,46 @@ impl TuiApp {
         });
         state.view.follow();
         drop(state);
+        self.turn_answered(true);
         self.0.scheduler.request();
         true
     }
-    pub(super) async fn send(&self, raw: &str) -> bool {
-        self.send_naming(raw, vec![]).await
-    }
-    /// `send`, with what the message names with `@`.
-    pub(super) async fn send_naming(&self, raw: &str, references: Vec<Reference>) -> bool {
-        let (pinned, attachments) = {
+    /// Reserve the turn before yielding to input or jobs. The composer can already hold a different draft
+    /// by the time the session finishes reading this request's files.
+    pub(super) fn send_message(&self, message: Outgoing, entry: Option<EntryRef>) {
+        let request = op::Submit {
+            input: message.text.clone(),
+            pinned: message.pinned.as_ref().map(|p| p.pin.clone()),
+            attachments: message.attachments.clone(),
+            references: message.words.references(),
+        };
+        {
             let mut state = self.0.state.borrow_mut();
             if state.closing {
-                return false;
+                return;
             }
             state.activity = "thinking".into();
             state.pending_turn = true;
             state.turns_asked += 1;
-            (state.pinned.as_ref().map(|p| p.pin.clone()), std::mem::take(&mut state.attachments))
-        };
-        self.0.scheduler.request();
-        let sent = self.session().op(op::Submit { input: raw.into(), pinned, attachments: attachments.clone(), references }).await;
-        self.turn_answered(sent.is_ok());
-        if let Err(error) = sent {
-            // Files that didn't go stay, to change or send again.
-            let mut state = self.0.state.borrow_mut();
-            let added = std::mem::replace(&mut state.attachments, attachments);
-            state.attachments.extend(added);
-            drop(state);
-            self.0.state.borrow_mut().pending_turn = false;
-            if !self.0.state.borrow().closing {
-                self.error(&error);
-            }
-            self.0.scheduler.request();
-            return false;
+            state.last_sent = Some(message);
         }
         self.0.scheduler.request();
-        true
+        self.when_answered(request, move |app, sent| {
+            if let Err(error) = &sent {
+                let mut state = app.0.state.borrow_mut();
+                state.pending_turn = false;
+                if !state.closing {
+                    if let Some(entry) = entry {
+                        state.transcript.remove(&entry);
+                    }
+                    state.return_last();
+                    drop(state);
+                    app.error(error);
+                }
+            }
+            app.turn_answered(sent.is_ok());
+            app.0.scheduler.request();
+        });
     }
     fn ask(&self, question: &str) {
         let id = {

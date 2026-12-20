@@ -323,13 +323,20 @@ enum Delivery {
     Accepted,
 }
 
-struct Held {
+/// Everything that belongs to one request, captured before the producer can start another draft.
+#[derive(Clone)]
+struct Outgoing {
     /// What the session gets: each chip's whole paste in its place.
     text: String,
-    /// What the conversation shows: each chip as its label.
-    shown: String,
     /// The words as the box held them, to come back there as they were, chips and all.
     words: Composed,
+    attachments: Vec<Attachment>,
+    pinned: Option<Pin>,
+}
+struct Held {
+    message: Outgoing,
+    /// What the conversation shows: each chip as its label.
+    shown: String,
     when: &'static str,
     /// An acknowledgement can arrive after other entries (or this one) left the queue.
     delivery: Rc<Cell<Delivery>>,
@@ -540,12 +547,8 @@ struct State {
     references: Option<Naming>,
     /// How many times the session was asked what `@` names: an answer to an older ask is dropped.
     reference_asks: u64,
-    last_sent: Option<String>,
-    /// The last message sent, as the box held it: the session handing it back puts its chips back too.
-    last_words: Option<Composed>,
-    /// A held message being sent after an answer: handed back by the session meanwhile, it's left to the send's own
-    /// failure to put back, so it comes back once.
-    sending_held: Option<String>,
+    /// Retrying a request must not take the files or pin of a newer draft.
+    last_sent: Option<Outgoing>,
     /// The messages sent this run with chips, by their history entry, newest last: ↑ brings them back as chips.
     sent_words: Vec<(String, Composed)>,
     tree: Option<DeviceTree>,
@@ -654,6 +657,62 @@ struct State {
     plan_before: Option<kumi_ai::providers::usage::PlanWindow>,
 }
 impl State {
+    fn take_message(&mut self, text: String, words: Composed) -> Outgoing {
+        Outgoing { text, words, attachments: std::mem::take(&mut self.attachments), pinned: self.pinned.clone() }
+    }
+
+    /// Steering delivers only words. A file, a reference, or a different target needs its own request.
+    fn needs_own_turn(&self) -> bool {
+        !self.attachments.is_empty()
+            || !self.editor.references().is_empty()
+            || self.pinned.as_ref().map(|pin| &pin.pin) != self.last_sent.as_ref().and_then(|m| m.pinned.as_ref()).map(|pin| &pin.pin)
+    }
+
+    fn return_files(&mut self, mut files: Vec<Attachment>) {
+        if files.is_empty() {
+            return;
+        }
+        files.append(&mut self.attachments);
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|file| seen.insert(file.path.clone()));
+        self.attachments = files;
+    }
+
+    /// Messages come back above the draft in sending order, with any new files kept after theirs.
+    fn put_back(&mut self, messages: impl IntoIterator<Item = Outgoing>) {
+        self.finish_recall();
+        let mut files = vec![];
+        let mut words = vec![];
+        let mut conflict = false;
+        for message in messages {
+            if words.is_empty() && self.editor.is_empty() && self.attachments.is_empty() && !self.pasting {
+                self.pinned = message.pinned;
+            } else if self.pinned.as_ref().map(|p| &p.pin) != message.pinned.as_ref().map(|p| &p.pin) {
+                conflict = true;
+            }
+            words.push(message.words);
+            files.extend(message.attachments);
+        }
+        if conflict {
+            self.pinned = None;
+            self.transcript.add(Entry::Notice {
+                text: "These drafts had different targets. Check the combined message and pin a target before sending.".into(),
+                tone: NoticeTone::Warn,
+            });
+        }
+        self.editor.put_back(&words);
+        self.return_files(files);
+        self.menu_dismissed = true;
+    }
+
+    /// A refusal can arrive through Resend, through the submit result, or both. Restore the request only once.
+    fn return_last(&mut self) {
+        if let Some(sent) = self.last_sent.take() {
+            let rest = std::mem::take(&mut self.held);
+            self.put_back(std::iter::once(sent).chain(rest.into_iter().map(|h| h.message)));
+        }
+    }
+
     fn new(options: &TuiOptions) -> Self {
         Self {
             shared: None,
@@ -755,8 +814,6 @@ impl State {
             references: None,
             reference_asks: 0,
             last_sent: None,
-            last_words: None,
-            sending_held: None,
             sent_words: Vec::new(),
             tree: None,
             tree_revision: 0,
@@ -1113,6 +1170,19 @@ impl TuiApp {
     /// nothing there.
     fn actions(&self, scope: Scope, event: &InputEvent) -> Vec<&'static str> {
         Chord::of(event).map(|chord| self.0.keymap.actions(scope, &chord)).unwrap_or_default()
+    }
+    /// An unsolicited choice or job must not claim Enter while the producer is composing.
+    fn free_for_prompt(&self, state: &State) -> bool {
+        !state.closing
+            && state.setup.is_none()
+            && state.overlays.is_empty()
+            && state.held.is_empty()
+            && state.editor.is_empty()
+            && state.attachments.is_empty()
+            && state.search.is_none()
+            && !state.pasting
+            && !self.0.tty.lent()
+            && !self.0.voice.as_ref().is_some_and(|voice| voice.active())
     }
     fn busy(&self) -> bool {
         matches!(self.session().status().state, TurnState::Running | TurnState::Cancelling)
