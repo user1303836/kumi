@@ -16,7 +16,7 @@ impl Studies {
         if report.is_none() && active.is_none() {
             return Ok(String::new());
         }
-        let mut brief = json!({"sources":active.map(|p|p.scan.describe())});
+        let mut brief = json!({"sources":active.map(|p|p.scan.describe(report.as_ref()))});
         if let Some(report) = report {
             brief["study"] = json!(report.entry.id);
             brief["at"] = json!(report.entry.at);
@@ -106,7 +106,7 @@ impl KernelTool for Reader {
         if input.get("list") == Some(&Value::Bool(true)) {
             let studies = self.store.list(&self.project).await?;
             let mut response = json!({"untrusted":true,"studies":studies.iter().skip(offset).take(24).collect::<Vec<_>>()});
-            if offset + 24 < studies.len() {
+            if offset.saturating_add(24) < studies.len() {
                 response["nextOffset"] = json!(offset + 24);
             }
             return Ok(ToolResult::text(stringify(&response)));

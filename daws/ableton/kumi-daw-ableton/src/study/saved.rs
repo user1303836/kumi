@@ -52,13 +52,18 @@ fn scan(path: &Path, previous: Option<&str>, signal: Signal) -> Option<Capture> 
 #[derive(Default)]
 struct Reader {
     stack: Vec<String>,
+    ids: Vec<Option<i64>>,
+    event_count: usize,
+    pitch: Option<u8>,
+    pitch_start: usize,
+    point_count: usize,
     set: bool,
     tracks: bool,
     invalid: bool,
     facts: Vec<Fact>,
     owners: Vec<(usize, usize)>, // element depth, index in facts
     keys: HashSet<String>,
-    settings: HashMap<usize, usize>,
+    settings: HashMap<usize, (usize, usize)>,
     targets: HashMap<i64, Option<(usize, String)>>,
     envelopes: Vec<usize>,
     macros: HashMap<(usize, String), String>,
@@ -94,10 +99,14 @@ impl Reader {
         for index in self.envelopes {
             let Some(id) = self.facts[index].data["pointee"].as_i64() else { continue };
             let Some(Some((owner, field))) = self.targets.get(&id) else { continue };
-            let name = self.macros.get(&(*owner, field.clone())).unwrap_or(field);
+            let label = field.rsplit(':').next().unwrap_or(field);
+            let name = self.macros.get(&(*owner, label.into())).map(String::as_str).unwrap_or(label);
             let target = &self.facts[*owner];
             let link = json!({"key":target.key,"owner":target.name,"field":field,"name":name,"track":target.track});
-            self.facts[index].name = name.clone();
+            self.facts[index].name = name.to_owned();
+            for page in self.facts[index + 1..].iter_mut().take_while(|f| f.kind == "events") {
+                page.name = name.to_owned();
+            }
             self.facts[index].data["target"] = link;
         }
         Some(self.facts)
@@ -109,6 +118,9 @@ impl Reader {
             key.push_str(&self.facts[owner].key);
             data["parent"] = json!(key);
             key.push(':');
+        }
+        if let Some(slot) = data["slot"].as_i64() {
+            key.push_str(&format!("slot{slot}:"));
         }
         key.push_str(kind);
         if let Some(id) = id(attrs) {
@@ -129,21 +141,63 @@ impl Reader {
 
     fn setting(&mut self, owner: usize, field: &str, value: Value) {
         // Keep blocks small enough to read even for instruments with hundreds of controls.
-        let block = self.settings.get(&owner).copied().filter(|&i| self.facts[i].data["values"].as_array().is_some_and(|v| v.len() < 20));
+        let last = self.settings.get(&owner).copied();
+        let block = last.map(|(index, _)| index).filter(|&i| self.facts[i].data["values"].as_array().is_some_and(|v| v.len() < 20));
         let index = block.unwrap_or_else(|| {
             let i = self.facts.len();
             let parent = &self.facts[owner];
+            let part = last.map_or(0, |(_, n)| n + 1);
             self.facts.push(Fact {
                 kind: "settings".into(),
-                key: format!("{}:s{i}", parent.key),
+                key: format!("{}:s{part}", parent.key),
                 name: parent.name.clone(),
                 track: String::new(),
                 data: json!({"owner":parent.key,"values":[]}),
             });
-            self.settings.insert(owner, i);
+            self.settings.insert(owner, (i, part));
             i
         });
         self.facts[index].data["values"].as_array_mut().unwrap().push(json!([field, value]));
+    }
+
+    // Each page names the enclosing clip or envelope. Order is document order, in
+    // the source timebase, including disabled notes and Live's initial automation event.
+    fn event(&mut self, owner: usize, kind: &str, offset: usize, values: Value) {
+        self.event_count += 1;
+        if self.event_count > 500_000 {
+            self.invalid = true;
+            return;
+        }
+        if offset.is_multiple_of(32) {
+            let parent = &self.facts[owner];
+            let columns =
+                if kind == "events" { "time,value,curve1x?,curve1y?,curve2x?,curve2y?" } else { "time,duration,velocity,enabled" };
+            self.facts.push(Fact {
+                kind: kind.into(),
+                name: parent.name.clone(),
+                key: format!("{}:{kind}:{offset:06}", parent.key),
+                track: String::new(),
+                data: json!({"parent":parent.key,"offset":offset,"columns":columns,"rows":[]}),
+            });
+        }
+        let Some(rows) = self.facts.last_mut().and_then(|f| f.data["rows"].as_array_mut()) else {
+            self.invalid = true;
+            return;
+        };
+        rows.push(values);
+    }
+    fn field(&self, base: usize) -> String {
+        let start = (base + 1).max(self.stack.len().saturating_sub(4));
+        self.stack
+            .iter()
+            .zip(&self.ids)
+            .skip(start)
+            .map(|(tag, id)| match id {
+                Some(id) => format!("{tag}[{id}]"),
+                None => tag.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(":")
     }
 
     fn visit(&mut self, tag: &str, attrs: &str) {
@@ -189,11 +243,19 @@ impl Reader {
                             data[key] = json!(n(v, data[key].as_f64().unwrap_or(v)));
                         }
                     }
-                    let event = json!({"time":number(attrs,"Time"),"value":value});
+                    let time = number(attrs, "Time");
+                    let event = json!({"time":time,"value":value});
                     if count == 0 {
                         data["first"] = event.clone();
                     }
                     data["last"] = event;
+                    let mut point = vec![json!(time), value];
+                    if attrs.contains("CurveControl") {
+                        point.extend(
+                            ["CurveControl1X", "CurveControl1Y", "CurveControl2X", "CurveControl2Y"].map(|key| json!(number(attrs, key))),
+                        );
+                    }
+                    self.event(owner, "events", count as usize, Value::Array(point));
                 }
             }
             return;
@@ -226,19 +288,30 @@ impl Reader {
                         clip.data[tag] = v;
                     }
                 }
-                "KeyTrack" => self.notes = 0,
+                "KeyTrack" => {
+                    self.notes = 0;
+                    self.pitch = None;
+                    self.pitch_start = self.point_count;
+                }
                 "MidiNoteEvent" => {
                     self.notes += 1;
                     clip.data["notes"] = json!(clip.data["notes"].as_u64().unwrap_or(0) + 1);
-                    if let Some(v) = number(attrs, "Velocity") {
+                    let velocity = number(attrs, "Velocity");
+                    if let Some(v) = velocity {
                         let (lo, hi) = self.velocity.unwrap_or((v, v));
                         self.velocity = Some((lo.min(v), hi.max(v)));
                     }
+                    let enabled = attribute(attrs, "IsEnabled").and_then(|s| s.parse::<bool>().ok());
+                    self.event(
+                        owner,
+                        "notes",
+                        self.point_count,
+                        json!([number(attrs, "Time"), number(attrs, "Duration"), velocity, enabled]),
+                    );
+                    self.point_count += 1;
                 }
                 "MidiKey" if parent == "KeyTrack" => {
-                    if let Some(key) = attribute(attrs, "Value").and_then(|v| v.parse::<u8>().ok()) {
-                        *self.pitches.entry(key).or_default() += self.notes;
-                    }
+                    self.pitch = attribute(attrs, "Value").and_then(|v| v.parse::<u8>().ok());
                 }
                 _ => {}
             }
@@ -256,7 +329,10 @@ impl Reader {
             if has("FreezeSequencer") {
                 return;
             }
-            self.start("clip", tag, attrs, json!({"type":tag,"lane":lane,"notes":0,"envelopes":0}));
+            // The numbered slot can wrap a second, unnumbered ClipSlot/Value pair.
+            let slot = self.stack.iter().zip(&self.ids).rev().find_map(|(tag, index)| (tag == "ClipSlot").then_some(*index).flatten());
+            self.start("clip", tag, attrs, json!({"type":tag,"lane":lane,"slot":slot,"notes":0,"envelopes":0}));
+            self.point_count = 0;
             self.velocity = None;
             self.pitches.clear();
             return;
@@ -313,13 +389,13 @@ impl Reader {
             }
             "Manual" => {
                 if let Some(v) = scalar(attrs) {
-                    let field = self.stack[(base + 1).max(depth.saturating_sub(3))..].join("/");
+                    let field = self.field(base);
                     self.setting(owner, &field, v);
                 }
             }
             "AutomationTarget" | "ModulationTarget" => {
                 if let Some(id) = id(attrs).filter(|id| *id >= 0) {
-                    let field = parent.to_owned();
+                    let field = self.field(base);
                     self.targets.entry(id).and_modify(|target| *target = None).or_insert(Some((owner, field)));
                     if self.targets.len() > 250_000 {
                         self.invalid = true;
@@ -341,15 +417,34 @@ impl TagHandler for Reader {
             return;
         }
         self.visit(tag, attrs);
+        self.ids.push(if attrs.contains("Id=") { id(attrs) } else { None });
         self.stack.push(tag.into());
     }
     fn close(&mut self, tag: &str) {
         if self.invalid {
             return;
         }
+        self.ids.pop();
         if self.stack.pop().as_deref() != Some(tag) {
             self.invalid = true;
             return;
+        }
+        if tag == "KeyTrack" && self.owners.last().is_some_and(|&(_, i)| self.facts[i].kind == "clip") {
+            // MidiKey may follow the notes. Fill in the pitch on this key track's rows only.
+            if let Some(key) = self.pitch {
+                *self.pitches.entry(key).or_default() += self.notes;
+            }
+            let mut remaining = self.point_count.saturating_sub(self.pitch_start);
+            for page in self.facts.iter_mut().rev().take_while(|f| f.kind == "notes") {
+                if remaining == 0 {
+                    break;
+                }
+                page.data["columns"] = json!("time,duration,velocity,enabled,pitch");
+                for row in page.data["rows"].as_array_mut().unwrap().iter_mut().rev().take(remaining) {
+                    row.as_array_mut().unwrap().push(json!(self.pitch));
+                    remaining -= 1;
+                }
+            }
         }
         if let Some(&(depth, index)) = self.owners.last().filter(|(depth, _)| *depth == self.stack.len()) {
             self.owners.pop();
@@ -391,13 +486,13 @@ mod tests {
         <ArrangerAutomation><Events>
           <MidiClip Id="0"><Name Value="HOLD"/><CurrentStart Value="3.25"/><Envelopes><Envelopes>
             <ClipEnvelope Id="0"><EnvelopeTarget><PointeeId Value="25"/></EnvelopeTarget>
-              <Automation><Events><FloatEvent Time="0" Value="1"/><FloatEvent Time="2" Value="0"/></Events></Automation>
+              <Automation><Events><FloatEvent Time="0" Value="1"/><FloatEvent Time="1.5" Value="0.25"/><FloatEvent Time="2" Value="0"/></Events></Automation>
             </ClipEnvelope>
           </Envelopes></Envelopes></MidiClip>
         </Events></ArrangerAutomation>
-        <ClipSlotList><ClipSlot Id="12"><MidiClip Id="0"><Name Value="Command"/>
-          <Notes><KeyTracks><KeyTrack><Notes><MidiNoteEvent Velocity="1"/><MidiNoteEvent Velocity="99"/></Notes><MidiKey Value="15"/></KeyTrack></KeyTracks></Notes>
-        </MidiClip></ClipSlot></ClipSlotList>
+        <ClipSlotList><ClipSlot Id="12"><ClipSlot><Value><MidiClip Id="0"><Name Value="Command"/>
+          <Notes><KeyTracks><KeyTrack><Notes><MidiNoteEvent Time="0.5" Duration="2" Velocity="1" IsEnabled="false"/><MidiNoteEvent Velocity="99"/></Notes><MidiKey Value="15"/></KeyTrack><KeyTrack><MidiKey Value="24"/><Notes><MidiNoteEvent Time="1" Velocity="50"/></Notes></KeyTrack></KeyTracks></Notes>
+        </MidiClip></Value></ClipSlot></ClipSlot></ClipSlotList>
       </MainSequencer>
       <DeviceChain><Devices>
         <InstrumentGroupDevice Id="0">
@@ -439,8 +534,12 @@ mod tests {
         assert_eq!(envelope.data["parent"], clip.key);
         assert_eq!(envelope.data["target"]["owner"], "Switch");
         assert_eq!(envelope.data["target"]["field"], "MacroControls.0");
-        assert_eq!(envelope.data["events"], 2);
-        assert_eq!(fact("clip", "Command").data["notesByPitch"], json!([[15, 2]]));
+        assert_eq!(envelope.data["events"], 3);
+        assert_eq!(fact("events", "Mute & Hold").data["rows"][1], json!([1.5, 0.25]));
+        assert_eq!(fact("clip", "Command").data["slot"], 12);
+        assert_eq!(fact("notes", "Command").data["rows"][0], json!([0.5, 2., 1., false, 15]));
+        assert_eq!(fact("notes", "Command").data["rows"][2][4], 24);
+        assert_eq!(fact("clip", "Command").data["notesByPitch"], json!([[15, 2], [24, 1]]));
         assert_eq!(fact("clip", "Command").data["velocityRange"], json!([1., 99.]));
         assert_eq!(fact("route", "MidiInputRouting").data["LowerDisplayString"], "Post FX");
         assert_eq!(fact("device", "PluginDevice").data["parent"], fact("chain", "Side").key);

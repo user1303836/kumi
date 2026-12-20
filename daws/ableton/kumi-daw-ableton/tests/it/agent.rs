@@ -2816,7 +2816,9 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join("Fixture.als");
         std::fs::write(&file, r#"<Ableton><LiveSet><Tracks><AudioTrack Id="7"><Name><EffectiveName Value="Only on disk"/></Name></AudioTrack></Tracks></LiveSet></Ableton>"#).unwrap();
-        let endpoint = Rc::new(Live { file: file.to_string_lossy().into(), calls: RefCell::new(vec![]) });
+
+
+        let endpoint = Rc::new(Live { file: file.to_string_lossy().into(), replace_track_after_devices:Default::default(), calls: RefCell::new(vec![]) });
         let expected = format!("# Signal flow\n\n{}\n\nThe cue bypasses the limiter.", "L → R / 演奏\n".repeat(3500));
         let start = |script: Script| {
             let factory: KernelFactory = Rc::new(move |options| {
@@ -2855,8 +2857,9 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
                 projects_dir: projects.clone(),
                 producer_file: home.path().join("producer.json"),
             }));
+            options.log = Some(kumi_agent::core::session_log::SessionLog::new(home.path().join("logs"), Places::LIVE, Rc::new(str::to_owned)));
             options.conversations = Some(kumi_agent::core::conversations::create_conversation_store(projects.clone()));
-            options.studies = Some(Studies::new(projects, Places::LIVE, Rc::new(str::to_owned)));
+            options.studies = Some(Studies::new(projects, Places::LIVE, str::to_owned));
             options.listen = true;
             (create_session(options).unwrap(), events)
         };
@@ -2885,6 +2888,7 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
                 assert!(!prompt.contains("not-a-durable-id") && !prompt.contains("ignored"));
                 answer(&report)
             },
+            4 => answer("Understood. I'll leave the cue alone."),
             _ => panic!("unexpected model request"),
         }));
         first.start().await.unwrap();
@@ -2908,6 +2912,10 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
             assert!(saved < shown, "read the study back before reciting it");
         }
         assert_eq!(first.read_study(None).await.unwrap(), expected);
+
+
+        first.submit("/readonly The cue is a timing signal. Its tempo moves by ear.",None).await.unwrap();
+        let original = first.conversation_now().await.unwrap().id;
         first.close().await.unwrap();
         let (next, _) = start(Rc::new(|args, n| {
             let prompt = js(&args.prompt);
@@ -2926,25 +2934,86 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
         next.new_conversation().await.unwrap();
         next.submit("Read-only. What bypasses the limiter? Don't save anything to memory.", None).await.unwrap();
         assert_eq!(next.memory().await.unwrap().unwrap().studies.len(), 1);
+
+        let check_reads = || {
+            let calls = endpoint.calls.take();
+            assert!(calls.iter().all(|(name, _)| matches!(name.as_str(), "live_status" | "live_song_state" | "live_discover" | "live_data_read")), "{calls:?}");
+        };
+        check_reads();
+        // A regular request after an external save should update the inventory. A
+        // later partial save cannot erase it or present the old version as current.
+        let refresh = |partial:bool|start(Rc::new(move|args,n|{
+            let prompt=js(&args.prompt);
+            match n {
+                1 => Scripted::Parts(vec![call("call_tool", r#"{"name":"read_study","input":{"source":"saved","kind":"track"}}"#),tool_calls()]),
+                2 => {
+                    assert!(prompt.contains("New on disk") && !prompt.contains("Only on disk"));
+                    if partial {assert!(prompt.contains("historicalOnly") && prompt.contains("unavailable"));}
+                    else {assert!(prompt.contains("changedSinceStudy"));}
+                    answer("The name changed.")
+                }
+                _=>panic!("unexpected refresh"),
+            }
+        }));
+        for partial in [false,true] {
+            let doc=if partial {"<Ableton><LiveSet><Tracks>"} else {r#"<Ableton><LiveSet><Tracks><AudioTrack Id="7"><Name><EffectiveName Value="New on disk"/></Name></AudioTrack></Tracks></LiveSet></Ableton>"#};
+            std::fs::write(&file,doc).unwrap();
+            let (regular,_) = refresh(partial);
+            regular.start().await.unwrap();
+            regular.new_conversation().await.unwrap();
+            regular.submit("What did I rename?",None).await.unwrap();
+            assert_eq!(regular.read_study(None).await.unwrap(),expected);
+            regular.close().await.unwrap();
+        }
+        endpoint.calls.take();
         assert!(next.forget(id).await.unwrap().is_some());
         assert!(next.read_study(Some(id)).await.is_err());
         next.keep_conversation_study().await.unwrap();
         let kept = next.read_study(None).await.unwrap();
         assert!(kept.contains("What bypasses the limiter?") && kept.contains("The cue does."));
         assert!(!kept.contains("project_study_untrusted") && !kept.contains("The cue bypasses the limiter."));
+        assert!(next.resume_conversation(&original).await.unwrap());
+        next.keep_conversation_study().await.unwrap();
+        let discussion=next.read_study(None).await.unwrap();
+        assert!(discussion.contains("Its tempo moves by ear.") && discussion.contains(expected.trim()));
+        assert!(!discussion.contains("project_study_untrusted") && !discussion.contains("Only on disk"));
         next.close().await.unwrap();
         let (short, _) = start(Rc::new(|_, _| Scripted::Parts(
             [text("This breaks off mid sen"),vec![finish(FinishReasonUnified::Length)]].concat()
         )));
         short.start().await.unwrap();
         short.submit("/study inspect again",None).await.unwrap();
-        assert_eq!(short.read_study(None).await.unwrap(),kept,"a provider output limit cannot publish a partial report");
+        assert_eq!(short.read_study(None).await.unwrap(),discussion,"a provider output limit cannot publish a partial report");
         short.close().await.unwrap();
-        let calls = endpoint.calls.borrow();
-        assert!(
-            calls.iter().all(|(name, _)| matches!(name.as_str(), "live_status" | "live_song_state" | "live_discover" | "live_data_read")),
-            "{calls:?}"
-        );
+        // The producer can correct the study or opt out while the report is being prepared.
+        for correction in ["The cue is fed pre-fader.", "Actually don't save this to memory."] {
+            let active:Rc<RefCell<Option<kumi_agent::core::session::Session>>>=Rc::default();
+            let handle=active.clone();
+            let (running,_)=start(Rc::new(move |_,n| {
+                if n==1 {
+                    assert!(handle.take().unwrap().steer(correction));
+                    answer("A first pass.")
+                } else {
+                    answer("The cue is a separate path.")
+                }
+            }));
+            *active.borrow_mut()=Some(running.clone());
+            running.start().await.unwrap();
+            running.new_conversation().await.unwrap();
+            let before=running.memory().await.unwrap().unwrap().studies.len();
+            running.submit("/study trace the cue",None).await.unwrap();
+            let after=running.memory().await.unwrap().unwrap().studies.len();
+            if correction.starts_with("Actually") {
+                assert_eq!(after,before,"a withdrawal of consent must stop the pending save");
+            } else {
+                assert_eq!(after,before+1);
+                let reader=Studies::new(home.path().join("projects"),Places::LIVE,str::to_owned).reader(&kumi_daw_ableton::project::project_id_of(&endpoint.file));
+                let response=reader.execute(json!({"section":"producer"}).as_object().unwrap().clone(),Signal::new()).await.unwrap();
+                assert!(response.text.contains(correction) && response.text.contains("trace the cue"));
+            }
+            running.close().await.unwrap();
+        }
+        check_reads();
     })
     .await;
 }

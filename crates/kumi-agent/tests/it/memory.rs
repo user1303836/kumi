@@ -284,7 +284,7 @@ async fn a_long_project_study_survives_a_reopen_without_using_up_the_producers_n
     use kumi_agent::core::study::Studies;
     use kumi_types::place::Places;
 
-    let open = || Studies::new(f.dir.path().join("projects"), Places::LIVE, Rc::new(str::to_owned));
+    let open = || Studies::new(f.dir.path().join("projects"), Places::LIVE, str::to_owned);
     f.remember(json!({"about":"set","note":"The producer designed these performance controls."})).await;
     let kept = open().keep(PROJECT, &body).await.unwrap();
     let reopened = open();

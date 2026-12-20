@@ -721,7 +721,7 @@ pub(crate) async fn build_session(
         ),
     });
     options.studies =
-        Some(kumi_agent::core::study::Studies::new(projects_dir.into(), crate::daw::registry::places(), Rc::new(log_redactor(secrets))));
+        Some(kumi_agent::core::study::Studies::new(projects_dir.into(), crate::daw::registry::places(), log_redactor(secrets)));
     options.listen = true;
     options.recipes = Some(create_recipe_store(load_recipes_dir(&env)?));
     options.techniques = Some(match &database {

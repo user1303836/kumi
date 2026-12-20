@@ -17,40 +17,53 @@ pub(crate) enum Request {
 static READ_ONLY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)\bread[\s‐‑–—-]*only\b|",
-        r"\b(?:(?:do\s+not|don['’]?t|never)\s+(?:ever\s+)?(?:change|edit|modify|touch|alter|write\s+to|save|make\s+(?:any\s+)?(?:changes|edits)\s+to)\s+",
-        r"(?:(?:my|the|this|our|open|current|live|any)\s+)*(?:set|project|song|session|anything|nothing)|",
-        r"(?:do\s+not|don['’]?t|never)\s+(?:ever\s+)?make\s+(?:any\s+)?(?:changes|edits)|",
-        r"(?:no|without(?:\s+making)?(?:\s+any)?)\s+(?:changes|edits)|",
-        r"without\s+(?:changing|modifying|editing|touching)\s+(?:(?:my|the|this|our|open|current|live)\s+)*(?:project|set|session|song|anything))\b|",
+        r"\b(?:(?:(?:do\s+not|don['’]?t|never)\s+(?:ever\s+)?(?:change|edit|modify|touch|alter|write\s+to|save)|",
+        r"without\s+(?:changing|modifying|editing|touching|altering))\s+",
+        r"(?:(?:my|the|this|our|original|open|current|actual|existing|ableton|live|reaper|renoise|logic|pro|any)\s+)*",
+        r"(?:set|project|song|session|daw|file|anything|nothing|live)|",
+        r"(?:(?:do\s+not|don['’]?t|never)\s+(?:ever\s+)?(?:make|perform|apply)|no|without(?:\s+making)?)\s+",
+        r"(?:any\s+)?(?:changes?|edits?|modifications?|writes?)|",
+        r"(?:leave|keep)\s+(?:(?:my|the|this|our|open|original|current|ableton|live)\s+)*",
+        r"(?:set|project|song|session|file|everything|it)\s+(?:unchanged|untouched|unmodified|as\s+is))\b|",
         r"読み取り専用|読取専用|変更しないで|変更せず|只读|唯讀|不要修改|不要改动"
-    )).unwrap()
+    ))
+    .unwrap()
 });
 
+// Look for a request to retain the analysis, not merely the words "save" and
+// "memory" somewhere in a question about an earlier conversation.
 static KEEP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)\b(?:write|store|save|put|commit|add|keep|record)\b[^.!?\n]{0,160}\b(?:memory|persistent store)\b|",
-        r"\bremember\s+(?:everything|all (?:of )?this|(?:this|the|your) (?:analysis|report|study|understanding|findings))\b|",
+        r"(?im)(?:^|[.?!,:;…]|\b(?:please|then|and|also|kindly|(?:can|could|would)\s+you|",
+        r"i\s+(?:want|need)\s+you\s+to|i['’]d\s+like\s+you\s+to)\s+)\s*",
+        r"(?:(?:write|store|save|put|commit|add|keep|record)\b[^.!?\n]{0,160}\b(?:to|in|into|as)\s+",
+        r"(?:(?:a|the|my|your|project|persistent|long[- ]term)\s+)*(?:memory|persistent store)|",
+        r"remember\s+(?:everything|all (?:of )?this|(?:this|the|your) (?:analysis|report|study|understanding|findings)))\b|",
         r"記憶に保存|メモリに保存|记入记忆|保存到记忆"
     ))
     .unwrap()
 });
 
-// A question about memory or an instruction against saving must not opt in.
 static NO_KEEP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?i)\b(?:not|don['’]?t|never|avoid|without)\s+(?:(?:ever|actually|explicitly|automatically)\s+)?(?:sav|remember|stor|writ|keep|record|commit|add|put)\w*\b[^.!?\n]{0,160}\b(?:memory|study|report|analysis|this|anything|everything|it|findings|persistent store)\b|",
-        r"\b(?:not|don['’]?t|never|avoid|without)\s+(?:sav|remember|stor|writ|keep|record|commit|add|put)\w*\s*(?:$|[.!?,\n])|",
+        r"(?i)\b(?:not|don['’]?t|never|avoid|without|no\s+need\s+to)\s+",
+        r"(?:(?:ever|actually|explicitly|automatically|want\s+you\s+to)\s+)?(?:sav|remember|stor|writ|keep|record|commit|add|put)\w*",
+        r"(?:(?:\s+(?:this|that))?\s*(?:$|[.!?,;\n])|[^.!?\n]{0,160}\b(?:memory|study|report|analysis|anything|everything|it|findings|persistent store)\b)|",
         r"\b(?:no|no need (?:to|for)|without)\s+(?:persistent |project )?(?:memory|saving|remembering|storage)\b|",
         r"保存しない|記憶しない|不要保存|不要记住"
     )).unwrap()
 });
+
+pub(super) fn declines_storage(input: &str) -> bool {
+    NO_KEEP.is_match(input)
+}
 
 impl Request {
     pub(crate) fn for_input(input: &str) -> Self {
         let text = input.trim_start();
         let command = text.split_whitespace().next();
         if command == Some("/study") {
-            return if NO_KEEP.is_match(text) { Self::ReadOnly } else { Self::Study };
+            return if declines_storage(text) { Self::ReadOnly } else { Self::Study };
         }
         if command == Some("/readonly") {
             return Self::ReadOnly;
@@ -58,7 +71,7 @@ impl Request {
         if !READ_ONLY.is_match(text) {
             return Self::Normal;
         }
-        if KEEP.is_match(text) && !NO_KEEP.is_match(text) {
+        if KEEP.is_match(text) && !declines_storage(text) {
             Self::Study
         } else {
             Self::ReadOnly
@@ -88,6 +101,7 @@ use std::{
     cell::RefCell,
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 pub use kumi_store::studies::{Fact, Snapshot, Source};
@@ -102,7 +116,7 @@ pub(crate) const READER: &str = "read_study";
 pub struct Studies {
     projects: PathBuf,
     places: Places,
-    redact: Rc<dyn Fn(&str) -> String>,
+    redact: Arc<dyn Fn(&str) -> String + Send + Sync>,
     current: Rc<RefCell<Option<StoreClient>>>,
     // Held by the turn only. A failed or cancelled first study leaves no durable observations.
     pass: Rc<RefCell<Weak<Pass>>>,
@@ -153,8 +167,8 @@ pub(crate) fn from_conversation(lines: &[TranscriptLine], turns: u32) -> Result<
 }
 
 impl Studies {
-    pub fn new(projects: PathBuf, places: Places, redact: Rc<dyn Fn(&str) -> String>) -> Self {
-        Self { projects, places, redact, current: Default::default(), pass: Default::default() }
+    pub fn new(projects: PathBuf, places: Places, redact: impl Fn(&str) -> String + Send + Sync + 'static) -> Self {
+        Self { projects, places, redact: Arc::new(redact), current: Default::default(), pass: Default::default() }
     }
 
     async fn database(&self, project: &str, create: bool) -> Result<Option<StoreClient>, RuntimeError> {
@@ -288,6 +302,9 @@ mod tests {
             "This is read only. Write everything you know about the project to memory, then recite it. Do not modify the project.",
             "/study include everything in the saved project",
             "Do not change my session. Remember this analysis.",
+            "/study Don't save this project. Save the report to memory.",
+            "Read only, then I want you to write everything you know about the project to memory.",
+            "Don't modify my Ableton Live Set. Please save your analysis in project memory.",
         ] {
             assert_eq!(Request::for_input(request), Request::Study, "{request}");
         }
@@ -299,6 +316,15 @@ mod tests {
             "Do not modify the project under any circumstances. You may play it.",
             "Don't make any changes. You can play it.",
             "Do not make any edits in Live.",
+            "Do not make any modifications to the project. Playback is allowed.",
+            "Don't modify my Ableton Live Set.",
+            "Leave the original session untouched.",
+            "Read-only. Did you save this to memory?",
+            "Read only, how do I store this in memory?",
+            "Read only. What did you write to memory?",
+            "Read-only. Write a description of how your memory works.",
+            "Read-only. Save a report to memory. Actually, no need to save it.",
+            "/study do not save this.",
             "Don't make any changes to this set. No need for memory.",
             "只读，不要保存到记忆",
             "読み取り専用で変更しないで",

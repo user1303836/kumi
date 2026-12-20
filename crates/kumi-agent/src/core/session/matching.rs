@@ -174,13 +174,17 @@ impl Session {
         }
         if let Some(report) = report.filter(|_| self.current(op)) {
             // The prompt may include Kumi's own attachment metadata, paths and instructions.
-            let producer = op.input.as_deref().unwrap_or(text);
+            let producer = op.study_words.take();
             let text = report.take();
-            if matches!(&result, Ok(turn) if turn.stop_reason == StopReason::Completed)
+            if producer.is_none() {
+                self.notice("Kumi didn't save a study because you asked it not to.");
+            } else if matches!(&result, Ok(turn) if turn.stop_reason == StopReason::Completed)
                 && !held.value.last_answer_truncated()
                 && !op.signal.is_cancelled()
             {
-                if let (Some(store), Some(project)) = (&self.0.options.studies, held.study_project.as_deref()) {
+                if let (Some(store), Some(project), Some(producer)) =
+                    (&self.0.options.studies, held.study_project.as_deref(), producer.as_deref())
+                {
                     if let Err(why) = self.keep_study(store, project, producer, &text, false).await {
                         self.notice(format!("Kumi couldn't save the project study. {why}"));
                     }

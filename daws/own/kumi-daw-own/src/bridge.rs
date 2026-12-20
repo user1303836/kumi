@@ -20,6 +20,7 @@ use kumi_agent::{
         project::{decide_project_with, ProjectRules},
         references::{Candidate, CandidateKind},
         refs::{Book, Moved, RefScheme, Shift},
+        study::{Capture, Source},
         view::{BodyKind, BodyRequest, DawFocus, DeviceNode, FocusBody, TRACKER_TRACKS},
     },
     integrations::none::no_access,
@@ -1539,7 +1540,8 @@ impl<S: RefScheme + 'static> OwnIntegration<S> {
             if page.get("epoch") != snapshot.get("epoch") {
                 return Ok(None);
             }
-            rows.extend(page.get("items").and_then(Value::as_array).into_iter().flatten().cloned());
+            let Some(items) = page.get("items").and_then(Value::as_array) else { return Ok(None) };
+            rows.extend(items.iter().cloned());
             match page.get("nextCursor").and_then(Value::as_str) {
                 Some(next) => cursor = Some(next.to_owned()),
                 None => return Ok(Some(rows)),
@@ -2140,6 +2142,28 @@ impl<S: RefScheme + 'static> Integration for OwnIntegration<S> {
                 Ok(self.no_access(None))
             }
         }
+    }
+    async fn study_facts(&self, _: &Observation, _: Option<&str>, signal: Signal) -> Vec<Capture> {
+        let unavailable = || vec![Capture::Unavailable(Source::Open, "Couldn't confirm the project's complete track list.")];
+        let Some(snapshot) = self.looked.borrow().clone() else { return unavailable() };
+        let Some(listed) = snapshot.get("tracks").and_then(Value::as_array) else { return unavailable() };
+        let Ok(Some(rows)) = self.every_track(&snapshot, &signal).await else { return unavailable() };
+        // A changed project, a short or repeated page, or a missing name must not
+        // make the missing tracks look like deletions.
+        let total = snapshot.pointer("/truncated/tracks/total").and_then(Value::as_u64);
+        let mut seen = HashSet::new();
+        if total.is_some_and(|n| n != rows.len() as u64)
+            || rows.len() < listed.len()
+            || (snapshot["moreTracks"] == true && rows.len() == listed.len())
+            || self.looked.borrow().as_ref() != Some(&snapshot)
+            || rows.iter().any(|row| row["ref"].as_str().is_none_or(|r| r.is_empty() || !seen.insert(r)))
+        {
+            return unavailable();
+        }
+        let Some(names) = rows.iter().map(|row| row["name"].as_str().map(str::to_owned)).collect::<Option<Vec<_>>>() else {
+            return unavailable();
+        };
+        vec![Capture::track_names(&names)]
     }
     async fn reference_candidates(&self, signal: Signal) -> Result<Vec<Candidate>, RuntimeError> {
         if let Some(offered) = self.offered.borrow().clone() {

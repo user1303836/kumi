@@ -248,6 +248,8 @@ struct Operation {
     done: Done,
     is_turn: bool,
     request: Request,
+    // The original producer request and any corrections, until permission is withdrawn.
+    study_words: RefCell<Option<String>>,
     phase: Cell<Phase>,
     input: Option<String>,
     linger: Cell<u64>,
@@ -2626,12 +2628,14 @@ impl Session {
                 return Err(RuntimeError::plain("Session is busy; cancel first"));
             }
             s.next_operation += 1;
+            let request = input.as_deref().filter(|_| is_turn).map(Request::for_input).unwrap_or_default();
             let op = Rc::new(Operation {
                 id: s.next_operation,
                 signal: Signal::new(),
                 done: done.clone(),
                 is_turn,
-                request: input.as_deref().filter(|_| is_turn).map(Request::for_input).unwrap_or_default(),
+                request,
+                study_words: RefCell::new(if request == Request::Study { input.clone() } else { None }),
                 phase: Cell::new(phase),
                 input,
                 linger: Cell::new(0),
@@ -3123,23 +3127,33 @@ impl Session {
         Ok(found)
     }
     pub fn steer(&self, text: &str) -> bool {
-        let held = {
+        let (held, op) = {
             let s = self.0.state.borrow();
-            // A goal's self-check isn't the place for the producer's words: they wait for the next turn.
+            let Some(op) = s.active.as_ref().filter(|op| op.is_turn) else { return false };
+            // Even if steering is too early or already closed, honour a withdrawal
+            // of permission while the study is still being prepared.
+            let withdraw = op.request == Request::Study && study::declines_storage(text);
+            if withdraw {
+                op.study_words.take();
+            }
             if s.state == TurnState::Closed
                 || s.checking
-                // A change of permissions needs a new catalog. Let the front end queue the request.
-                || Request::for_input(text).read_only()
-                || !s.active.as_ref().is_some_and(|op| op.is_turn && op.phase.get() == Phase::Inference)
+                || op.phase.get()!=Phase::Inference
                 || trim(text).is_empty()
-                || text.len() > 16 * 1024
+                || text.len()>16*1024
+                // A change of permissions needs a new catalog. Queue the request.
+                || (!withdraw && Request::for_input(text).read_only())
             {
                 return false;
             }
-            s.kernel.clone()
+            (s.kernel.clone(), op.clone())
         };
         let steered = held.is_some_and(|h| h.value.has_steer() && h.value.steer(text));
         if steered {
+            if let Some(words) = op.study_words.borrow_mut().as_mut() {
+                // Like /study keep, make the most recent correction visible in the brief.
+                words.insert_str(0, &format!("{text}\n\n---\n\n"));
+            }
             self.0.state.borrow_mut().steers += 1;
             // A judged run's changes from here may be the producer's: a round mustn't take them back.
             let integration = self.0.state.borrow().integration.clone();

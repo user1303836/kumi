@@ -886,6 +886,9 @@ impl Integration for Ableton {
         saved_revision: Option<&str>,
         signal: Signal,
     ) -> Vec<kumi_agent::core::study::Capture> {
+        // Cleanup from a cancelled listen can outlive the wait between turns.
+        // Never turn the temporary listening setup into durable observations.
+        let Ok(_live) = self.rendering.hold(&signal).await else { return Vec::new() };
         crate::study::read(&self.connection, observation, saved_revision, signal).await
     }
     async fn reference_candidates(&self, _: Signal) -> Result<Vec<kumi_agent::core::references::Candidate>, RuntimeError> {

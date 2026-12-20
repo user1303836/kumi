@@ -18,7 +18,13 @@ pub(super) struct Source {
 pub(super) struct Held {
     pub primed: Option<String>,
     pub recording: bool,
-    pub rearm: Vec<String>,
+    pub rearm: Vec<Arm>,
+}
+
+pub(super) struct Arm {
+    pub identity: String,
+    pub name: String,
+    pub lease: u64,
 }
 pub(super) use kumi_listening::renderer::Window;
 #[derive(Default)]
@@ -129,6 +135,11 @@ pub(super) struct Rig {
     pub from: f64,
     pub beats: f64,
     pub steps: Vec<String>,
+    /// Failed tap undos already attempted before the recording fallback. Tell
+    /// history about them after leaving the quiet setup, without trying again.
+    pub failed_undo: Vec<String>,
+    /// Never move the transport, change arming or remove tracks that may still be recording.
+    pub stop_uncertain: bool,
     pub transport: Transport,
     pub notes: Vec<String>,
     pub ears: Option<RigEars>,
@@ -140,6 +151,8 @@ pub(super) struct Rig {
     pub before_main_missed: Option<String>,
     /// Whether the record pass noted its render tracks in the crash journal: closing the rig clears it.
     pub noted: bool,
+    /// Also includes an attempted extra candidate whose routing failed.
+    pub scratch: Vec<String>,
 }
 impl Rig {
     pub fn window(&self) -> Window {
@@ -236,6 +249,8 @@ impl LiveRenderer {
             from: from.unwrap_or(0.),
             beats: beats.unwrap_or(8.),
             steps: vec![],
+            failed_undo: vec![],
+            stop_uncertain: false,
             notes: vec![],
             clips: candidates.iter().any(|c| c.clip.as_ref().is_some_and(|s| !s.is_empty())),
             transport: self.transport_now(signal.clone()).await,
@@ -246,13 +261,21 @@ impl LiveRenderer {
             before_main,
             before_main_missed: None,
             noted: false,
+            scratch: vec![],
         };
         let link = self.ears_ready(signal.clone()).await?;
         // The plugin host's listening hears through Kumi Ears alone, never a record pass.
         if link.is_none() && self.restricted() {
             return Err(observation(EARS_MISSING));
         }
+        if !self.connection().has("live_undo") {
+            return Err(observation("This bridge can't remove render tracks. Update the bridge and restart Live before listening."));
+        }
         let tracks = self.rows("track", json!({"fields":["name"]}), signal.clone()).await?;
+        if tracks.iter().filter_map(|t| t.get("name")?.as_str()).any(|name| name.starts_with("Kumi · render ") && name.ends_with(&rig.tag))
+        {
+            return Err(observation("An earlier render track has the same name. Try the listen again."));
+        }
         let mut shared = false;
         for (index, candidate) in candidates.iter().enumerate() {
             if candidate.mix == Some(true) {
@@ -353,7 +376,8 @@ impl LiveRenderer {
                 }
                 signal.check()?;
                 // A routing failure can leave render tracks behind before the first pass.
-                self.note_render(&mut rig);
+                rig.scratch = rig.sources.iter().map(|s| s.scratch.clone()).collect();
+                self.note_render(&mut rig)?;
                 self.add_scratch(&rig.sources, signal.clone()).await?;
                 Ok(())
             })
@@ -362,7 +386,9 @@ impl LiveRenderer {
         steps.append(&mut rig.steps);
         rig.steps = steps;
         if let Err(error) = result {
-            self.close_rig(&mut rig).await;
+            if !rig.steps.is_empty() || rig.noted || rig.ears.is_some() {
+                self.close_rig(&mut rig).await;
+            }
             if !rig.notes.is_empty() && !signal.is_cancelled() {
                 return Err(observation(format!("{} {}", rig.notes.join(" "), error)));
             }
@@ -409,12 +435,13 @@ impl LiveRenderer {
         .await?;
         let tracks = self.rows("track", json!({"fields":["name"]}), signal.clone()).await?;
         for source in sources {
-            let reference = tracks
-                .iter()
-                .find(|track| track.get("name").and_then(Value::as_str) == Some(&source.scratch))
+            let mut found = tracks.iter().filter(|track| track.get("name").and_then(Value::as_str) == Some(&source.scratch));
+            let reference = found
+                .next()
+                .filter(|_| found.next().is_none())
                 .and_then(|t| t.get("ref"))
                 .and_then(Value::as_str)
-                .ok_or_else(|| observation("Kumi's scratch track didn't appear."))?;
+                .ok_or_else(|| observation("Kumi couldn't identify a unique scratch track."))?;
             let args = if source.mix {
                 json!({"trackRef":reference,"inputType":"Resampling","arm":true,"monitoring":"off"})
             } else {
@@ -425,6 +452,12 @@ impl LiveRenderer {
         Ok(())
     }
     pub(super) async fn add_to_rig(&self, rig: &mut Rig, mut source: Source, signal: Signal) -> Result<(), RuntimeError> {
+        if rig.stop_uncertain {
+            return Err(observation("Stop recording in Live before trying another listen."));
+        }
+        if rig.scratch.len() > rig.sources.len() {
+            return Err(observation("A previous recording setup failed. End this listen before trying again."));
+        }
         source.scratch = format!("Kumi · render {} {}", rig.sources.len() + 1, rig.tag);
         let mut steps = vec![];
         let result = self
@@ -437,6 +470,8 @@ impl LiveRenderer {
                     let tap = self.place_tap(ears.link.clone(), &source.track, signal.clone()).await.map_err(|e| e.error)?;
                     ears.taps.insert(source.name.clone(), tap);
                 } else {
+                    rig.scratch.push(source.scratch.clone());
+                    self.note_render(rig)?;
                     self.add_scratch(std::slice::from_ref(&source), signal).await?;
                 }
                 Ok::<_, RuntimeError>(())
@@ -447,18 +482,21 @@ impl LiveRenderer {
         rig.sources.push(source);
         Ok(())
     }
-    /// Notes the record pass's render tracks, so a listen cut off by a crash can say to delete them. A journal that
-    /// can't be written (a full disk) doesn't stop the listen: Live is left as it is, apart from those tracks.
-    pub(super) fn note_render(&self, rig: &mut Rig) {
-        let Some(restore) = &self.restore else { return };
-        rig.noted = true;
-        restore.save(&RenderJournal {
+    /// Write the recovery names before adding the tracks. Failure (e.g. a full
+    /// disk) must leave the previous journal intact, even on the first attempt.
+    pub(super) fn note_render(&self, rig: &mut Rig) -> Result<(), RuntimeError> {
+        let Some(restore) = &self.restore else { return Ok(()) };
+        if !restore.save(&RenderJournal {
             set: self.connection().set.borrow().clone().unwrap_or_default(),
             path: self.history.remember.current().and_then(|p| p.path.clone()),
             volume: None,
             at: self.connection().now().timestamp_millis() as f64,
-            scratch: Some(rig.sources.iter().map(|s| s.scratch.clone()).collect()),
-        });
+            scratch: Some(rig.scratch.clone()),
+        }) {
+            return Err(observation("Kumi couldn't write the recovery journal. Check disk space and permissions before listening."));
+        }
+        rig.noted = true;
+        Ok(())
     }
     pub(super) fn clear_restore(&self) {
         if let Some(restore) = &self.restore {
@@ -486,27 +524,76 @@ impl LiveRenderer {
             }
         }
     }
+    /// A lost reply can mean either state. Re-read by identity before rearming, even
+    /// after cancellation. An index or a name can now belong to another track.
+    pub(super) async fn rearm(&self, tracks: Vec<Arm>, signal: Signal, notes: &mut Vec<String>) {
+        if tracks.is_empty() {
+            return;
+        }
+        let now = self.rows("track", json!({"fields":["armed","objectIdentity"]}), signal.clone()).await.unwrap_or_default();
+        for track in tracks {
+            let mut found = now.iter().filter(|row| row.get("objectIdentity").and_then(Value::as_str) == Some(&track.identity));
+            if let Some(row) = found.next().filter(|_| found.next().is_none() && self.connection().lease.get() == track.lease) {
+                match (row.get("armed").and_then(Value::as_bool), row.get("ref").and_then(Value::as_str)) {
+                    (Some(true), _) => continue,
+                    (Some(false), Some(reference)) => {
+                        let arm = self.step("set_routing", json!({"trackRef":reference,"arm":true}), signal.clone());
+                        if self.history.quietly(None, arm).await.is_ok() {
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let warning = format!("Kumi couldn't verify that “{}” is armed again. Check it in Live.", track.name);
+            self.tell(&warning, None);
+            notes.push(warning);
+        }
+    }
+    pub(super) fn report_remaining(&self, ids: &[String]) {
+        for id in ids {
+            let record = self.history.entries.borrow().get(id).map(|entry| entry.borrow().record.clone());
+            if let Some(record) = record {
+                self.history.emit(&record);
+            }
+        }
+    }
+    pub(super) fn stop_unconfirmed(&self, rig: &mut Rig, rearm: &[Arm]) {
+        rig.stop_uncertain = true;
+        let mut warning = String::from("Stop playback and recording in Live now. Kumi couldn't confirm they stopped.");
+        if !rearm.is_empty() {
+            let tracks = rearm.iter().map(|track| track.name.as_str()).collect::<Vec<_>>().join(", ");
+            warning.push_str(&format!(" Check the record arms on {tracks} after stopping."));
+        }
+        if !rig.scratch.is_empty() {
+            warning.push_str(&format!(" Check the render tracks before saving: {}.", rig.scratch.join(", ")));
+        }
+        self.tell(&warning, None);
+        rig.notes.push(warning);
+    }
     pub(super) async fn close_rig(&self, rig: &mut Rig) {
         let cleanup = self.cleanup();
-        let scratch: Vec<_> = rig.sources.iter().map(|s| s.scratch.clone()).collect();
-        if let Some(held) = &mut rig.hold {
+        let scratch = rig.scratch.clone();
+        if let Some(held) = rig.hold.as_mut().filter(|_| !rig.stop_uncertain) {
             if held.recording {
                 let _ =
                     self.history.quietly(None, self.step("record", json!({"action":"stop","lane":"arrangement"}), cleanup.clone())).await;
                 held.recording = false;
             }
-            self.history.stop_everything(cleanup.clone()).await;
-            for reference in held.rearm.drain(..) {
-                if self
-                    .history
-                    .quietly(None, self.step("set_routing", json!({"trackRef":reference,"arm":true}), cleanup.clone()))
-                    .await
-                    .is_err()
-                {
-                    rig.notes.push("A track Kumi disarmed to render may still be disarmed; arm it again in Live.".into());
-                }
+            let tracks = std::mem::take(&mut held.rearm);
+            if self.history.stop_everything(cleanup.clone()).await {
+                self.rearm(tracks, cleanup.clone(), &mut rig.notes).await;
+            } else {
+                self.stop_unconfirmed(rig, &tracks);
             }
         }
+        if rig.stop_uncertain && !scratch.is_empty() {
+            // Retain the journal, take files and undo receipts. Live may be
+            // writing to the takes and moving the playhead can start overwriting them.
+            self.report_remaining(&rig.steps);
+            return;
+        }
+        let mut keep = std::mem::take(&mut rig.failed_undo);
         let mut scratch_left = false;
         let before_cleanup = rig.notes.len();
         // The tap first on Main goes by its identity, not by undoing its move and its load.
@@ -516,6 +603,7 @@ impl LiveRenderer {
                 for id in rig.steps.iter().rev() {
                     let entry = self.history.entries.borrow().get(id).map(|entry| entry.borrow().record.clone());
                     if let Some(record) = entry.as_ref().filter(|record| record.state == ChangeState::Unsure) {
+                        keep.push(id.clone());
                         scratch_left |= record.family == ChangeFamily::Structure;
                         rig.notes.push(format!("Check “{}” in Live before saving. Kumi couldn't verify its state.", record.title));
                     }
@@ -528,15 +616,14 @@ impl LiveRenderer {
                     };
                     let undone = self.history.undo(id, cleanup.clone(), record.family == ChangeFamily::Structure).await.ok();
                     if undone.as_ref().is_none_or(|undone| undone.is_error) {
+                        keep.push(id.clone());
                         if record.family == ChangeFamily::Structure {
                             scratch_left = true;
                             let tracks = self.rows("track", json!({"fields":["name"]}), cleanup.clone()).await.unwrap_or_default();
                             for name in &scratch {
-                                if let Some(reference) = tracks
-                                    .iter()
-                                    .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
-                                    .and_then(|t| t.get("ref"))
-                                    .and_then(Value::as_str)
+                                let mut found = tracks.iter().filter(|t| t.get("name").and_then(Value::as_str) == Some(name));
+                                if let Some(reference) =
+                                    found.next().filter(|_| found.next().is_none()).and_then(|t| t.get("ref")).and_then(Value::as_str)
                                 {
                                     let _ = self.step("set_routing", json!({"trackRef":reference,"arm":false}), cleanup.clone()).await;
                                 }
@@ -555,9 +642,11 @@ impl LiveRenderer {
                     }
                 }
                 for id in &rig.steps {
-                    self.history.entries.borrow_mut().shift_remove(id);
+                    if !keep.contains(id) {
+                        self.history.entries.borrow_mut().shift_remove(id);
+                    }
                 }
-                if rig.transport.position.is_some() || rig.transport.looped.is_some() {
+                if !rig.stop_uncertain && (rig.transport.position.is_some() || rig.transport.looped.is_some()) {
                     let mut args = JsonObject::new();
                     if let Some(position) = rig.transport.position {
                         args.insert("position".into(), json!(position));
@@ -571,6 +660,7 @@ impl LiveRenderer {
                 }
             })
             .await;
+        self.report_remaining(&keep);
         if scratch_left {
             rig.notes.push(format!("Check these render tracks before saving: {}.", scratch.join(", ")));
         } else if std::mem::take(&mut rig.noted) {

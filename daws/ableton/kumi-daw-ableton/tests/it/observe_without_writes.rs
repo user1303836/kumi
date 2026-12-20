@@ -24,6 +24,7 @@ const WRITING: [&str; 5] = ["live_data_preview", "live_data_apply", "live_mixer_
 /// A saved Set whose project and tracks hold no Kumi ids, recording every call.
 pub(super) struct Live {
     pub(super) file: String,
+    pub(super) replace_track_after_devices: std::cell::Cell<bool>,
     pub(super) calls: RefCell<Vec<(String, JsonObject)>>,
 }
 fn reply(body: Value) -> CallToolResult {
@@ -46,6 +47,8 @@ impl McpEndpoint for Live {
     }
     async fn call(&self, name: &str, args: JsonObject, _: Signal) -> Result<CallToolResult, RuntimeError> {
         self.calls.borrow_mut().push((name.into(), args.clone()));
+        let replaced = self.replace_track_after_devices.get()
+            && self.calls.borrow().iter().any(|(_, args)| args.get("kind") == Some(&json!("device")));
         let page = |kind: &str, items: Vec<Value>| reply(json!({"epoch":7,"kind":kind,"items":items,"revision":"r1","truncated":false}));
         Ok(match (name, args.get("kind").and_then(Value::as_str)) {
             ("live_status", _) => reply(
@@ -63,7 +66,7 @@ impl McpEndpoint for Live {
                 ["Bass", "Drums"]
                     .iter()
                     .enumerate()
-                    .map(|(index, name)| json!({"ref":format!("7:track:{index}"),"objectIdentity":format!("track-{index}"),"name":name,"kind":"regular","mediaKind":"midi"}))
+                    .map(|(index, name)| json!({"ref":format!("7:track:{index}"),"objectIdentity":format!("track-{index}-{replaced}"),"name":name,"kind":"regular","mediaKind":"midi"}))
                     .collect(),
             ),
             ("live_discover", Some("return-track")) => page("return-track", vec![]),
@@ -72,9 +75,10 @@ impl McpEndpoint for Live {
                 json!({"ref":"7:device:0:0","parentRef":"7:track:0","name":"Rack","className":"InstrumentGroupDevice","chainList":[{"ref":"7:chain:0:0:1","name":"Voice"}]}),
                 json!({"ref":"7:device:0:0:1:0","parentRef":"7:chain:0:0:1","name":"Tone","className":"AuPluginDevice","enabled":false,"objectIdentity":"not-a-durable-id"}),
             ]),
-            ("live_discover", Some("parameter")) if args["parent"]=="7:device:0:0:1:0"=>page("parameter", vec![
-                json!({"ref":"7:parameter:7:device:0:0:1:0:1","parentRef":"7:device:0:0:1:0","name":"Side width","displayValue":"42 %","value":0.42,"private":"ignored"}),
-            ]),
+            ("live_discover",Some("device")) if args.get("filter").is_some_and(|v|v["className"]=="AuPluginDevice")=>page("device",vec![json!({
+                "ref":"7:device:0:0:1:0","name":"Tone","className":"AuPluginDevice","objectIdentity":"not-a-durable-id",
+                "parameters":[{"ref":"7:parameter:7:device:0:0:1:0:1","parentRef":"7:device:0:0:1:0","name":"Side width","displayValue":"42 %","value":0.42,"private":"ignored"}]
+            })]),
             ("live_discover", Some(kind)) => page(kind, vec![]),
             ("live_data_read", _) => reply(json!({"key":args["key"],"value":null})),
             ("live_data_preview", _) => reply(json!({"transactionId":"data_1"})),
@@ -103,7 +107,7 @@ async fn look(policy: HostPolicy, read_only: bool) -> (kumi_agent::core::contrac
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("Song.als").to_string_lossy().into_owned();
     std::fs::write(&file, b"").unwrap();
-    let live = Rc::new(Live { file: file.clone(), calls: RefCell::new(vec![]) });
+    let live = Rc::new(Live { file: file.clone(), replace_track_after_devices: Default::default(), calls: RefCell::new(vec![]) });
     let endpoint = live.clone();
     let mut options = AbletonOptions::new(Rc::new(|_, _| {}));
     options.policy = policy;
@@ -125,6 +129,17 @@ async fn look(policy: HostPolicy, read_only: bool) -> (kumi_agent::core::contrac
         tokio::task::yield_now().await;
     }
     assert!(live.calls.borrow().iter().any(|(_, args)| args.get("kind") == Some(&json!("main-track"))), "the tracks' id pass ran");
+    if read_only {
+        use kumi_agent::core::study::{Capture, Source};
+        let startup = live.calls.take();
+        live.replace_track_after_devices.set(true);
+        let facts = integration.study_facts(&observation, None, Signal::new()).await;
+        live.calls.borrow_mut().splice(..0, startup);
+        assert!(
+            matches!(facts.first(), Some(Capture::Unavailable(Source::Open, _))),
+            "replaced tracks must not inherit another track's devices"
+        );
+    }
     integration.close().await.unwrap();
     let calls = live.calls.borrow().clone();
     (observation, file, calls)

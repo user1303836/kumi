@@ -131,6 +131,13 @@ pub fn replace(c: &Connection, snapshot: &Snapshot, previous: Option<&Version>, 
     Ok(true)
 }
 
+/// Summarize the facts in a saved document we can reuse without scanning it again.
+pub fn kinds(c: &Connection, source: Source) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+    let mut stmt = c.prepare("SELECT kind,count(*) FROM facts WHERE source=? GROUP BY kind")?;
+    let rows = stmt.query_map([source.name()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Stream only the requested slice to the reader. It can stop at the end of a page without
 /// decoding the rest of a large arrangement. A version pins the page to the same observation.
 pub fn visit(

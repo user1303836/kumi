@@ -53,7 +53,18 @@ impl Fixture {
     /// The reply the case recorded for its call `at`.
     fn answer(&self, at: usize) -> Result<CallToolResult, RuntimeError> {
         let body = serde_json::to_string(&self.case["responses"][at]["reply"]).unwrap().replace("<tag>", &self.tag.borrow());
-        serde_json::from_str(&body).map_err(|e| RuntimeError::plain(e.to_string()))
+        let mut result: CallToolResult = serde_json::from_str(&body).map_err(|e| RuntimeError::plain(e.to_string()))?;
+        // A recording has stable track identities. Today's pass asks for those as well as arm.
+        if self.case["calls"][at]["args"]["fields"] == json!(["ref", "name", "color", "armed"]) {
+            let mut page = kumi_daw_ableton::context::payload(&result).unwrap();
+            for row in page.get_mut("items").unwrap().as_array_mut().unwrap() {
+                if row["objectIdentity"].is_null() {
+                    row["objectIdentity"] = json!(format!("live:{}", row["ref"]));
+                }
+            }
+            result.structured_content = Some(page);
+        }
+        Ok(result)
     }
 }
 struct HeldApply {
@@ -96,6 +107,29 @@ impl McpEndpoint for Fixture {
         let index = self.calls.get();
         let actual = json!({"name":name,"args":args});
         let mut expected = self.case["calls"][index].clone();
+        if name == "live_discover"
+            && actual["args"]["kind"] == "track"
+            && actual["args"]["fields"] == json!(["ref", "name", "color", "armed", "objectIdentity"])
+        {
+            // The old capture immediately armed the track. It is now checked again
+            // against the page that led to disarming it, before the same change.
+            if expected["name"] == "live_routing_preview" && expected["args"]["arm"] == true {
+                let at = (0..index)
+                    .rev()
+                    .find(|&at| self.case["calls"][at]["args"]["fields"] == json!(["ref", "name", "color", "armed"]))
+                    .unwrap();
+                let mut reply = self.answer(at)?;
+                for row in reply.structured_content.as_mut().unwrap().get_mut("items").unwrap().as_array_mut().unwrap() {
+                    if row["ref"] == expected["args"]["trackRef"] {
+                        row["armed"] = json!(false);
+                    }
+                }
+                return Ok(reply);
+            }
+            if expected["args"]["fields"] == json!(["ref", "name", "color", "armed"]) {
+                expected["args"]["fields"] = actual["args"]["fields"].clone();
+            }
+        }
         // Goals now read the immutable product name and enabled state before reusing a limiter, and each device's identity, to
         // find it again however the chain moves (#399).
         // Adapt only that exact read projection; keep the frozen oracle's data, mutations and
@@ -580,6 +614,141 @@ fn a_failed_listen_cannot_leave_ears_and_start_a_recording_pass_too() {
             .unwrap_err();
         assert!(heard.contains("Kumi Ears") && heard.contains("Fixture Bass"), "{heard}");
         assert_eq!(bench.endpoint.calls.get(), case["calls"].as_array().unwrap().len());
+    });
+}
+
+/// A missing recording reply is ambiguous. If Live cannot confirm a stop,
+/// do not route the recording onto the original tracks or move the playhead.
+#[test]
+fn an_unconfirmed_stop_never_rearms_the_producers_tracks() {
+    on_a_paused_clock(async {
+        for refused in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut case = goal_case(folder.path(), "two-candidates-and-second-round", "unknown-stop");
+            let playing = goal_case(folder.path(), "ears-hear-device-left", "unknown-stop");
+            let emergency = goal_case(folder.path(), "cancel-live_recording_apply", "unknown-stop");
+            for key in ["calls", "responses"] {
+                let mut part = vec![playing[key][0].clone()];
+                part.extend_from_slice(&case[key].as_array().unwrap()[..=24]);
+                if refused {
+                    for _ in 0..2 {
+                        part.extend_from_slice(&emergency[key].as_array().unwrap()[23..=24]);
+                    }
+                } else {
+                    part.push(emergency[key][23].clone());
+                }
+                case[key] = json!(part);
+            }
+            case["responses"][25] = json!({"throw":"Lost the recording reply"});
+            if refused {
+                for i in [27, 29] {
+                    case["responses"][i] = json!({"reply":{"isError":true,"content":[{"type":"text","text":"Can't stop"}]}});
+                }
+            } else {
+                case["responses"][26]["reply"]["structuredContent"]["items"] = json!([]);
+            }
+            let bench = Bench::new(&case, "unknown-stop", folder.path()).await;
+            let heard = bench
+                .rendering
+                .hear_in_set(
+                    &HearRequest {
+                        tracks: vec!["Fixture Bass".into(), "Fixture Drums".into()],
+                        from_beat: Some(8.),
+                        beats: Some(2.),
+                        ..Default::default()
+                    },
+                    Signal::new(),
+                )
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(heard.contains("Stop") && heard.contains("Fixture Drums") && heard.contains("Kumi · render"), "{heard}");
+            assert_eq!(bench.endpoint.calls.get(), case["calls"].as_array().unwrap().len());
+            assert!(folder.path().join("restore.json").is_file());
+        }
+    });
+}
+
+/// The bridge can lose a reply after disarming a producer's track. Restore only
+/// the same track, even when another one has since taken its name and position.
+#[test]
+fn a_lost_disarm_reply_checks_the_track_again_before_rearming() {
+    on_a_paused_clock(async {
+        for replaced in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut case = goal_case(folder.path(), "two-candidates-and-second-round", "lost-arm");
+            let playing = goal_case(folder.path(), "ears-hear-device-left", "lost-arm");
+            for key in ["calls", "responses"] {
+                let mut part = vec![playing[key][0].clone()];
+                let recorded = case[key].as_array().unwrap();
+                part.extend_from_slice(&recorded[..13]);
+                part.push(recorded[10].clone());
+                if !replaced {
+                    part.extend_from_slice(&recorded[35..37]);
+                }
+                part.extend_from_slice(&recorded[37..40]);
+                case[key] = json!(part);
+            }
+            case["responses"][13] = json!({"throw":"No reply to disarm"});
+            let track = &mut case["responses"][14]["reply"]["structuredContent"]["items"][1];
+            track["armed"] = json!(false);
+            if replaced {
+                track["objectIdentity"] = json!("live:replacement");
+            }
+            let bench = Bench::new(&case, "lost-arm", folder.path()).await;
+            let heard = bench
+                .rendering
+                .hear_in_set(
+                    &HearRequest {
+                        tracks: vec!["Fixture Bass".into(), "Fixture Drums".into()],
+                        from_beat: Some(8.),
+                        beats: Some(2.),
+                        ..Default::default()
+                    },
+                    Signal::new(),
+                )
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(heard.contains("armed again"), replaced, "{heard}");
+            assert_eq!(bench.endpoint.calls.get(), case["calls"].as_array().unwrap().len());
+        }
+    });
+}
+
+/// Refuse before touching the Set if we know we cannot take a recording
+/// pass back or leave a reliable record of its temporary tracks.
+#[test]
+fn recording_requires_undo_and_a_writable_recovery_journal() {
+    on_a_paused_clock(async {
+        for blocked in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut case = goal_case(folder.path(), "scratch-undo-refused", "blocked-recovery");
+            let playing = goal_case(folder.path(), "ears-hear-device-left", "blocked-recovery");
+            for key in ["calls", "responses"] {
+                let mut part = vec![playing[key][0].clone()];
+                let end = if blocked { 2 } else { 1 };
+                part.extend_from_slice(&case[key].as_array().unwrap()[..end]);
+                case[key] = json!(part);
+            }
+            case["config"]["restoreBlocked"] = json!(blocked);
+            if !blocked {
+                case["tools"].as_array_mut().unwrap().retain(|t| t["name"] != "live_undo");
+            }
+            let bench = Bench::new(&case, "blocked-recovery", folder.path()).await;
+            let heard = bench
+                .rendering
+                .hear_in_set(
+                    &HearRequest { tracks: vec!["Fixture Bass".into()], from_beat: Some(8.), beats: Some(2.), ..Default::default() },
+                    Signal::new(),
+                )
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(heard.contains(if blocked { "recovery journal" } else { "remove render tracks" }), "{heard}");
+            assert_eq!(bench.endpoint.calls.get(), case["calls"].as_array().unwrap().len());
+            assert_eq!(bench.endpoint.tag.borrow().as_str(), "tag");
+        }
     });
 }
 

@@ -363,6 +363,7 @@ impl LiveRenderer {
             .collect();
         for id in loads.iter().rev() {
             if let Some(warning) = self.take_back(id, cleanup.clone(), false).await {
+                rig.failed_undo.push(id.clone());
                 rig.notes.push(warning);
             }
         }

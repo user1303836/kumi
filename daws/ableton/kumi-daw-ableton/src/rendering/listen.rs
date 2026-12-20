@@ -192,7 +192,9 @@ impl LiveRenderer {
             self.close_rig(rig).await;
         }
         drop(rendering);
-        self.tell("Listened", Some(false));
+        if !rig.as_ref().is_some_and(|r| r.stop_uncertain) {
+            self.tell("Listened", Some(false));
+        }
         let notes = rig.map(|rig| rig.notes).unwrap_or_default();
         match result {
             Err(error) => {
@@ -343,6 +345,7 @@ impl LiveRenderer {
                 }
             })
             .await;
+        self.report_remaining(&steps);
         self.tell("Listened", None);
         let this = self.clone();
         tokio::task::spawn_local(async move {

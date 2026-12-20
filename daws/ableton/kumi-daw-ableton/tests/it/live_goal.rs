@@ -1749,6 +1749,10 @@ fn a_held_pass_waits_for_live_to_show_its_take() {
 
         assert!(generation.silent.is_empty(), "{:?}", generation.silent);
         assert!(generation.scores.contains_key("Candidate"), "{:?}", generation.scores);
+
+        live.set.lag.set(u32::MAX);
+        let error = goal.generation(&[trial(&slot, &[("Synth", "Tone", 0.7)])], Signal::new(), None).await.unwrap_err();
+        assert!(error.to_string().contains("playback stopped"), "{error}");
         goal.close().await.unwrap();
     });
 }
