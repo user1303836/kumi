@@ -101,6 +101,20 @@ pub struct Room {
 /// A rewrite made: its change, and what the take holds instead of what was asked when only part went in (and why).
 pub type Rewritten<M> = (String, Option<(M, String)>);
 
+/// The take before a rewrite. Tie it to the DAW's actual change ids, so even a
+/// hand edit back to the same notes cannot be mistaken for a confirmed undo.
+pub struct RestoreTake(pub(super) Box<dyn Fn(&str)>);
+
+impl RestoreTake {
+    pub fn watch<H: crate::core::history::ChangeHost>(self, history: &crate::core::history::History<H>, ids: &[&str], label: &str)
+    where
+        H::Material: 'static,
+    {
+        let label = label.to_owned();
+        history.after_undo(ids, move || self.0(&label));
+    }
+}
+
 /// What each take sounded like (or why it wasn't rendered), and the source when it was asked for.
 pub type Rendered = (Option<Heard>, BTreeMap<usize, Result<Heard, String>>);
 
@@ -202,6 +216,7 @@ pub trait VariationsBackend: Sized {
         row: &Value,
         before: &Self::Material,
         after: &Self::Material,
+        restore: RestoreTake,
         signal: &Signal,
     ) -> Result<Rewritten<Self::Material>, (String, bool)>;
 

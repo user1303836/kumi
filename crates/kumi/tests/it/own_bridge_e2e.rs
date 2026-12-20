@@ -1063,6 +1063,11 @@ async fn a_reaper_midi_items_takes_move_their_notes_through_the_host() {
             assert_eq!(notes_of(3).iter().map(|note| (note.0, note.1)).collect::<Vec<_>>(), [(60, 0.5), (64, 1.5)]);
             let changed = run_tool(&variations, json!({"action": "change", "names": ["rest"], "listen": false})).await;
             assert_eq!((changed["changed"].as_array().unwrap().len(), &changed["skipped"]), (2, &json!([])), "{changed}");
+            // One take is now as last written, the other as Kumi just put it back.
+            let undo = tool(&observed, "undo_change");
+            let undone = undo.execute(input(json!({"change":"last"})), Signal::new()).await.unwrap();
+            assert!(!undone.is_error, "{}", undone.text);
+            assert_eq!(notes_of(3).iter().map(|note| (note.0, note.1)).collect::<Vec<_>>(), [(60, 0.5), (64, 1.5)]);
             let dropped = run_tool(&variations, json!({"action": "drop"})).await;
             assert_eq!((dropped["dropped"].clone(), dropped["skipped"].clone()), (json!(["V1", "V2"]), json!([])), "{dropped}");
             assert!(notes_of(2).is_empty() && notes_of(3).is_empty());

@@ -3,7 +3,7 @@
 //! renders and hears takes before they're shown, and answers a line per take; the DAW's backend reads, writes, finds and renders.
 //! A plugin host's (CC-24) keeps its sets in its own folder and has its own rules: a preview draws the takes without writing,
 //! and its dispatch writes exactly the takes the preview drew, into empty places only, never over a take edited since.
-use super::backend::{found, gone, Recipe, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
+use super::backend::{found, gone, Recipe, RestoreTake, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
 use super::heard::{db_text, Fault, Heard};
 use super::{
     bolder_or_milder, check, kept_name, roll, seed_of, take_name, Bounds, Material, Purpose, Rng, Take, TakeSet, TakeState, TRIES,
@@ -35,6 +35,7 @@ pub struct Drawn<M> {
 /// The variations of the project the DAW has open, with the DAW's backend.
 pub struct Variations<B: VariationsBackend> {
     backend: B,
+    owner: std::rc::Weak<Self>,
     home: PathBuf,
     sets: RefCell<Vec<Set<B>>>,
     /// The highest number given to takes of each name (a set's short), kept past the sets Kumi lets go of: a take's name never
@@ -65,7 +66,8 @@ impl<B: VariationsBackend + 'static> Variations<B> {
 
     fn with(backend: B, home: PathBuf, hosted: bool) -> Rc<Self> {
         let words = backend.words();
-        Rc::new(Variations {
+        Rc::new_cyclic(|owner| Variations {
+            owner: owner.clone(),
             description: description(words),
             schema: schema(words),
             backend,
@@ -369,6 +371,34 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         Ok((numbers, set, recipes, used))
     }
 
+    fn restore_take(&self, set: &Set<B>, number: usize) -> RestoreTake {
+        let owner = self.owner.clone();
+        let project = self.loaded.borrow().clone();
+        let id = set.id;
+        let prior = set.take(number).expect("a take being rewritten").clone();
+        RestoreTake(Box::new(move |change| {
+            let Some(owner) = owner.upgrade() else { return };
+            if *owner.loaded.borrow() != project {
+                return;
+            }
+            {
+                let mut sets = owner.sets.borrow_mut();
+                let Some(take) = sets.iter_mut().find(|s| s.id == id).and_then(|s| s.take_mut(number)) else { return };
+                if take.change.as_deref() != Some(change) || take.state == TakeState::Dropped {
+                    return;
+                }
+                // Keep where the DAW last found it and whether the producer kept it.
+                // Later changes and drops still compare the material in the DAW.
+                take.material = prior.material.clone();
+                take.digest = prior.digest.clone();
+                take.direction = prior.direction.clone();
+                take.change = prior.change.clone();
+                take.line = prior.line.clone();
+            }
+            owner.save();
+        }))
+    }
+
     async fn change(&self, input: &JsonObject, signal: &Signal) -> Result<Value, String> {
         let force = input.get("force") == Some(&Value::Bool(true));
         let (numbers, mut set, recipes, mut used) = self.change_plan(input, force)?;
@@ -406,7 +436,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
                     continue;
                 }
             };
-            match self.backend.rewrite(&set, &row, &current, &drawn.material, signal).await {
+            match self.backend.rewrite(&set, &row, &current, &drawn.material, self.restore_take(&set, number), signal).await {
                 Ok(done) => {
                     rewritten.insert(number, recipe);
                     let (change, material, line) = holding(&drawn, done);
@@ -860,7 +890,11 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         salted.seed = seed_of(set.seed, number, 100 + round);
         let redrawn = self.draw(&salted, number, recipe, bounds)?;
         let (row, before) = self.after_render(set, number, signal).await?;
-        let done = self.backend.rewrite(set, &row, &before, &redrawn.material, signal).await.map_err(|(why, _)| why)?;
+        let done = self
+            .backend
+            .rewrite(set, &row, &before, &redrawn.material, self.restore_take(set, number), signal)
+            .await
+            .map_err(|(why, _)| why)?;
         let (change, material, line) = holding(&redrawn, done);
         if let Some(take) = set.take_mut(number) {
             take.digest = self.backend.digest(&material);
@@ -881,7 +915,8 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         signal: &Signal,
     ) -> Result<(String, Option<String>), String> {
         let (row, before) = self.after_render(set, number, signal).await?;
-        let (change, instead) = self.backend.rewrite(set, &row, &before, &quieter, signal).await.map_err(|(why, _)| why)?;
+        let (change, instead) =
+            self.backend.rewrite(set, &row, &before, &quieter, self.restore_take(set, number), signal).await.map_err(|(why, _)| why)?;
         let (material, partly) = match instead {
             Some((holds, why)) => (holds, Some(why)),
             None => (quieter, None),
@@ -1104,7 +1139,7 @@ impl<B: VariationsBackend + 'static> Variations<B> {
         let mut planned = planned.into_iter();
         while let Some((row, current, take)) = planned.next() {
             let number = take.number;
-            match self.backend.rewrite(&set, &row, &current, &take.material, signal).await {
+            match self.backend.rewrite(&set, &row, &current, &take.material, self.restore_take(&set, number), signal).await {
                 Ok(done) => {
                     let (change, material, line) = holding(&take, done);
                     let reference = row.get("ref").and_then(Value::as_str).unwrap_or("");

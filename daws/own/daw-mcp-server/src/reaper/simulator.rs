@@ -933,7 +933,7 @@ impl ReaperScript {
     }
 
     /// `item-variation {ref, position, length, name, notes}` (a copy of a MIDI item with its own notes), `item-variation-set
-    /// {ref, length, notes}` and `items-delete {refs}`: the variations tool's takes, as the extension makes them. Not undone here.
+    /// {ref, length, notes}` and `items-delete {refs}`: the variations tool's takes. The simulator can undo a rewrite.
     fn variation_change(state: &mut State, epoch: &str, method: &str, kind: &str, params: &Value) -> Result<Value, (String, String)> {
         let input = &params["input"];
         let gone = || ("gone".to_string(), "that item isn't there".to_string());
@@ -954,6 +954,20 @@ impl ReaperScript {
                 .collect()
         };
         let title = format!("Kumi's {kind}");
+        let contents = |item: &SimMidi| json!({"notes":item.json(), "length":item.length});
+        if method == "change_restore" && kind == "item-variation-set" {
+            let at = Self::find_midi(state, params["target"]["ref"].as_str().unwrap_or_default()).ok_or_else(gone)?;
+            let item = &mut state.midi[at];
+            if contents(item) != params["applied"] && params["discard"] != true {
+                return Err(("changed".into(), "the take changed since Kumi rewrote it".into()));
+            }
+            let before = &params["material"];
+            item.length = before["length"].as_f64().ok_or_else(|| ("failed".into(), "no prior take".into()))?;
+            item.set(&before["notes"]);
+            state.changed += 1;
+            state.undo.push(params["desc"].as_str().unwrap_or_default().to_string());
+            return Ok(json!({"epoch":epoch, "restored":params["target"], "display":{"title":"Take put back"}}));
+        }
         if method == "change_preview" {
             return Ok(
                 json!({"epoch": epoch, "target": {"ref": input["ref"], "kind": "item"}, "prior": {}, "fence": {}, "display": {"title": title}}),
@@ -979,9 +993,11 @@ impl ReaperScript {
             }
             "item-variation-set" => {
                 let at = Self::find_midi(state, input["ref"].as_str().unwrap_or_default()).ok_or_else(gone)?;
+                answer["material"] = contents(&state.midi[at]);
                 state.midi[at].notes = notes();
                 state.midi[at].notes.sort_by(|a, b| a.1.total_cmp(&b.1));
                 state.midi[at].length = beats("length").unwrap_or(state.midi[at].length);
+                answer["applied"] = contents(&state.midi[at]);
             }
             _ => {
                 for reference in input["refs"].as_array().into_iter().flatten().filter_map(Value::as_str) {

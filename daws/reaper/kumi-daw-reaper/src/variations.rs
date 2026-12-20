@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use kumi_agent::core::{
     refs::RefScheme,
     variations::{
-        backend::{Rendered, Rewritten, Source, Undroppable, VariationsBackend, Words},
+        backend::{Rendered, RestoreTake, Rewritten, Source, Undroppable, VariationsBackend, Words},
         heard::heard_of,
         notes::{
             amount, anchors_in, foreign_classes, note_direction_ops, note_op, notes_apart, round, sign, some_of, with_anchors, Note,
@@ -709,11 +709,13 @@ impl<S: RefScheme + 'static> VariationsBackend for ReaperVariations<S> {
         row: &Value,
         _before: &ItemTake,
         after: &ItemTake,
+        restore: RestoreTake,
         signal: &Signal,
     ) -> Result<Rewritten<ItemTake>, (String, bool)> {
         let mut input = settings(after, None);
         input["ref"] = row["ref"].clone();
         let (change, _) = self.change("item_variation_set", input, signal).await?;
+        restore.watch(&self.plan.history, &[&change], &change);
         Ok((change, None))
     }
 

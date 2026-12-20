@@ -13,7 +13,7 @@ use super::notes::{clip_and_track, read_notes};
 use super::observation::Observer;
 use async_trait::async_trait;
 use kumi_agent::core::variations::{
-    backend::{Rendered, Rewritten, Room, Source, Undroppable, VariationsBackend, Words},
+    backend::{Rendered, RestoreTake, Rewritten, Room, Source, Undroppable, VariationsBackend, Words},
     notes::{
         amount, anchors_in, foreign_classes, note_direction_ops, note_op, notes_apart, round, with_anchors, Note, NOTE_DIRECTIONS, NOTE_OPS,
     },
@@ -544,6 +544,7 @@ impl VariationsBackend for LiveVariations {
         row: &Value,
         _before: &ClipTake,
         after: &ClipTake,
+        restore: RestoreTake,
         signal: &Signal,
     ) -> Result<Rewritten<ClipTake>, (String, bool)> {
         // (Live adds no notes to a clip: the take's clip goes and is written again in its slot, with its name)
@@ -555,7 +556,11 @@ impl VariationsBackend for LiveVariations {
         let input =
             json!({"trackRef": track, "sceneIndex": scene, "name": name, "length": round(after.length), "notes": notes_json(after)});
         match self.change("write_midi_clip", input, signal).await {
-            Ok((written, _)) => Ok((format!("{deleted}, {written}"), None)),
+            Ok((written, _)) => {
+                let label = format!("{deleted}, {written}");
+                restore.watch(&self.history, &[&deleted, &written], &label);
+                Ok((label, None))
+            }
             // (the take is gone until its delete is undone: the request stops there)
             Err((why, _)) => Err((format!("{why} (its clip was deleted first: undo_change {deleted} puts it back)"), true)),
         }

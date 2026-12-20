@@ -83,6 +83,10 @@ pub struct Applied<M> {
     /// past this connection: refs aren't either.
     #[serde(skip)]
     pub clip: Option<String>,
+    /// A confirmed undo can restore a variation's earlier material. The callback
+    /// lives only as long as this undoable change, never in saved HISTORY.
+    #[serde(skip)]
+    after_undo: Option<Rc<dyn Fn()>>,
 }
 impl<M> Applied<M> {
     pub fn new(record: ChangeRecord, transaction_id: String, restore: Option<Restore>) -> Self {
@@ -102,6 +106,7 @@ impl<M> Applied<M> {
             created: None,
             tool: None,
             clip: None,
+            after_undo: None,
         }
     }
 }
@@ -389,13 +394,36 @@ impl<H: ChangeHost> History<H> {
             self.emit(&record);
         }
     }
+    /// A single take rewrite can have two HISTORY rows. Notify its owner only
+    /// when all of them are still known and every undo has been confirmed.
+    pub fn after_undo(&self, ids: &[&str], notify: impl Fn() + 'static)
+    where
+        H::Material: 'static,
+    {
+        let entries = self.entries.borrow();
+        let Some(rows) = ids.iter().map(|id| entries.get(*id)).collect::<Option<Vec<_>>>() else { return };
+        let watch = rows.iter().map(|entry| Rc::downgrade(entry)).collect::<Vec<_>>();
+        let ready = Rc::new(move || {
+            if watch.iter().all(|row| row.upgrade().is_some_and(|r| r.borrow().record.state == ChangeState::Undone)) {
+                notify();
+            }
+        });
+        for row in rows {
+            row.borrow_mut().after_undo = Some(ready.clone());
+        }
+    }
+
     pub fn update(&self, entry: &Entry<H::Material>, state: ChangeState, note: Option<String>) -> ChangeRecord {
-        let record = {
+        let (record, notify) = {
             let mut entry = entry.borrow_mut();
             entry.record.state = state;
             entry.record.note = note;
-            entry.record.clone()
+            let notify = if entry.record.state == ChangeState::Undone { entry.after_undo.take() } else { None };
+            (entry.record.clone(), notify)
         };
+        if let Some(notify) = notify {
+            notify();
+        }
         self.emit(&record);
         record
     }

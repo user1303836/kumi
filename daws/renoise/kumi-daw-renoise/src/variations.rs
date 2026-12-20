@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use kumi_agent::core::{
     refs::RefScheme,
     variations::{
-        backend::{Rendered, Rewritten, Room, Source, Undroppable, VariationsBackend, Words},
+        backend::{Rendered, RestoreTake, Rewritten, Room, Source, Undroppable, VariationsBackend, Words},
         heard::{heard_of, Heard},
         tool::{names, names_to_find},
         Rng, TakeSet, TakeState,
@@ -784,35 +784,44 @@ impl<S: RefScheme + 'static> VariationsBackend for RenoiseBackend<S> {
         row: &Value,
         before: &Lines,
         after: &Lines,
+        restore: RestoreTake,
         signal: &Signal,
     ) -> Result<Rewritten<Lines>, (String, bool)> {
+        let single = |restore: RestoreTake, change: String, instead| {
+            restore.watch(&self.plan.history, &[&change], &change);
+            (change, instead)
+        };
         let reference = row.get("ref").and_then(Value::as_str).unwrap_or("").to_string();
         match (&set.source.data.placement, &set.source.data.kind) {
             (Placement::Patterns { .. }, SourceKind::Range { first, .. }) => {
                 let track = self.track_now(set, signal).await.map_err(|why| (why, true))?;
                 let input = json!({"patternRef": reference, "trackRef": track, "lines": after.rewrite(before, *first)});
-                self.change("notes_write", input, signal).await.map(|(change, _)| (change, None))
+                self.change("notes_write", input, signal).await.map(|(change, _)| single(restore, change, None))
             }
             _ => {
                 let lines = after.rewrite(before, 0);
                 let write = |lines: Vec<Value>| self.change("phrase_write", json!({"ref": reference, "lines": lines}), signal);
                 if after.lpb == before.lpb {
-                    return write(lines).await.map(|(change, _)| (change, None));
+                    return write(lines).await.map(|(change, _)| single(restore, change, None));
                 }
                 // (a phrase's LPB is a setting of its own, a step of its own: it goes first, so the lines' step is the last to touch
                 // the phrase and Kumi's undo takes each back in turn, and the take names both; lines Renoise then refuses leave the
                 // new LPB, told as what the take holds)
                 let (speed, _) = self.change("phrase_set", json!({"ref": reference, "lpb": after.lpb}), signal).await?;
                 if lines.is_empty() {
-                    return Ok((speed, None));
+                    return Ok(single(restore, speed, None));
                 }
                 match write(lines).await {
-                    Ok((change, _)) => Ok((format!("{speed} and {change}"), None)),
+                    Ok((change, _)) => {
+                        let label = format!("{speed} and {change}");
+                        restore.watch(&self.plan.history, &[&speed, &change], &label);
+                        Ok((label, None))
+                    }
                     Err((why, true)) => Err((format!("{why} (its LPB is {} already: {speed})", after.lpb), true)),
                     Err((why, false)) => {
                         let mut holds = before.clone();
                         holds.lpb = after.lpb;
-                        Ok((speed, Some((holds, format!("its lines stayed as they were: {why}")))))
+                        Ok(single(restore, speed, Some((holds, format!("its lines stayed as they were: {why}")))))
                     }
                 }
             }

@@ -1,7 +1,7 @@
 //! The variations tool against a fake DAW of sixteen steps, with no DAW at all: what core owns, the same for every backend
 //! (numbering across makes, keep, change, drop and "rest", the checks and their warnings, the sets kept across a restart,
 //! takes found again by their names, and when takes are rendered and drawn again).
-use super::backend::{Rendered, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
+use super::backend::{Rendered, RestoreTake, Rewritten, Room, Set, Source, Undroppable, VariationsBackend, Words};
 use super::heard::Heard;
 use super::tool::{names, Variations};
 use super::{Material, Rng};
@@ -38,6 +38,7 @@ struct Daw {
     takes: RefCell<BTreeMap<u64, (String, Steps)>>,
     next: Cell<u64>,
     changes: Cell<usize>,
+    restores: RefCell<BTreeMap<String, RestoreTake>>,
     playing: Cell<bool>,
     /// The DAW can't say whether it plays (its focus read fails); it starts playing once it made this many renders (0: never).
     focus_fails: Cell<bool>,
@@ -262,13 +263,23 @@ impl VariationsBackend for Fake {
         }
     }
 
-    async fn rewrite(&self, _: &Set<Self>, row: &Value, _: &Steps, after: &Steps, _: &Signal) -> Result<Rewritten<Steps>, (String, bool)> {
+    async fn rewrite(
+        &self,
+        _: &Set<Self>,
+        row: &Value,
+        _: &Steps,
+        after: &Steps,
+        restore: RestoreTake,
+        _: &Signal,
+    ) -> Result<Rewritten<Steps>, (String, bool)> {
         let daw = &self.0;
         match daw.takes.borrow_mut().get_mut(&id_of(row)) {
             Some((_, steps)) => *steps = after.clone(),
             None => return Err(("gone".into(), false)),
         }
-        Ok((daw.change(), None))
+        let change = daw.change();
+        daw.restores.borrow_mut().insert(change.clone(), restore);
+        Ok((change, None))
     }
 
     async fn mark_kept(&self, set: &Set<Self>, number: usize, row: &Value, _: &Signal) -> Result<Option<String>, String> {
@@ -440,6 +451,28 @@ async fn kept_takes_outlive_a_restart_and_takes_are_found_by_the_names_kumi_gave
     assert_eq!(dropped["dropped"], json!(["V1"]), "found by its name: {dropped}");
     assert!(dropped["skipped"][0].as_str().unwrap().contains("can't find V3"), "{dropped}");
     assert_eq!(daw.names(), ["V2 \u{b7} Beat \u{b7} kept", "my fill"]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn after_undo_restores_a_take_it_is_still_known_even_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let daw = Rc::new(Daw::default());
+    let tool = kumi(&daw, home.path());
+    run(&tool, json!({"action":"make","source":{"steps": BEAT},"count":2,"seed":1,"listen":false})).await.unwrap();
+    let original = daw.takes.borrow().clone();
+    let changed = run(&tool, json!({"action":"change","names":["rest"],"listen":false})).await.unwrap();
+    assert_eq!(changed["changed"].as_array().unwrap().len(), 2, "{changed}");
+    assert_ne!(daw.takes.borrow()[&1].1, original[&1].1);
+    assert_ne!(daw.takes.borrow()[&2].1, original[&2].1);
+    // V1 was undone through Kumi. V2 happens to hold the same notes as before
+    // because the producer put them back by hand. Only V1 may be dropped.
+    *daw.takes.borrow_mut() = original;
+    (daw.restores.borrow_mut().remove("c3").unwrap().0)("c3");
+    drop(tool);
+    let restarted = kumi(&daw, home.path());
+    let dropped = run(&restarted, json!({"action":"drop","names":["rest"]})).await.unwrap();
+    assert_eq!(dropped["dropped"], json!(["V1"]), "{dropped}");
+    assert_eq!(daw.names(), ["V2 · Beat"]);
 }
 
 #[tokio::test(flavor = "current_thread")]
