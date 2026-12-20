@@ -93,6 +93,8 @@ impl ThinkSplitter {
 struct CallId {
     id: String,
     synthetic: bool,
+    indexed: bool,
+    named: bool,
 }
 
 #[derive(Default)]
@@ -127,17 +129,26 @@ impl Mender {
         let given_id = call.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         // A server may start at 1, skip indices or supply them only for some calls. Keep
         // the server's indices separate from the ones we fill in so they can't collide.
-        let wire = call.get("index").and_then(Value::as_u64);
-        let existing = given_id
-            .as_ref()
-            .and_then(|id| self.by_id.get(id).copied())
-            .or_else(|| {
-                let index = *self.by_wire_index.get(&wire?)?;
-                // An id arriving late can name a previously anonymous call. Two different
-                // explicit ids are separate even if a server reuses an index.
-                (given_id.is_none() || self.ids[&index].synthetic).then_some(index)
-            })
-            .or_else(|| if wire.is_none() && given_id.is_none() && !named { self.latest } else { None });
+        let wire = call
+            .get("index")
+            .and_then(Value::as_f64)
+            .filter(|n| n.fract() == 0. && (0.0..=9_007_199_254_740_991.0).contains(n))
+            .map(|n| n as u64);
+        let existing = given_id.as_ref().and_then(|id| self.by_id.get(id).copied()).or_else(|| {
+            if let Some(wire) = wire {
+                if let Some(&index) = self.by_wire_index.get(&wire) {
+                    // A late id can name a previously anonymous call. Two different
+                    // explicit ids are separate even if a server reuses an index.
+                    return (given_id.is_none() || self.ids[&index].synthetic).then_some(index);
+                }
+                // The first indexed fragment can supply the name or id missing
+                // from the start. Conflicting names or ids start a separate call.
+                let initial = self.ids.get(&wire)?;
+                return (!initial.indexed && (given_id.is_none() || initial.synthetic) && (!named || !initial.named)).then_some(wire);
+            }
+            let last = self.latest?;
+            (given_id.is_none() && (!named || !self.ids[&last].named)).then_some(last)
+        });
         let index = existing.unwrap_or_else(|| {
             let mut next = wire.unwrap_or(self.ids.len() as u64);
             if self.ids.contains_key(&next) {
@@ -154,7 +165,11 @@ impl Mender {
         let id = self.ids.entry(index).or_insert_with(|| CallId {
             id: given_id.clone().unwrap_or_else(|| format!("call_{}", &uuid::Uuid::new_v4().simple().to_string()[..16])),
             synthetic: given_id.is_none(),
+            indexed: false,
+            named: false,
         });
+        id.named |= named;
+        id.indexed |= wire.is_some();
         if let Some(given) = given_id {
             self.by_id.insert(given, index);
             // Keep emitting the original id, including a synthesized one already sent.

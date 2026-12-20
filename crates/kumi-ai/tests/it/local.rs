@@ -92,6 +92,31 @@ async fn a_mended_stream_gives_each_call_one_id_its_arguments_as_text_and_a_fini
             assert_eq!(prior["id"] == *id, prior["index"] == calls[i]["index"], "{calls:?}");
         }
     }
+    // Some servers omit the index on the first fragment, then send only an
+    // index. A function name can also arrive separately from its id.
+    let events = [
+        json!({"id":"first","function":{"name":"look","arguments":"{"}}),
+        json!({"index":0,"function":{"arguments":"}"}}),
+        json!({"id":"second","function":{"arguments":"{"}}),
+        json!({"function":{"name":"check","arguments":"}"}}),
+        json!({"index":9.0,"function":{"name":"look","arguments":"{"}}),
+        json!({"index":9.0,"id":"late","function":{"arguments":" "}}),
+        json!({"id":"late","function":{"arguments":"}"}}),
+        json!({"id":"third","function":{"arguments":"{"}}),
+        json!({"index":3,"function":{"name":"read","arguments":"}"}}),
+        json!({"function":{"name":"list","arguments":"{"}}),
+        json!({"index":4,"id":"fourth","function":{"arguments":"}"}}),
+        json!({"id":"fourth","function":{"arguments":" "}}),
+    ]
+    .iter()
+    .map(|call| format!("data: {}\n\n", delta(json!({"tool_calls":[call]}), None)))
+    .collect::<String>();
+    let chunks = mend(&events).await;
+    let calls: Vec<_> = chunks[..12].iter().map(|c| &c["choices"][0]["delta"]["tool_calls"][0]).collect();
+    for (start, end) in [(0, 1), (2, 3), (4, 5), (4, 6), (7, 8), (9, 10), (9, 11)] {
+        assert_eq!(calls[start]["index"], calls[end]["index"], "{calls:?}");
+        assert_eq!(calls[start]["id"], calls[end]["id"], "{calls:?}");
+    }
     let plain = [delta(json!({"content":"Hi."}), None), delta(json!({}), Some("stop"))]
         .iter()
         .map(|chunk| format!("data: {chunk}\n\n"))
