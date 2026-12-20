@@ -26,6 +26,10 @@ case!(settings_returns_to_the_same_filtered_row_after_the_model_picker, async {
     h.type_text("/settings conversation model\r").await;
     h.wait_for("Conversation model").await;
     h.type_text("\r").await;
+    h.wait_for("Sign in to Anthropic").await;
+    h.type_text("anthropic\r").await;
+    h.wait_for("Paste your Anthropic API key").await;
+    h.type_text("\x1b[200~fixture-123456789\x1b[201~\r").await;
     h.wait_for("Choose a model").await;
     h.escape().await;
     h.wait_for("Conversation model").await;

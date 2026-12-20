@@ -205,6 +205,13 @@ case!(talking_from_settings_leaves_the_microphone_in_control, async {
     let h = talking(v);
     h.start().await;
     h.connect();
+    h.type_text(TAP).await;
+    h.wait_for("Listening…").await;
+    h.type_text("\x1bOQ").await;
+    h.has("Listening…");
+    assert!(!has(&h.screen(), "Settings"));
+    h.escape().await;
+    h.wait_until_hidden("Listening…").await;
     for start in ["\r", TAP] {
         h.type_text("/settings voice input\r").await;
         h.wait_for("Voice input").await;

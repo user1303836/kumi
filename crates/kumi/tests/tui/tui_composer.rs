@@ -347,6 +347,12 @@ case!(ctrl_r_finds_what_was_sent_and_esc_keeps_the_draft, async {
     assert!(has(&composer(&h), "Nothing sent has these words"));
     h.type_text("\x7f\x7f").await;
     assert!(has(&composer(&h), "make the kick shorter"));
+    // Opening settings over the search must not silently accept its result.
+    h.type_text("\x1bOQ").await;
+    h.wait_for("Settings").await;
+    h.escape().await;
+    h.has("search:");
+    assert!(has(&composer(&h), "make the kick shorter"));
     // esc goes back to the draft as it was.
     h.type_text("\x1b").await;
     h.wait_until_hidden("search:").await;

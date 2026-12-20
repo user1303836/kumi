@@ -431,6 +431,11 @@ impl TuiApp {
             if self.act_in(Scope::Search, &chord) {
                 return;
             }
+            // A visit to settings leaves the draft and the search exactly where they were.
+            if self.0.keymap.actions(Scope::Box, &chord).first() == Some(&"app.settings") {
+                self.open_settings("");
+                return;
+            }
             self.search_end(true);
             // The box's words may make a command now: the menu has the key first, as it did.
             if !self.menu().is_empty() && self.act_in(Scope::Menu, &chord) {
@@ -703,7 +708,9 @@ impl TuiApp {
             }
             "app.redraw" => self.0.renderer.borrow_mut().invalidate(),
             "app.help" => self.open_help(),
-            "app.settings" => self.open_settings(""),
+            "app.settings" => {
+                self.open_settings("");
+            }
             // Keys pressed one after another, in an empty box where requests can be taken back. While esc has something
             // to stop or unpin (a turn begun between the two), that comes first.
             "app.take-back"
@@ -816,8 +823,9 @@ impl TuiApp {
                 return Ok(());
             }
             Effect::Settings { filter } => {
-                self.clear_editor();
-                self.open_settings(&filter);
+                if self.open_settings(&filter) {
+                    self.clear_editor();
+                }
                 return Ok(());
             }
             Effect::Help => {

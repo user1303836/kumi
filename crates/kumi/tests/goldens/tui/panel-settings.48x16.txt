@@ -11,6 +11,6 @@
 │  improves red-green contrast.                │
 ╰──────────────────────────────────────────────╯
 
-╭───── ↑↓ move · ← → enter change · esc close ─╮
+╭──────────── ↑↓ move · ←→ change · esc close ─╮
 ╰─ Ask Kumi about your Set                    ─╯
 

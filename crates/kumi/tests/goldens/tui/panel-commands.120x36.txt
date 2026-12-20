@@ -14,18 +14,18 @@
                          ▀▀  ▀▀   ▀▀▀▀▀  ▀▀  ▀▀  ▀▀  ▀▀                         │                                      │
                                                                                 │                                      │
                          ░▒▓████████████████████████▓▒░                         │                                      │
-                                                                                │                                      │
 ╭─────────────────────────────────────────────────────────────────────────────╮ │                                      │
 │  + /new            Start a fresh conversation (the last one is kept); /ne…  │ │                                      │
-│  ⇄ /reconnect                                                               │ ├─ HISTORY ────────────────────────────┤
-│  ↶ /undo                                                                    │ │ Nothing changed yet                  │
-│  ↻ /refresh                                                                 │ │                                      │
+│  ⇄ /reconnect                                                               │ │                                      │
+│  ↶ /undo                                                                    │ ├─ HISTORY ────────────────────────────┤
+│  ↻ /refresh                                                                 │ │ Nothing changed yet                  │
 │  ❐ /copy                                                                    │ │                                      │
 │  ↧ /export                                                                  │ │                                      │
 │  ↗ /share                                                                   │ │                                      │
 │  ∞ /loop                                                                    │ │                                      │
 │  ◌ /readonly                                                                │ │                                      │
 │  ⊙ /status                                                                  │ │                                      │
+│  ⚙ /settings                                                                │ │                                      │
 │  ¶ /changelog                                                               │ │                                      │
 │  ? /help                                                                    │ │                                      │
 │  ⊗ /quit                                                                    │ │                                      │

@@ -175,6 +175,14 @@ case!(a_failed_settings_save_keeps_the_file_and_screen_as_they_were, async {
     h.type_text("\r").await;
     h.has("Couldn't save");
     assert_eq!(ground_of(&h), ground(&LIGHT));
+    h.escape().await;
+    h.escape().await;
+    h.type_text("First line\x0asecond line").await;
+    h.resize(48, 8);
+    h.type_text("\x1bOQ").await;
+    h.has("› Theme");
+    h.type_text("\r").await;
+    h.has("Save failed");
     assert_eq!(std::fs::read_to_string(file).unwrap(), "{unfinished");
     h.close().await;
 });

@@ -317,11 +317,16 @@ pub(super) struct SettingsPanel {
 }
 
 impl TuiApp {
-    pub(super) fn open_settings(&self, filter: &str) {
+    pub(super) fn open_settings(&self, filter: &str) -> bool {
+        if self.0.voice.as_ref().is_some_and(|voice| voice.active()) {
+            self.toast("Finish dictation before opening settings", NoticeTone::Info);
+            return false;
+        }
         self.0.tabs.leave();
         self.0.state.borrow_mut().tree_cursor = None;
         let filter = alerts::one_line(&self.clean(filter, 80), 80);
         self.open_overlay(SettingsPanel { filter, at: 0, page: 6, feedback: None });
+        true
     }
 
     /// A picker replaces the loading message. Closing it returns to the same setting and filter.
@@ -411,6 +416,10 @@ impl SettingsPanel {
         self.feedback = None;
     }
     fn change(&mut self, app: &TuiApp, forward: bool) {
+        let window = app.0.tty.size();
+        if window.columns < 24 || window.rows < 8 {
+            return;
+        }
         let Some(&row) = self.rows(app).get(self.at) else { return };
         self.feedback = None;
         if row.setting.opens() {
@@ -493,13 +502,21 @@ impl Overlay<TuiApp> for SettingsPanel {
         let action = if self.rows(app).get(self.at).is_some_and(|r| r.setting.opens()) { "open" } else { "change" };
         let room = app.0.tty.size().columns - 10;
         if action == "change" {
-            let hint = app.keys_hint(&[
-                (&["list.up", "list.down"], "move"),
-                (&["settings.previous", "settings.next", "list.choose"], action),
-                (&["list.close"], exit),
+            let hint = app.0.keymap.hint_written(&[
+                (&["list.up", "list.down"], "", "move"),
+                (&["settings.previous", "settings.next", "list.choose"], "←→ or enter", "to change"),
+                (&["list.close"], "", exit),
             ]);
             if text_width(&hint) <= room {
                 return hint;
+            }
+            let arrows = app.keys_hint(&[
+                (&["list.up", "list.down"], "move"),
+                (&["settings.previous", "settings.next"], "change"),
+                (&["list.close"], exit),
+            ]);
+            if text_width(&arrows) <= room && app.0.keymap.key("settings.next").is_some() {
+                return arrows;
             }
         }
         let medium = app.keys_hint(&[(&["list.up", "list.down"], "move"), (&["list.choose"], action), (&["list.close"], exit)]);
@@ -532,6 +549,12 @@ impl Overlay<TuiApp> for SettingsPanel {
             format!("{} · {count}", truncate(&self.filter, (inner - 22).max(4)))
         };
         title.right = Some(sp(search, if self.filter.is_empty() { st::FAINT } else { st::BRIGHT }));
+        if room < 4 {
+            if let Some((message, failed)) = &self.feedback {
+                title.right =
+                    Some(if *failed { sp("Save failed", st::WARN) } else { sp(truncate(message, (inner - 11).max(6)), st::ACCENT) });
+            }
+        }
         let mut lines = vec![title];
         let Some(current) = rows.get(self.at) else {
             lines.push(Line::new("No matching settings", st::DIM));

@@ -843,7 +843,7 @@ impl TuiApp {
             app.0.state.borrow_mut().sign_ins.remove(&id);
             match result {
                 Ok(()) => {
-                    if app.0.state.borrow_mut().overlays.remove(&panel) {
+                    if app.0.state.borrow().overlays.is_top(&panel) {
                         app.notice("Signed in to ChatGPT.", NoticeTone::Info);
                         let then = panel.borrow().then.clone();
                         if let Some(then) = then {
@@ -860,6 +860,8 @@ impl TuiApp {
                             }
                         }
                     }
+                    // Let the continuation replace this panel, keeping the settings beneath it.
+                    app.0.state.borrow_mut().overlays.remove(&panel);
                 }
                 Err(error) => {
                     app.0.state.borrow_mut().overlays.remove(&panel);
@@ -917,7 +919,6 @@ impl TuiApp {
             state.stream.add_secret(key);
         }
         as_key(&panel, |key| key.secret.clear());
-        self.0.state.borrow_mut().overlays.remove(&panel);
         self.notice(
             &if verdict == ApiKeyCheck::Ok {
                 format!("Signed in to {name}.")
@@ -926,11 +927,12 @@ impl TuiApp {
             },
             NoticeTone::Info,
         );
-        if let Some(then) = then {
+        if let Some(then) = then.filter(|_| self.0.state.borrow().overlays.is_top(&panel)) {
             if let Err(error) = then().await {
-                self.panel_failed(&error);
+                self.error(&error);
             }
         }
+        self.0.state.borrow_mut().overlays.remove(&panel);
         self.0.scheduler.request();
     }
     pub(super) fn offer_fix(&self, kind: FailureKind, provider: Option<&str>) {
@@ -1871,7 +1873,11 @@ impl TuiApp {
         Ok(())
     }
     pub(super) async fn open_login(&self) -> Result<(), RuntimeError> {
+        let origin = self.0.state.borrow().overlays.top();
         let statuses = self.models().unwrap().providers().await?;
+        if !self.still_here(&origin) {
+            return Ok(());
+        }
         let items = statuses
             .iter()
             .map(|p| {
