@@ -423,7 +423,7 @@ case!(continue_and_resume_take_up_a_kept_conversation_or_say_why_not, async {
 
 /// A model server on this computer, as llama.cpp's or vLLM's answers: its one model, and every chat answered with
 /// `words`, a delta each.
-async fn model_server(words: &'static [&'static str]) -> String {
+async fn model_server(words: &'static [&'static str], use_device: bool) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -458,11 +458,31 @@ async fn model_server(words: &'static [&'static str]) -> String {
                 let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
                 let (kind, body) = if head.split_whitespace().nth(1).is_some_and(|path| path.ends_with("/chat/completions")) {
                     let mut body = String::new();
-                    for (at, word) in words.iter().enumerate() {
-                        let finish = if at + 1 == words.len() { json!("stop") } else { Value::Null };
+                    let mut send = |delta: Value, finish: Value| {
                         let chunk = json!({"id": "chatcmpl-1", "object": "chat.completion.chunk", "model": "tiny",
-                            "choices": [{"index": 0, "delta": {"content": word}, "finish_reason": finish}]});
+                            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]});
                         body.push_str(&format!("data: {chunk}\n\n"));
+                    };
+                    let request: Value = serde_json::from_slice(&raw[head_end..head_end + length]).unwrap();
+                    let offered =
+                        request["tools"].as_array().is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "desktop_device"));
+                    let result = request["messages"].as_array().unwrap().iter().find(|m| m["role"] == "tool");
+                    if use_device != offered {
+                        send(json!({"content": "Wrong tool list"}), json!("stop"));
+                    } else if use_device && result.is_none() {
+                        let arguments = json!({"action":"transpose","args":{"semitones":2},"expectedRevision":18});
+                        send(
+                            json!({"tool_calls":[{"index":0,"id":"edit","type":"function",
+                            "function":{"name":"desktop_device","arguments":arguments.to_string()}}]}),
+                            json!("tool_calls"),
+                        );
+                    } else if use_device && !result.unwrap()["content"].as_str().unwrap_or_default().contains("device-updated") {
+                        send(json!({"content": "Missing device result"}), json!("stop"));
+                    } else {
+                        for (at, word) in words.iter().enumerate() {
+                            let finish = if at + 1 == words.len() { json!("stop") } else { Value::Null };
+                            send(json!({"content": word}), finish);
+                        }
                     }
                     body.push_str("data: [DONE]\n\n");
                     ("text/event-stream", body)
@@ -481,12 +501,22 @@ async fn model_server(words: &'static [&'static str]) -> String {
 /// doesn't need spawn_local, a terminal, or a polling loop on the UI thread.
 #[tokio::test]
 async fn desktop_streams_an_answer_before_its_reply_and_can_open_again_after_shutdown() {
-    use kumi::desktop::{op, open, KernelEvent, Reply, SessionEvent, Target, TurnState, Update};
+    use kumi::desktop::{op, open, open_with_device, DeviceHost, KernelEvent, Reply, SessionEvent, Target, TurnState, Update};
+    struct Host;
+    #[async_trait::async_trait]
+    impl DeviceHost for Host {
+        async fn invoke(&self, request: Value) -> Result<Value, String> {
+            if request != json!({"action":"transpose","args":{"semitones":2},"expectedRevision":18}) {
+                return Err("Unexpected device action".into());
+            }
+            Ok(json!({"revision":19,"status":"device-updated"}))
+        }
+    }
     let f = Fixture::new(false);
-    let url = model_server(&["A low shelf ", "lifts or cuts ", "everything below it."]).await;
+    let url = model_server(&["Moved the chords ", "up a tone."], true).await;
     f.settings(json!({"model": "tiny-server/tiny", "modelServers": [{"name": "Tiny Server", "baseURL": url}],
         "updateCheck": false, "modelCatalog": false, "keepAwake": false, "libraryFolders": []}));
-    let mut session = open(Target::Chat, f.env.clone()).unwrap();
+    let mut session = open_with_device(Target::Chat, f.env.clone(), std::sync::Arc::new(Host)).unwrap();
     assert!(matches!(session.recv().await, Some(Update::Hello { .. })));
     assert!(open(Target::Chat, f.env.clone()).is_err());
     let start = session.post(op::Start {}).unwrap();
@@ -500,7 +530,7 @@ async fn desktop_streams_an_answer_before_its_reply_and_can_open_again_after_shu
                 submission = Some(
                     session
                         .post(op::Submit {
-                            input: "What does a low shelf do?".into(),
+                            input: "Transpose these chords up a tone.".into(),
                             pinned: None,
                             attachments: vec![],
                             references: vec![],
@@ -514,7 +544,7 @@ async fn desktop_streams_an_answer_before_its_reply_and_can_open_again_after_shu
                 assert_eq!(Some(id), submission);
                 assert!(matches!(reply.unwrap(), Reply::Submit(())));
                 assert!(complete);
-                assert_eq!(answer, "A low shelf lifts or cuts everything below it.");
+                assert_eq!(answer, "Moved the chords up a tone.");
                 break;
             }
             Update::Fatal(why) => panic!("{why}"),
@@ -555,7 +585,7 @@ async fn desktop_streams_an_answer_before_its_reply_and_can_open_again_after_shu
 
 case!(print_answers_one_request_and_ends, async {
     let f = Fixture::new(false);
-    let url = model_server(&["A low shelf ", "lifts or cuts ", "everything below it."]).await;
+    let url = model_server(&["A low shelf ", "lifts or cuts ", "everything below it."], false).await;
     f.settings(json!({"model": "tiny-server/tiny", "modelServers": [{"name": "Tiny Server", "baseURL": url}],
         "updateCheck": false, "modelCatalog": false, "libraryFolders": []}));
     let ask = |json: bool| {
@@ -596,7 +626,7 @@ case!(print_says_what_went_wrong_and_how_to_use_it, async {
 
 case!(print_answers_through_a_daws_bridge_too, async {
     let mut f = Fixture::new(false);
-    let url = model_server(&["Done: ", "the kick is 2 dB louder."]).await;
+    let url = model_server(&["Done: ", "the kick is 2 dB louder."], false).await;
     let config = f.folder.path().join("bridge.json");
     std::fs::write(&config, "{}").unwrap();
     f.env.insert("KUMI_BRIDGE_CONFIG".into(), config.display().to_string());

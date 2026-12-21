@@ -16,6 +16,7 @@ use super::{
 use crate::references::LiveShift;
 use async_trait::async_trait;
 use indexmap::{IndexMap, IndexSet};
+use kumi_agent::core::device::{DeviceContext, DeviceTrack};
 use kumi_agent::{core::contracts::*, mcp::types::CallToolResult};
 use kumi_ai::timing;
 use kumi_common::{
@@ -361,9 +362,18 @@ impl Observer {
 
             let mut fields = FIELDS["set"].as_array().unwrap().clone();
             fields.push(json!("filePath"));
+            let with_device = hints.as_ref().is_some_and(|h| h.device.is_some());
+            if with_device {
+                fields.push(json!("scale"));
+            }
             let set_args = context::discovery_args(&object(json!({"kind":"set","fields":fields})))?;
 
             let mut fields = vec!["name", "kind", "mediaKind", "groupTrackRef"];
+            if with_device {
+                // Live supplies these in a light row. Asking for routing here would walk
+                // every track's clips, devices and take lanes during each observation.
+                fields.extend(["armed", "monitoringState"]);
+            }
             if self.last_track_count.get() <= MIXER_TRACKS {
                 fields.push("mixer");
             }
@@ -598,6 +608,11 @@ impl Observer {
                 *self.model.borrow_mut() = Rc::new(next);
             } else {
                 self.model_stale();
+            }
+            if let Some(device) = hints.as_ref().and_then(|h| h.device.as_ref()) {
+                let tracks = model_rows.as_ref().map(|(tracks, _)| tracks.as_slice()).zip(track_list.as_deref());
+                let selected = selected_track(&selection_read, epoch);
+                *device.borrow_mut() = device_context(row, song.as_ref(), tracks, more_tracks, selected.as_deref(), &track_gaps);
             }
             let rows = rows_fingerprint(model_rows.as_ref());
             // What the next turns may reuse: the devices as this turn has them, when it has them all.
@@ -1207,6 +1222,60 @@ fn text(value: Option<&Value>) -> String {
 }
 fn objects(page: &JsonObject) -> Result<Vec<JsonObject>, ObservationError> {
     page.get("items").and_then(Value::as_array).into_iter().flatten().map(context::object).collect()
+}
+/// Preserve track identity before the observer shortens references and folds a large Set for the model.
+fn device_context(
+    set: &JsonObject,
+    song: Option<&JsonObject>,
+    rows: Option<(&[JsonObject], &[JsonObject])>,
+    more: bool,
+    selected: Option<&str>,
+    gaps: &[String],
+) -> DeviceContext {
+    let mut context = DeviceContext {
+        tempo: set.get("tempo").and_then(Value::as_f64),
+        meter: song.and_then(|s| Some(format!("{}/{}", s.get("signatureNumerator")?.as_f64()?, s.get("signatureDenominator")?.as_f64()?))),
+        truncated: more || rows.is_none(),
+        ..Default::default()
+    };
+    if let Some((_, Some(key))) = scale(set) {
+        if let Some((root, mode)) = key.split_once(' ') {
+            context.key = Some(root.into());
+            context.scale = Some(mode.into());
+        }
+    }
+    let gaps: HashSet<&str> = gaps.iter().map(String::as_str).collect();
+    let Some((rows, shown)) = rows else { return context };
+    for (row, short) in rows.iter().zip(shown) {
+        let Some(reference) = row.get("ref").and_then(Value::as_str) else { continue };
+        // A just-duplicated track can briefly share a kumiTrack with its parent. Never address both as one.
+        let id = row
+            .get("kumiTrack")
+            .and_then(Value::as_str)
+            .filter(|_| !gaps.contains(reference))
+            .or_else(|| row.get("objectIdentity").and_then(Value::as_str).filter(|s| !s.is_empty()))
+            .unwrap_or(reference);
+        if selected == Some(reference) {
+            context.selected_track_id = Some(id.into());
+        }
+        let kind = match row.get("kind").and_then(Value::as_str) {
+            Some(kind @ ("group" | "return" | "main")) => Some(kind),
+            kind => row.get("mediaKind").and_then(Value::as_str).or(kind),
+        };
+        let armed = row.get("armed").and_then(Value::as_bool);
+        let monitoring = row.get("monitoringState").and_then(Value::as_str);
+        let midi_input =
+            (kind == Some("midi") && (armed.is_some() || monitoring.is_some())).then(|| json!({"armed":armed, "monitoring":monitoring}));
+        context.tracks.push(DeviceTrack {
+            id: id.into(),
+            name: row.get("name").and_then(Value::as_str).unwrap_or_default().into(),
+            reference: reference.into(),
+            model_ref: short.get("ref").and_then(Value::as_str).map(str::to_owned),
+            kind: kind.map(str::to_owned),
+            midi_input,
+        });
+    }
+    context
 }
 /// The Set's scale as the observation shows it, and the key roman numerals start in: only a scale the producer chose,
 /// with Scale Mode on. Live's default, C Major, shows only with Scale Mode on and never starts them: a fresh Set can

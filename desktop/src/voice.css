@@ -1,0 +1,98 @@
+button.kv-mic {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+button.kv-mic:hover {
+  background: var(--line);
+  color: var(--text);
+}
+dialog:has(.kv) {
+  width: min(408px, calc(100vw - 36px));
+}
+.kv {
+  display: grid;
+  gap: 16px;
+  padding: 18px 20px;
+  color: var(--text);
+  font-size: 13px;
+}
+.kv p {
+  color: var(--muted);
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.kv p[role='alert'] {
+  color: #ffb797;
+}
+.kv label {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+.kv :is(button, select) {
+  color: inherit;
+  background: var(--panel);
+  font: inherit;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.kv select {
+  width: 100%;
+  min-width: 0;
+}
+.kv button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.kv :is(button, select):hover {
+  border-color: var(--accent);
+}
+.kv :focus-visible,
+button.kv-mic:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.kv .kv-primary {
+  background: var(--accent);
+  color: #10241d;
+  font-weight: 600;
+}
+.kv-actions,
+.kv-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.kv-actions {
+  justify-content: flex-end;
+}
+.kv-status {
+  justify-content: space-between;
+}
+.kv-status time {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.kv-levels {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 48px;
+}
+.kv-levels i {
+  width: calc((100% - 124px) / 32);
+  border-radius: 3px;
+  background: var(--accent);
+}

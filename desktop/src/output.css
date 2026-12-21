@@ -1,0 +1,138 @@
+.ko {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  font:
+    13px/1.45 system-ui,
+    sans-serif;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  text-align: left;
+  container: output / inline-size;
+}
+.ko p {
+  margin: 0;
+  color: var(--muted);
+}
+.ko label + p {
+  margin-top: -7px;
+  font-size: 12px;
+}
+.ko strong {
+  font-weight: 580;
+  min-width: 0;
+}
+.ko svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.ko .ko-now {
+  display: grid;
+  gap: 7px;
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: #101214;
+}
+.ko .ko-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ko .ko-row > strong {
+  flex: 1 1 120px;
+  font-size: 14px;
+}
+.ko .ko-row > svg {
+  color: var(--accent);
+  width: 19px;
+  height: 19px;
+}
+.ko label {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+  font-weight: 530;
+}
+.ko .ko-ports {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px 88px;
+  align-items: end;
+  gap: 7px;
+}
+.ko :is(select, button) {
+  font:
+    510 13px/1.35 system-ui,
+    sans-serif;
+  min-width: 0;
+  min-height: 34px;
+  cursor: pointer;
+  color: inherit;
+  border-radius: 7px;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  background: transparent;
+}
+.ko select {
+  text-overflow: ellipsis;
+  color-scheme: dark;
+  background: #101214;
+  width: 100%;
+}
+.ko button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+.ko .ko-ports button {
+  padding-inline: 0;
+}
+.ko button:hover:enabled {
+  background: #292e31;
+}
+.ko :is(select, button):disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ko :is(select, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ko .ko-row .ko-apply {
+  flex: 1;
+  font-weight: 650;
+  background: var(--accent);
+  color: #0b2319;
+  border: 0;
+}
+.ko .ko-row .ko-apply:hover:enabled {
+  filter: brightness(1.12);
+}
+.ko .ko-panic,
+.ko [role='alert'] {
+  color: #ffab99;
+}
+.ko .ko-warn {
+  color: #eac58a;
+}
+.ko .ko-setup {
+  display: grid;
+  justify-items: start;
+  gap: 7px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.ko .ko-setup button {
+  color: var(--accent);
+}
+@container output (max-width: 320px) {
+  .ko .ko-ports {
+    grid-template-columns: minmax(0, 1fr) 34px 68px;
+  }
+}

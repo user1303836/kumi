@@ -410,6 +410,18 @@ async fn kumi_for_hermess_look_names_the_returns_and_main_after_the_tracks_and_k
                 "live_discover:main-track".into(),
                 page("main-track", json!([{"ref":"7:track:4","name":"Main","kind":"main","mediaKind":"audio"}])),
             );
+            let mut set = replies["live_discover:set"]["structuredContent"]["items"].clone();
+            set[0]["scale"] = json!({"rootNote":2,"scaleName":"Dorian","scaleMode":true});
+            replies.insert("live_discover:set".into(), page("set", set));
+            let mut tracks = replies["live_discover:track"]["structuredContent"]["items"].clone();
+            tracks[0]["armed"] = json!(true);
+            tracks[0]["monitoringState"] = json!("auto");
+            tracks[0]["objectIdentity"] = json!("first");
+            tracks[1]["objectIdentity"] = json!("second");
+            // A newly duplicated pair must not present as a single MIDI target.
+            tracks[0]["kumiTrack"] = json!("01J00000000000000000000000");
+            tracks[1]["kumiTrack"] = json!("01J00000000000000000000000");
+            replies.insert("live_discover:track".into(), page("track", tracks));
             let endpoint = Rc::new(Replies::new(replies));
             let mut options = ConnectionOptions::new(Rc::new(|_, _| {}));
             let out = endpoint.clone();
@@ -437,6 +449,19 @@ async fn kumi_for_hermess_look_names_the_returns_and_main_after_the_tracks_and_k
             let own = shown(observer.observe(endpoint.as_ref(), Signal::new(), None).await.unwrap());
             assert_eq!(own.len(), 3, "{own:?}");
             assert!(!asked_others(&endpoint), "Kumi's own look reads as it always has");
+            let device = Rc::new(RefCell::new(kumi_agent::core::device::DeviceContext::default()));
+            let hints = Some(ObserveHints { device: Some(device.clone()), ..Default::default() });
+            let desktop = shown(observer.observe(endpoint.as_ref(), Signal::new(), hints).await.unwrap());
+            assert_eq!(desktop, own);
+            let project = device.take();
+            assert_eq!(project.tempo, Some(120.));
+            assert_eq!(project.meter.as_deref(), Some("3/4"));
+            assert_eq!(project.key.as_deref(), Some("D"));
+            assert_eq!(project.scale.as_deref(), Some("Dorian"));
+            assert_eq!(project.selected_track_id.as_deref(), Some("first"));
+            assert_eq!(project.tracks[1].id, "second");
+            assert_eq!(project.tracks[0].model_ref.as_deref(), Some("track:1"));
+            assert_eq!(project.tracks[0].midi_input, Some(json!({"armed":true,"monitoring":"auto"})));
             let every = Some(ObserveHints { every_track: true, ..ObserveHints::default() });
             let hermes = shown(observer.observe(endpoint.as_ref(), Signal::new(), every).await.unwrap());
             assert_eq!(

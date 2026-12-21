@@ -1,0 +1,265 @@
+.ka {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+  color: var(--text);
+  font:
+    14px/1.48 system-ui,
+    sans-serif;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container: activity / inline-size;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ka-page {
+  width: min(100%, 790px);
+  margin-inline: auto;
+  box-sizing: border-box;
+  padding: clamp(16px, 4cqi, 36px);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.ka :where(p, h2, h3, dl, dd, ol) {
+  margin: 0;
+}
+.ka h2 {
+  font-size: 21px;
+  font-weight: 590;
+  letter-spacing: -0.035em;
+}
+.ka h3 {
+  font-size: 15px;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+.ka :where(h3, strong) {
+  font-weight: 570;
+}
+.ka p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.ka small {
+  font:
+    12px/1.4 ui-monospace,
+    monospace;
+  color: var(--muted);
+}
+.ka .ka-heading,
+.ka .ka-line,
+.ka .ka-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ka .ka-fill {
+  flex: 1 1 135px;
+  min-width: 0;
+}
+.ka .ka-end {
+  margin-inline-start: auto;
+}
+.ka article {
+  border-top: 1px solid var(--line);
+  padding-block-start: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.ka .ka-dot,
+.ka .ka-chips i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+.ka .ka-chips i {
+  width: 15px;
+  height: 15px;
+}
+.ka .ka-tag {
+  display: inline-flex;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font:
+    500 11px/1.6 ui-monospace,
+    monospace;
+  color: var(--muted);
+  background: var(--line);
+  text-transform: capitalize;
+}
+.ka .ka-tag:is([data-state='applied'], [data-state='running'], [data-state='done']) {
+  color: var(--accent);
+  background: #1d322b;
+}
+.ka .ka-warn,
+.ka .ka-tag[data-state='failed'],
+.ka [role='alert'] {
+  color: #ffaf9e;
+}
+.ka .ka-text {
+  white-space: pre-wrap;
+}
+.ka .ka-preview,
+.ka .ka-result {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  gap: 12px;
+  font-size: 13px;
+  background: #101315;
+  border-radius: 8px;
+}
+.ka .ka-preview {
+  max-height: 380px;
+  overflow: auto;
+}
+.ka .ka-result {
+  border: 1px solid var(--line);
+}
+.ka :where(button, select, input, textarea) {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 35px;
+  max-width: 100%;
+  font:
+    500 13px/1.35 system-ui,
+    sans-serif;
+  border: 1px solid var(--line);
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: #101315;
+  color: var(--text);
+  color-scheme: dark;
+}
+.ka :where(input, textarea) {
+  width: 100%;
+  resize: vertical;
+  user-select: text;
+  font-weight: 400;
+}
+.ka button,
+.ka select,
+.ka summary {
+  cursor: pointer;
+}
+.ka button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border-color: transparent;
+  padding-inline: 9px;
+  user-select: none;
+}
+.ka button.ka-outline {
+  border-color: var(--line);
+}
+.ka button[aria-pressed='true'] {
+  color: var(--accent);
+  background: #1d322b;
+}
+.ka button:hover:not(:disabled) {
+  background: #272d31;
+}
+.ka button.ka-primary {
+  color: #0b221a;
+  background: var(--accent);
+  font-weight: 640;
+  padding-inline: 14px;
+}
+.ka button.ka-primary:hover:not(:disabled) {
+  background: #a6f5ce;
+}
+.ka button.ka-preview-toggle {
+  justify-content: flex-start;
+  text-align: left;
+  padding-inline-start: 0;
+}
+.ka button.ka-preview-toggle[aria-expanded='true'] > svg {
+  transform: rotate(180deg);
+}
+.ka button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ka :where(input, button, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ka svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  vertical-align: middle;
+}
+.ka .ka-heading svg {
+  width: 21px;
+  height: 21px;
+  color: var(--accent);
+}
+.ka svg.ka-roll {
+  height: 95px;
+  width: 100%;
+  border-radius: 5px;
+  background: repeating-linear-gradient(to right, #212529 0 1px, #111518 1px 6.25%);
+}
+.ka dl > div {
+  display: grid;
+  grid-template-columns: min(34%, 150px) 1fr;
+  gap: 10px;
+  padding-block: 7px;
+}
+.ka dl > div + div {
+  border-top: 1px solid var(--line);
+}
+.ka dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.ka ol {
+  padding-inline-start: 24px;
+}
+.ka li {
+  padding: 4px;
+}
+.ka .ka-table {
+  overflow: auto;
+  max-height: 460px;
+}
+.ka table {
+  width: 100%;
+  text-align: left;
+  border-collapse: collapse;
+  font:
+    12px/1.5 ui-monospace,
+    monospace;
+}
+.ka th {
+  position: sticky;
+  top: 0;
+  color: var(--muted);
+  background: var(--panel);
+  font-weight: 500;
+}
+.ka th,
+.ka td {
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--line);
+  white-space: pre;
+}
+@container activity (max-width: 540px) {
+  .ka button {
+    padding-inline: 7px;
+  }
+  .ka .ka-line {
+    gap: 5px;
+  }
+}

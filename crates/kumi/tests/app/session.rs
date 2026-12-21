@@ -641,13 +641,62 @@ local_test!(a_message_the_model_has_no_room_for_goes_back_in_the_box_without_the
     h.session.close().await.unwrap();
 });
 local_test!(refresh_failure_never_calls_inference_or_exposes_private_errors, {
-    let h = harness(None, |_| {});
+    use std::sync::{Arc, Mutex};
+    struct Host(Mutex<Value>);
+    #[async_trait]
+    impl kumi::desktop::DeviceHost for Host {
+        fn context(&self, project: Value) {
+            *self.0.lock().unwrap() = project;
+        }
+        async fn invoke(&self, _: Value) -> Result<Value, String> {
+            panic!("A device edit without a revision must never reach the host")
+        }
+    }
+    let host = Arc::new(Host(Mutex::new(Value::Null)));
+    let h = harness(None, |o| o.device = Some(host.clone()));
+    h.observation.borrow_mut().identity = Some(ProjectIdentity {
+        daw: kumi_types::daw::DawId::Ableton,
+        id: None,
+        name: "Fixture Set".into(),
+        file: Some("private.als".into()),
+        saved_at: None,
+        open_identity: Some("private-open-identity".into()),
+    });
     h.session.start().await.unwrap();
+    let unsaved = host.0.lock().unwrap().clone();
+    assert_eq!(unsaved["saved"], false);
+    assert!(unsaved["openId"].is_string());
+    assert_eq!(unsaved["id"], unsaved["openId"]);
+    assert!(!unsaved.to_string().contains("private"));
+    // First save changes the durable ID, but this is still the same open project.
+    project(&h, SET_A);
+    h.observation.borrow_mut().identity.as_mut().unwrap().id = Some(SET_A.into());
+    h.session.refresh().await.unwrap();
+    let current = host.0.lock().unwrap().clone();
+    assert_eq!(current["id"], SET_A);
+    assert_eq!(current["saved"], true);
+    assert_eq!(current["openId"], unsaved["openId"]);
+    assert!(!current.to_string().contains("private.als"));
+    // Opening the same file twice must not grant its other tab the same live identity.
+    h.observation.borrow_mut().identity.as_mut().unwrap().open_identity = Some("other-tab".into());
+    h.session.refresh().await.unwrap();
+    assert_ne!(host.0.lock().unwrap()["openId"], current["openId"]);
+    let device = h.record.created.borrow()[0].tools.iter().find(|tool| tool.name() == "desktop_device").unwrap().clone();
+    let edit = json!({"action":"transpose","args":{"semitones":2}});
+    assert!(device.execute(edit.as_object().unwrap().clone(), Signal::new()).await.unwrap().is_error);
     h.record.refresh_error.set(true);
     h.session.submit("current state?", None).await.unwrap();
+    assert!(host.0.lock().unwrap().is_null());
     assert!(h.record.calls.borrow().is_empty());
     assert!(h.error("Context refresh failed"));
     assert!(!format!("{:?}", h.events.borrow()).contains("secret-token"));
+    // The same desktop session can inspect a project without granting a device edit.
+    h.record.refresh_error.set(false);
+    let has_device = || h.record.created.borrow().last().unwrap().tools.iter().any(|tool| tool.name() == "desktop_device");
+    h.session.submit("/readonly describe these chords", None).await.unwrap();
+    assert!(!has_device());
+    h.session.submit("Transpose these chords up a tone", None).await.unwrap();
+    assert!(has_device());
     h.session.close().await.unwrap();
 });
 local_test!(set_identity_resets_but_label_and_tools_keep_context, {
@@ -891,7 +940,23 @@ local_test!(added_files_go_with_the_words_and_pictures_to_the_model, {
     };
     let (picture, reference) = (file("synth.png", 1500), file("reference.wav", 3 * 1024 * 1024 + 1));
     let h = harness(None, |_| {});
+    h.observation.borrow_mut().set = Some("tab-one".into());
     h.session.start().await.unwrap();
+    // Cancel as soon as submit starts, before a file read can resume on this task.
+    let mut preparing = Box::pin(h.session.submit_with("stop this", None, vec![attach(&picture, "image/png")]));
+    assert!(futures::poll!(preparing.as_mut()).is_pending());
+    assert!(h.session.submit("overtake", None).await.unwrap_err().message().contains("busy"));
+    h.session.cancel().await.unwrap();
+    preparing.await.unwrap();
+    assert!(h.record.calls.borrow().is_empty());
+    // No connection event yet. The fresh observation detects a different tab even with the
+    // same conversation key. The files cannot reach its model.
+    let mut switched = Box::pin(h.session.submit_with("for tab one", None, vec![attach(&picture, "image/png")]));
+    assert!(futures::poll!(switched.as_mut()).is_pending());
+    h.observation.borrow_mut().set = Some("tab-two".into());
+    switched.await.unwrap();
+    assert!(h.record.calls.borrow().is_empty());
+    assert!(h.error("open project changed"));
     h.session.submit_with("make this", None, vec![attach(&picture, "image/png"), attach(&reference, "audio/wav")]).await.unwrap();
     {
         let calls = h.record.calls.borrow();
@@ -920,6 +985,13 @@ local_test!(added_files_go_with_the_words_and_pictures_to_the_model, {
     assert!(error.message().contains("one message takes up to 20 MB of them"), "{}", error.message());
     let many = vec![attach(&reference, "audio/wav"); 11];
     assert!(h.session.submit_with("make this", None, many).await.unwrap_err().message().contains("at most 10 files"));
+    // A notified switch cancels the reservation before any turn or fresh look can start.
+    let turns = h.session.status().turns;
+    let mut switched = Box::pin(h.session.submit_with("for tab two", None, vec![attach(&picture, "image/png")]));
+    assert!(futures::poll!(switched.as_mut()).is_pending());
+    h.connection(ConnectionState::Disconnected, Some(DisconnectCause::Set));
+    switched.await.unwrap();
+    assert_eq!(h.session.status().turns, turns);
     assert_eq!(h.record.calls.borrow().len(), 2);
     h.session.close().await.unwrap();
 });
@@ -1080,6 +1152,29 @@ fn project(h: &Harness, id: &str) {
     o.key = id.into();
     o.project = Some(ProjectRef { id: id.into(), name: id.into() });
 }
+local_test!(queued_conversation_write_reports_failure_and_the_next_save_can_succeed, {
+    let dir = tempfile::tempdir().unwrap();
+    let store = create_conversation_store(dir.path());
+    let h = harness(None, |o| o.conversations = Some(store.clone()));
+    project(&h, SET_A);
+    h.session.start().await.unwrap();
+    let id = now(&h).await.id;
+    // A directory where the file should be refuses a write even when running as root.
+    let blocker = dir.path().join(SET_A).join("conversations").join(format!("{id}.json"));
+    std::fs::create_dir_all(&blocker).unwrap();
+    h.session.submit("remember this", None).await.unwrap();
+    // Export waits for the queued save and can still use the in-memory conversation.
+    assert!(h.session.conversation_to_export().await.is_some());
+    assert!(h.notice("couldn't save the latest conversation"));
+    assert!(!h.notice(&dir.path().to_string_lossy()));
+    std::fs::remove_dir(&blocker).unwrap();
+    h.session.submit("this too", None).await.unwrap();
+    // Let the retry finish while notices still reach the user. Shutdown carries
+    // forward the first error if it starts with a failed save still in the queue.
+    assert!(h.session.conversation_to_export().await.is_some());
+    assert_eq!(store.current(SET_A).await.unwrap().unwrap().conversation.turns, Some(2));
+    h.session.close().await.unwrap();
+});
 local_test!(saved_conversation_restart_new_and_explicit_resume, {
     let dir = tempfile::tempdir().unwrap();
     let store = create_conversation_store(dir.path());

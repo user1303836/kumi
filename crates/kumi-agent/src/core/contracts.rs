@@ -303,6 +303,19 @@ pub struct Observation {
     pub native_epoch: Option<String>,
 }
 
+impl Observation {
+    /// The lifetime of this open project, including its first save. A persisted project ID can
+    /// belong to more than one open tab, and a DAW's own identity may include private data.
+    pub(crate) fn open_id(&self) -> String {
+        let daw = self.identity.as_ref().map_or("", |project| project.daw.as_str());
+        let native = self.identity.as_ref().and_then(|project| project.open_identity.as_deref()).or(self.set.as_deref());
+        match native.filter(|id| !id.is_empty()) {
+            Some(id) => crate::core::project::project_id_of(&format!("open:{daw}:{id}")),
+            None => crate::core::project::project_id_of(&format!("observation:{daw}:{}", self.key)),
+        }
+    }
+}
+
 /// A conversation, kept between sessions: `changes` are what Kumi changed during it (for HISTORY),
 /// `first` the producer's first request and `turns` how many they made.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -555,6 +568,8 @@ pub struct ObserveHints {
     /// Keep this look passive, including any work it starts in the background. Do not stamp
     /// missing identities into the project or apply recovery changes.
     pub read_only: bool,
+    /// An opt-in copy of musical fields from this very observation, before the model's track list is folded.
+    pub device: Option<Rc<std::cell::RefCell<crate::core::device::DeviceContext>>>,
     /// What the producer pointed at; it's checked against Live and given to the model.
     pub pinned: Option<PinnedNode>,
     /// The same answer goes on (a match run's next round): its counts carry on.

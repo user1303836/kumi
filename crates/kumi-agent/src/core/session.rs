@@ -100,6 +100,8 @@ pub struct VideoDirectories {
 }
 
 pub struct SessionOptions {
+    /// Only an explicitly trusted front end offers a device to the foreground kernel.
+    pub device: Option<std::sync::Arc<dyn crate::core::device::DeviceHost>>,
     pub kernel_factory: KernelFactory,
     pub integration_factory: IntegrationFactory,
     pub on_event: Rc<dyn Fn(SessionEvent)>,
@@ -179,6 +181,7 @@ pub struct SessionOptions {
 impl SessionOptions {
     pub fn new(kernel_factory: KernelFactory, integration_factory: IntegrationFactory, on_event: Rc<dyn Fn(SessionEvent)>) -> Self {
         Self {
+            device: None,
             kernel_factory,
             integration_factory,
             on_event,
@@ -252,6 +255,8 @@ struct Operation {
     study_words: RefCell<Option<String>>,
     phase: Cell<Phase>,
     input: Option<String>,
+    /// A message with files belongs to the project open when the producer submitted it.
+    attached_to: Option<String>,
     linger: Cell<u64>,
     steady: Cell<bool>,
     working: Cell<usize>,
@@ -433,11 +438,16 @@ struct State {
     set: Option<String>,
     /// Live's identity for the open Set, from the last look that read Live: an unsaved Set's goal is kept by it.
     set_identity: Option<String>,
+    /// The open project from the last observation, independent of a saved conversation's place.
+    open_id: Option<String>,
     set_name: Option<String>,
     plan: Option<Rc<dyn KernelTool>>,
     turns: u32,
     next_operation: u64,
     active: Option<Rc<Operation>>,
+    /// A request reserves its turn before the first file read. Dropping the submit future
+    /// releases this reservation even when no operation has started yet.
+    attaching: Weak<Signal>,
     closing: Option<Done>,
     started: bool,
     /// The answer's steps at work away from the DAW, which ctrl-b moves to the background.
@@ -448,6 +458,16 @@ struct State {
     jobs_place: Option<String>,
     /// What `@` offers while the producer types after it: read as the list opens, kept until the next look.
     referable: Option<Referable>,
+}
+impl State {
+    fn busy(&self) -> bool {
+        self.active.is_some() || self.attaching.strong_count() != 0
+    }
+    fn cancel_attachments(&mut self) {
+        if let Some(signal) = std::mem::take(&mut self.attaching).upgrade() {
+            signal.cancel();
+        }
+    }
 }
 struct Inner {
     options: SessionOptions,
@@ -547,9 +567,6 @@ fn refused(message: String) -> RuntimeError {
 /// for the model to see. A file that's gone, a picture of a kind or size the model can't take, or too
 /// many files is refused with what to do instead.
 async fn attached(input: &str, attachments: &[Attachment]) -> Result<(String, Vec<Picture>), RuntimeError> {
-    if attachments.is_empty() {
-        return Ok((input.to_owned(), vec![]));
-    }
     if attachments.len() > MAX_ATTACHMENTS {
         return Err(refused(format!("Add at most {MAX_ATTACHMENTS} files to one message.")));
     }
@@ -957,11 +974,13 @@ pub fn create_session(options: SessionOptions) -> Result<Session, RuntimeError> 
                 project: None,
                 set: None,
                 set_identity: None,
+                open_id: None,
                 set_name: None,
                 plan: None,
                 turns: 0,
                 next_operation: 0,
                 active: None,
+                attaching: Weak::new(),
                 closing: None,
                 started: false,
                 foreground: vec![],
@@ -980,6 +999,11 @@ impl Session {
         kumi_types::place::unsaved(self.0.options.profile.id.unwrap_or(DawId::Ableton))
     }
     fn emit(&self, event: SessionEvent) {
+        if matches!(event, SessionEvent::Connection { state: ConnectionState::Disconnected | ConnectionState::Error }) {
+            if let Some(device) = &self.0.options.device {
+                device.context(Value::Null);
+            }
+        }
         // What a tool says it's doing inside a script of reads isn't shown: the step is the script's ("reading with a
         // script"), and a call in it has no start or end of its own to take its words away again.
         if matches!(event, SessionEvent::Doing { .. }) && crate::kernel::code::calling() {
@@ -1107,6 +1131,11 @@ impl Session {
             }
             let lost = s.connection == ConnectionState::Connected && matches!(next, ConnectionState::Disconnected | ConnectionState::Error);
             let back = s.away && next == ConnectionState::Connected;
+            // Loading files already reserves a request, even though it has no active operation
+            // yet. Release it before a returning DAW schedules a look at the new project.
+            if (lost && cause != Some(DisconnectCause::Busy)) || matches!(cause, Some(DisconnectCause::Set | DisconnectCause::AskedSet)) {
+                s.cancel_attachments();
+            }
             // The first start stopped before it finished (Live lost partway, or its wait ran out before Live was
             // there): it finishes now that Live is, as /reconnect would.
             let unstarted = next == ConnectionState::Connected && !s.started && s.active.is_none();
@@ -1182,7 +1211,7 @@ impl Session {
                 }
                 (
                     s.interrupted.take(),
-                    s.active.is_none() && s.started,
+                    !s.busy() && s.started,
                     s.away_cause.take(),
                     std::mem::take(&mut s.closed_mid_request),
                     s.active.clone(),
@@ -1392,7 +1421,7 @@ impl Session {
         let Some(store) = self.0.options.conversations.clone() else { return Ok(None) };
         let (held, settled, place, old, copied) = {
             let s = self.0.state.borrow();
-            if s.active.is_some() {
+            if s.busy() {
                 return Err(KumiError::new(FailureKind::Request, "Kumi is still working: fork once it's done.").into());
             }
             let place = s.place.clone().unwrap_or(self.unsaved().into());
@@ -1943,6 +1972,11 @@ impl Session {
             }
             // One script in place of many reads, over the tools above that only read.
             tools.extend(crate::kernel::code::tool(&self.0.options.profile, &tools));
+            if !op.request.read_only() {
+                if let Some(device) = &self.0.options.device {
+                    tools.push(crate::core::device::tool(device.clone()));
+                }
+            }
             // Keep study text out of script results, which can be shared with a full export.
             if let (Some(studies), Some(project)) = (&self.0.options.studies, self.study_project(observation)) {
                 tools.push(studies.reader(project));
@@ -2517,20 +2551,34 @@ impl Session {
             // What `@` offers is read again after a look: the project may have changed under it.
             s.referable = None;
         }
+        let device = self.0.options.device.as_ref().map(|_| Rc::new(RefCell::new(crate::core::device::DeviceContext::default())));
         // At startup the first request is still unknown. Peeking at a project must leave it
         // available for a read-only first request, including on reconnect.
         let read_only = !op.is_turn || op.request.read_only();
-        let hints = (read_only || pinned.is_some() || continuing || !references.is_empty()).then_some(ObserveHints {
+        let hints = (device.is_some() || read_only || pinned.is_some() || continuing || !references.is_empty()).then_some(ObserveHints {
             read_only,
+            device: device.clone(),
             pinned,
             continuing: continuing.then_some(true),
             references,
             every_track: false,
         });
-        let snapshot = integration.observe(op.signal.clone(), hints).await?;
+        let snapshot = integration.observe(op.signal.clone(), hints).await.inspect_err(|_| {
+            if let Some(host) = self.0.options.device.as_ref().filter(|_| self.current(op)) {
+                host.context(Value::Null);
+            }
+        })?;
         self.assert_current(op)?;
+        let open_id = snapshot.open_id();
+        if let (Some(host), Some(device)) = (&self.0.options.device, device) {
+            host.context(device.take().project(&snapshot, &open_id));
+        }
+        // The DAW can switch tabs before its change notification arrives. Finish refreshing the
+        // session for the new tab, but never pass the old request or its files to its model.
+        let switched = op.attached_to.as_ref().is_some_and(|original| *original != open_id);
         let other_set = {
             let mut s = self.0.state.borrow_mut();
+            s.open_id = Some(open_id);
             s.project = snapshot.project.as_ref().map(|p| p.id.clone());
             s.set_name = snapshot.project.as_ref().map(|p| p.name.clone());
             s.set_open = snapshot.set.is_some();
@@ -2598,6 +2646,9 @@ impl Session {
         self.0.state.borrow_mut().observation = Some(snapshot.label.clone());
         self.emit(SessionEvent::observed(&snapshot));
         self.bring_back_jobs().await;
+        if switched {
+            return Err(KumiError::new(FailureKind::Daw, "The open project changed. Kumi stopped the request with attachments.").into());
+        }
         Ok(snapshot)
     }
     async fn reset(&self, op: &Operation) -> Result<(), RuntimeError> {
@@ -2626,6 +2677,17 @@ impl Session {
         Ok(())
     }
     fn perform(&self, is_turn: bool, phase: Phase, work: Work, limit_ms: Option<u64>, input: Option<String>) -> Result<Done, RuntimeError> {
+        self.perform_bound(is_turn, phase, work, limit_ms, input, None)
+    }
+    fn perform_bound(
+        &self,
+        is_turn: bool,
+        phase: Phase,
+        work: Work,
+        limit_ms: Option<u64>,
+        input: Option<String>,
+        attached_to: Option<String>,
+    ) -> Result<Done, RuntimeError> {
         let limit_ms = limit_ms.unwrap_or(self.0.timeout_ms);
         let now = Instant::now();
         let (tx, rx) = oneshot::channel();
@@ -2636,7 +2698,7 @@ impl Session {
             if s.state == TurnState::Closed {
                 return Err(RuntimeError::plain("Session is closed"));
             }
-            if s.active.is_some() {
+            if s.busy() {
                 return Err(RuntimeError::plain("Session is busy; cancel first"));
             }
             s.next_operation += 1;
@@ -2650,6 +2712,7 @@ impl Session {
                 study_words: RefCell::new(if request == Request::Study { input.clone() } else { None }),
                 phase: Cell::new(phase),
                 input,
+                attached_to,
                 linger: Cell::new(0),
                 steady: Cell::new(false),
                 working: Cell::new(0),
@@ -3082,13 +3145,13 @@ impl Session {
         attachments: Vec<Attachment>,
         references: Vec<Reference>,
     ) -> Result<(), RuntimeError> {
-        let (text, pictures) = attached(input, &attachments).await?;
-        {
+        let loading = (!attachments.is_empty()).then(|| Rc::new(Signal::new()));
+        let attached_to = {
             let mut s = self.0.state.borrow_mut();
             if s.state == TurnState::Closed {
                 return Err(RuntimeError::plain("Session is closed"));
             }
-            if s.active.is_some() {
+            if s.busy() {
                 return Err(RuntimeError::plain("Session is busy; cancel first"));
             }
             if !s.started {
@@ -3106,6 +3169,27 @@ impl Session {
             if self.0.options.max_turns.is_some_and(|max| s.turns >= max) {
                 return Err(RuntimeError::plain("Conversation limit reached; use /new"));
             }
+            if let Some(signal) = &loading {
+                s.attaching = Rc::downgrade(signal);
+                s.open_id.clone()
+            } else {
+                None
+            }
+        };
+        let (text, pictures) = if let Some(signal) = loading {
+            tokio::select! {
+                biased;
+                _ = signal.cancelled() => return Ok(()),
+                result = attached(input, &attachments) => result?,
+            }
+        } else {
+            (input.to_owned(), vec![])
+        };
+        {
+            let mut s = self.0.state.borrow_mut();
+            if attached_to.is_some() && attached_to != s.open_id {
+                return Err(RuntimeError::plain("The open project changed. Kumi stopped the request with attachments."));
+            }
             s.turns += 1;
             s.interrupted = None;
         }
@@ -3118,12 +3202,13 @@ impl Session {
             log.request(input, attachments.iter().map(|file| file.name.clone()).collect(), pinned.clone(), turns, had);
         }
         let said = input.to_owned();
-        self.perform(
+        self.perform_bound(
             true,
             Phase::Refresh,
             Box::new(move |this, op| async move { this.submit_turn(op, text, pinned, pictures, references).await }.boxed_local()),
             None,
             Some(said),
+            attached_to,
         )?
         .await
     }
@@ -4061,7 +4146,7 @@ impl Session {
             if s.state == TurnState::Closed {
                 return Err(RuntimeError::plain("Session is closed"));
             }
-            if s.active.is_some() {
+            if s.busy() {
                 return Err(RuntimeError::plain("Session is busy; cancel first"));
             }
             if !s.started {
@@ -4297,6 +4382,7 @@ impl Session {
         Ok(if let Some(i) = i { i.focus_body(request, abort::timeout(10_000)).await.ok().flatten() } else { None })
     }
     pub async fn cancel(&self) -> Result<(), RuntimeError> {
+        self.0.state.borrow_mut().cancel_attachments();
         let op = self.0.state.borrow().active.clone();
         if let Some(op) = op {
             op.signal.cancel();
@@ -4323,11 +4409,15 @@ impl Session {
             let mut s = self.0.state.borrow_mut();
             s.closing = Some(closing.clone());
             s.state = TurnState::Closed;
+            s.cancel_attachments();
             if let Some(m) = s.missing.take() {
                 m.cancel();
             }
             s.active.clone()
         };
+        if let Some(device) = &self.0.options.device {
+            device.context(Value::Null);
+        }
         (self.0.options.on_event)(SessionEvent::State { state: TurnState::Closed });
         if let Some(op) = &op {
             op.signal.cancel();

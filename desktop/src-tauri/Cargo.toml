@@ -1,0 +1,35 @@
+[package]
+name = "kumi-desktop"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Keep GUI system dependencies out of CLI, bridge and installer builds.
+[workspace]
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+async-trait = "0.1"
+drag = "2"
+kumi = { path = "../../crates/kumi" }
+kumi-agent = { path = "../../crates/kumi-agent" }
+kumi-types = { path = "../../crates/kumi-types" }
+kumi-media = { path = "../../crates/kumi-media", features = ["linux-player"] }
+kumi-listening = { path = "../../crates/kumi-listening" }
+midir = "0.11.2"
+portable-pty = "0.9"
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2.13"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+
+[profile.dev]
+debug = 0
+incremental = false

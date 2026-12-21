@@ -256,6 +256,7 @@ impl Reconnect for Session {
 /// What the session is built from where it lives (a thread of its own, or this one in plain mode): only what can cross
 /// between threads. A test's stand-ins (`Answers`) reach a session built in this thread alone.
 pub(crate) struct Recipe {
+    pub device: Option<Arc<dyn kumi_agent::core::device::DeviceHost>>,
     pub daw: kumi_types::daw::DawId,
     pub env: Env,
     pub inference: InferenceConfig,
@@ -300,6 +301,7 @@ pub(crate) async fn build_session(
         progress_updates,
         absent_words,
         bridge,
+        device,
     } = recipe;
     // This thread works with the DAW too.
     crate::daw::work_with(daw);
@@ -689,6 +691,7 @@ pub(crate) async fn build_session(
         })
     };
     let mut options = SessionOptions::new(kernel_factory, integration_factory, emit.clone());
+    options.device = device;
     options.audio = Some(crate::login::audio_service(&inference.auth_file, &settings_file, &env));
     // The session speaks the words of the DAW it works with (Live's for Live).
     options.profile = *provider.profile();
