@@ -95,7 +95,8 @@ Commits and PRs:
 
 Docs:
 - A user-doc change goes into `docs/en`, `docs/ja` and `docs/zh-CN` (and the three READMEs) in the same PR. Short, factual, bulleted.
-- Docs that aren't for users (design docs, plans, agent notes, prompts) stay out of git; `.hermes/` is ignored. AGENTS.md and CLAUDE.md are the exceptions: a PR that adds, moves or splits a crate updates section 2.
+- Docs that aren't for users (design docs, plans, agent notes, prompts) stay out of git; `.hermes/` is ignored. AGENTS.md is the exception: a PR that adds, moves or splits a crate updates section 2.
+- AGENTS.md is the only agent guide. Claude Code reads it directly from v2.1.277 (v2.1.281 on Bedrock, Vertex AI, Foundry and gateways), but only where no `CLAUDE.md` or `CLAUDE.local.md` exists in the working folder or above it: don't add one.
 - `vendor/willington/` changes only in the owner's PRs, from a `willington/` branch, that change nothing else.
 
 ## 4. Labels
