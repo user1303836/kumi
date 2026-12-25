@@ -24,8 +24,9 @@ use std::time::Duration;
 pub const SCHEMA: u32 = 1;
 /// How long a reader holding a file may keep its replacement waiting (Windows): the writer's tries, 20 ms apart.
 const TRIES: u32 = 25;
-/// How long [`Snapshots::flush`] waits for the writer.
-const FLUSH: Duration = Duration::from_secs(5);
+/// How long [`Snapshots::flush`] waits for the writer. A test reads what it flushed, so there it's only a guard against
+/// a hang.
+const FLUSH: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 5 });
 
 /// The writer's result for one write: whether its file is on disk.
 type Written = tokio::sync::oneshot::Sender<std::io::Result<()>>;
@@ -245,12 +246,14 @@ impl Snapshots {
         Ok(())
     }
 
-    /// Waits (a few seconds at most) until every snapshot written so far is on disk.
+    /// Waits (a few seconds at most) until every snapshot written so far is on disk. A test whose writes still aren't
+    /// fails here, not where it reads an old file or none.
     pub fn flush(&self) {
         let Some(writer) = &self.writer else { return };
         let (done, flushed) = channel();
         if writer.send(Write::Flush(done)).is_ok() {
-            let _ = flushed.recv_timeout(FLUSH);
+            let flushed = flushed.recv_timeout(FLUSH);
+            assert!(!cfg!(test) || flushed.is_ok(), "the snapshots weren't on disk within {FLUSH:?}");
         }
     }
 

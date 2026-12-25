@@ -275,7 +275,8 @@ impl Fixture {
         CALL_PRIVATE.scope(private, run(&self.ctx, call)).await
     }
     async fn done(&self, id: &str) -> Value {
-        tokio::time::timeout(Duration::from_secs(10), self.ctx.jobs().all_settled()).await.unwrap();
+        // Only a guard against a hang: a slow runner takes many seconds over these jobs.
+        tokio::time::timeout(Duration::from_secs(60), self.ctx.jobs().all_settled()).await.expect("the jobs settle");
         self.ctx.snapshots().flush();
         self.ctx.jobs().get(id, &self.ctx.paths().state_dir).unwrap()
     }
