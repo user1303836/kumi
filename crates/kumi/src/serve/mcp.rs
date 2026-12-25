@@ -1207,7 +1207,7 @@ mod tests {
             let mut session = Session::at(folders).initialized().await;
             session.ctx.snapshots().flush();
             let read = |uri: &str| json!({"jsonrpc": "2.0", "id": uri, "method": "resources/read", "params": {"uri": uri}});
-            let mut text =
+            let text =
                 |answer: Value| -> Value { serde_json::from_str(answer["result"]["contents"][0]["text"].as_str().unwrap()).unwrap() };
             session.send(read("kumi://focus")).await;
             assert_eq!(text(session.next().await.unwrap())["connected"], false);

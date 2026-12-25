@@ -17,7 +17,7 @@
 use super::connection;
 use super::ctx::{epoch_of, epoch_schema, Call, Ctx, Effect, JsonObject, OpError, OpFuture, Operation};
 use super::history::{CallIdentity, Row};
-use kumi_types::contracts::{KernelTool, ToolResult};
+use kumi_types::contracts::ToolResult;
 use kumi_types::errors::RuntimeError;
 use serde_json::{json, Map, Value};
 
@@ -288,7 +288,7 @@ mod tests {
     use async_trait::async_trait;
     use kumi_agent::core::contracts::{Integration, Observation};
     use kumi_common::abort::Signal;
-    use kumi_types::contracts::{ChangeFamily, ChangeRecord, ChangeState};
+    use kumi_types::contracts::{ChangeFamily, ChangeRecord, ChangeState, KernelTool};
     use kumi_types::daw::DawId;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;

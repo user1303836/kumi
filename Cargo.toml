@@ -129,7 +129,6 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "__rustls-tls"] }
 unicode-segmentation = "1"
 unicode-normalization = "0.1"
-unicode-width = "0.2"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 webpki-roots = "1"
