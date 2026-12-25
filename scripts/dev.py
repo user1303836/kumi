@@ -60,6 +60,9 @@ import re
 import shutil
 import subprocess
 import sys
+
+if sys.version_info < (3, 11):  # said here: the next import, new in 3.11, would fail without saying why
+    sys.exit(f"dev.py: needs Python 3.11 or later; {sys.executable} is {sys.version.split()[0]}")
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
