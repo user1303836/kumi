@@ -98,7 +98,7 @@ async fn notes_kept_in_the_database_work_as_they_did_in_files_and_none_is_lost_t
 
 #[tokio::test]
 async fn techniques_and_lessons_round_trip_through_the_database() {
-    let (_dir, client) = database();
+    let (dir, client) = database();
     let techniques = SqliteTechniqueStore::new(client.clone());
     let technique = |id: &str, name: &str| Technique {
         body: TechniqueBody {
@@ -136,7 +136,42 @@ async fn techniques_and_lessons_round_trip_through_the_database() {
         reaction: Some(Reaction::Liked),
     };
     playbook.save(std::slice::from_ref(&lesson)).await.unwrap();
-    assert_eq!(playbook.list().await.unwrap(), [lesson]);
+    assert_eq!(playbook.list().await.unwrap(), [lesson.clone()]);
+    let next = Lesson { to: 94.0, ..lesson };
+    assert!(playbook.update_if_present(&next).await.unwrap());
+    let other = SqlitePlaybookStore::new(StoreClient::new(Store::open(dir.path().join("kumi.db")).unwrap()));
+    other.forget(&next.id).await.unwrap().unwrap();
+    assert!(!playbook.update_if_present(&next).await.unwrap());
+    assert!(playbook.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_build_cannot_charge_the_new_owner_of_the_same_technique_label() {
+    let (dir, client) = database();
+    let first = SqliteTechniqueStore::new(client);
+    let other = SqliteTechniqueStore::new(StoreClient::new(Store::open(dir.path().join("kumi.db")).unwrap()));
+    let same = || draft("Reese", "Two detuned saws through a low-pass");
+    first.keep(same(), None, 1000.0).await.unwrap();
+    let read = first.read_version("t1").await.unwrap().unwrap();
+    first.record_version(&read, false, 1001.0).await.unwrap();
+    assert_eq!(first.list().await.unwrap()[0].used, 1.0);
+    other.forget("t1").await.unwrap().unwrap();
+    // Even identical words kept in the same millisecond have a new row ID.
+    let (replacement, _) = other.keep(same(), None, 1000.0).await.unwrap();
+    assert_eq!(replacement.id, "t1");
+    first.record_version(&read, true, 1002.0).await.unwrap();
+    first.record_version(&read, false, 1003.0).await.unwrap();
+    let mut refinement = draft("Reese wider", "Spread both oscillators");
+    refinement.replaces = Some("t1".into());
+    assert!(first.keep_checked(refinement.clone(), None, 1004.0, None).await.is_err());
+    assert!(first.keep_checked(draft("REESE", "A new method"), None, 1004.0, None).await.is_err());
+    assert!(first.keep_checked(refinement.clone(), None, 1004.0, Some(read)).await.is_err());
+    assert_eq!(first.list().await.unwrap(), [replacement]);
+    let fresh = first.read_version("t1").await.unwrap();
+    assert!(first.keep_checked(refinement.clone(), None, 1005.0, fresh).await.unwrap().1);
+    other.forget("t1").await.unwrap().unwrap();
+    assert!(first.keep(refinement, None, 1006.0).await.is_err());
+    assert!(first.list().await.unwrap().is_empty());
 }
 
 #[tokio::test]

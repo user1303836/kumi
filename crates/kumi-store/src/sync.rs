@@ -14,12 +14,22 @@ pub struct BaseRow {
     pub label: String,
     pub id: String,
     pub hash: String,
+    /// When the legacy reader normalizes an exported field, compare each side
+    /// to its own snapshot. The full database value stays intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone: Option<f64>,
+}
+
+impl BaseRow {
+    fn database_hash(&self) -> &str {
+        self.native_hash.as_deref().unwrap_or(&self.hash)
+    }
 }
 
 /// What a merge did to the database: rows added, rows changed (one set aside and back in use too), rows
@@ -48,7 +58,7 @@ pub(crate) trait Table {
     fn hash(&self, row: &Self::Row) -> String;
     /// The file row's base entry, as the database row `id`.
     fn base(&self, row: &Self::Row, id: String) -> BaseRow {
-        BaseRow { label: self.label(row).into(), id, hash: self.hash(row), at: None, used: None, undone: None }
+        BaseRow { label: self.label(row).into(), id, hash: self.hash(row), native_hash: None, at: None, used: None, undone: None }
     }
     /// Whether the file row is the row `before` was, beyond sharing its label.
     fn same(&self, _before: &BaseRow, _row: &Self::Row) -> bool {
@@ -119,7 +129,7 @@ pub(crate) fn merge<T: Table>(
     // Rows gone from the file first, so a label one of them freed is free for a row new in it.
     for before in base.iter().filter(|row| !matched.contains(row.label.as_str())) {
         if let Some((here, false)) = table.get(c, &before.id)? {
-            if table.hash(&here) == before.hash && table.archive(c, &before.id, now)? {
+            if table.hash(&here) == before.database_hash() && table.archive(c, &before.id, now)? {
                 kept.archived += 1;
             }
         }
@@ -143,7 +153,7 @@ pub(crate) fn merge<T: Table>(
                 }
                 None => {}
                 Some((here, _)) if table.hash(&here) == hash => {}
-                Some((here, _)) if table.hash(&here) == before.hash => {
+                Some((here, _)) if table.hash(&here) == before.database_hash() => {
                     table.overwrite(c, &id, row)?;
                     kept.changed += 1;
                 }
@@ -156,22 +166,56 @@ pub(crate) fn merge<T: Table>(
             }
         }
         table.count(c, &id, row, Some(before))?;
-        next.push(table.base(row, id));
+        let mut entry = table.base(row, id);
+        // A change to a different row (or only to usage counts) doesn't
+        // erase the comparison point for this row's original full text.
+        if hash == before.hash {
+            entry.native_hash.clone_from(&before.native_hash);
+        }
+        next.push(entry);
     }
     Ok((next, kept))
 }
 
-/// The base of a file just written from the database's rows in use, as re-read: each of its rows is the
-/// row in use with its label, which takes what the file says where reading it back changed a word, so
-/// base and row agree (one without a row is left out, and is read in as new if it's ever seen again).
+/// Associate the exported file's values with the IDs in the same database snapshot.
+/// The legacy reader can normalize a value. Record that version as the base without
+/// ever applying it to the live row. Only a later file edit belongs in the merge.
 pub(crate) fn base_of<T: Table>(c: &Connection, table: &T, file: &[T::Row]) -> Result<Vec<BaseRow>, StoreError> {
     let mut base = Vec::with_capacity(file.len());
     for row in file {
-        let Some(id) = table.in_use(c, table.label(row))? else { continue };
-        if table.get(c, &id)?.is_some_and(|(here, _)| table.hash(&here) != table.hash(row)) {
-            table.overwrite(c, &id, row)?;
+        if let Some(id) = table.in_use(c, table.label(row))? {
+            let Some((here, false)) = table.get(c, &id)? else { continue };
+            let mut entry = table.base(row, id);
+            let hash = table.hash(&here);
+            entry.native_hash = (hash != entry.hash).then_some(hash);
+            base.push(entry);
         }
-        base.push(table.base(row, id));
     }
     Ok(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{notes, Connection, Scope};
+
+    #[test]
+    fn recording_a_legacy_base_never_edits_or_unpins_a_live_note() {
+        let mut c = Connection::open_in_memory().unwrap();
+        crate::schema::migrate(&mut c).unwrap();
+        let file = notes::Note { label: "p1".into(), text: "Beats".into(), pinned: false, at: 20 };
+        let current = notes::Note { text: "Milliseconds".into(), pinned: true, ..file.clone() };
+        notes::insert(&c, &Scope::Global, &current).unwrap();
+        let base = notes::base_of(&c, &Scope::Global, std::slice::from_ref(&file)).unwrap();
+        assert_eq!(base[0].hash, notes::hash(&file));
+        assert_eq!(base[0].database_hash(), notes::hash(&current));
+        assert_eq!(notes::in_use(&c, &Scope::Global).unwrap(), [current.clone()]);
+        // Another row changes. The next read must still compare this note to
+        // its original native value, even when the file cannot represent it.
+        let second = notes::Note { label: "p2".into(), ..file.clone() };
+        let (next, _) = notes::merge(&c, &Scope::Global, &base, &[file.clone(), second.clone()], 21).unwrap();
+        assert_eq!(next[0].database_hash(), notes::hash(&current));
+        let (_, kept) = notes::merge(&c, &Scope::Global, &next, std::slice::from_ref(&second), 22).unwrap();
+        assert_eq!(kept.archived, 1);
+        assert_eq!(notes::in_use(&c, &Scope::Global).unwrap(), [second]);
+    }
 }

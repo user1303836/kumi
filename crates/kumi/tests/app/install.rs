@@ -1430,11 +1430,15 @@ fn says_no_daw_yet(said: &str, env: &Env) {
 }
 
 /// Everything a producer keeps in Kumi's folder, which no uninstall without --all may touch.
-const THEIRS: [&str; 18] = [
+const THEIRS: [&str; 22] = [
     "auth.json",
     "settings.json",
     "kumi.db",
     "kumi.db-wal",
+    "decisions.db",
+    "decisions.db-wal",
+    "decisions.db-shm",
+    "decisions.db-journal",
     "memory.json",
     "techniques.json",
     "playbook.json",

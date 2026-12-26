@@ -50,6 +50,7 @@ irm https://github.com/user1303836/kumi/releases/latest/download/install.ps1 | i
 
 ## 你可以让 Kumi 做什么
 
+- **记录制作决定。** 试试 `/memory project 速度 | 凭听感调整速度`。用 `/memory why` 查看上次调用模型时 Kumi 选择了哪些记录。
 - **分析工程。** 试试 `/study 梳理路由和自动化`，Kumi 会按工程保存报告。只想查看而不保存报告时，用 `/readonly`。
 - **照着教程做出声音。** 粘贴一个 YouTube 链接：Kumi 会观看视频，并在新轨道上搭建出其中展示的内容。
 - **修正混音。** 问一句“贝斯是不是太浑？”，Kumi 会聆听、找出打架的部分并修正，每次修改后都重新聆听。

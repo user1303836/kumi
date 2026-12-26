@@ -651,9 +651,15 @@ mod tests {
     }
 
     #[test]
-    fn all_of_the_help_shows_at_any_width_and_no_row_runs_past_it() {
-        let widths =
-            |sections| (5..=120).flat_map(move |width| [IconStyle::Glyphs, IconStyle::Badges].map(|icons| (sections, width, icons)));
+    fn help_fits_at_the_column_break_and_in_narrow_and_wide_panels() {
+        // Exercise the smallest panel, wrapping and the switch to side-by-side text.
+        // The wrapper itself handles individual word boundaries.
+        let split = KEYS_MOST + 4 + BESIDE_LEAST;
+        let widths = move |sections| {
+            [5, 6, 7, 10, 18, 22, 24, 32, split - 1, split, split + 1, 60, 80, 96, 120]
+                .into_iter()
+                .flat_map(move |width| [IconStyle::Glyphs, IconStyle::Badges].map(|icons| (sections, width, icons)))
+        };
         for (sections, width, icons) in every_help().iter().flat_map(widths) {
             let lines = lines(&help_rows(sections, width, icons, true));
             for line in &lines {

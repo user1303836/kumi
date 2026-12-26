@@ -46,6 +46,17 @@ static UNDO_ASKED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(
     .unwrap()
 });
 
+fn asked_to_undo(request: &str, id: &str) -> bool {
+    static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)\bc\d+\b").unwrap());
+    static NEGATED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:do not|don['’]?t|never|without|not|avoid|can['’]?t|cannot)\b|しない|しなく|さない|不要|别|不用")
+            .unwrap()
+    });
+    UNDO_ASKED.is_match(request)
+        && !NEGATED.is_match(request)
+        && (!ID.is_match(request) || ID.find_iter(request).any(|m| m.as_str().eq_ignore_ascii_case(id)))
+}
+
 /// Where an observation happens, from the session: its conversation, the Set's project, and the Set's fingerprint.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Whereabouts {
@@ -98,6 +109,10 @@ impl TasteLog {
         now: Rc<dyn Fn() -> i64>,
     ) -> Rc<TasteLog> {
         Rc::new(TasteLog { store, whereabouts, heard, now, state: RefCell::new(LogState::default()) })
+    }
+    /// Requests and short change IDs belong to the conversation and open document that produced them.
+    pub fn reset(&self) {
+        *self.state.borrow_mut() = LogState::default();
     }
     /// The quiet tool the model tags the producer's words with.
     pub fn tool(self: &Rc<Self>) -> Rc<dyn KernelTool> {
@@ -159,11 +174,11 @@ impl TasteLog {
                 return;
             }
             // Kumi's undo tool on a turn whose request doesn't ask for one is the model's choice, not the producer's.
-            let asked = by == UndoneBy::Producer || UNDO_ASKED.is_match(&state.request);
+            let asked = by == UndoneBy::Producer || asked_to_undo(&state.request, id);
             (record, asked)
         };
         let now = (self.now)();
-        let heard = (self.heard)(record.at);
+        let heard = (self.heard)(record.at).filter(|&at| (record.at..=now).contains(&at));
         let since_heard = heard.map(|at| now - at);
         let weight = if !asked {
             None
@@ -201,9 +216,11 @@ impl TasteLog {
         if !attended {
             return Err("Only the producer's own messages are noted: work toward a goal or a match has none.".into());
         }
-        let quote: String = text("quote").unwrap_or_default().chars().take(QUOTE_CHARS).collect();
-        if plain(&quote).chars().count() < 2 || !plain(&request).contains(&plain(&quote)) {
-            return Err("Quote the producer's own words from this message, exactly.".into());
+        let quote = text("quote").unwrap_or_default();
+        if quote.chars().count() > QUOTE_CHARS || !complete_quote(&request, &quote) {
+            return Err(
+                "Quote the producer's own words from this message, including negations and conditions, in at most 200 characters.".into()
+            );
         }
         if [quote.as_str(), text("about").as_deref().unwrap_or(""), text("reference").as_deref().unwrap_or("")]
             .into_iter()
@@ -229,7 +246,7 @@ impl TasteLog {
         if let Some(change) = text("change") {
             let found = self.state.borrow().changes.get(&change).map(|(_, record)| record.clone());
             if let Some(record) = found {
-                heard = Some((self.heard)(record.at).is_some());
+                heard = Some((self.heard)(record.at).is_some_and(|at| (record.at..=(self.now)()).contains(&at)));
                 subject["change"] = json!(change);
                 for (key, value) in self::subject(&record).as_object().into_iter().flatten() {
                     subject[key.as_str()] = value.clone();
@@ -298,6 +315,36 @@ fn plain(text: &str) -> String {
         })
         .collect();
     unified.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(|c: char| c == '"' || c == '\'').trim().to_owned()
+}
+
+/// Check one producer utterance at a time. A substring can lose a leading
+/// "don't", or turn "never, except for this demo" into a permanent rule.
+fn complete_quote(request: &str, quote: &str) -> bool {
+    static NEGATION: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:not|never|no|cannot|dont|doesnt|doubt|without|[a-z]+n't)\b").unwrap());
+    static CONDITION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"^[\s"—.,!?;:。！？，；]*(?:\b(?:except|unless|only|if|when|but|apart from)\b|ただし|以外|除非|除了|但是)"#)
+            .unwrap()
+    });
+    let quote = plain(quote);
+    if quote.chars().count() < 2 {
+        return false;
+    }
+    let boundary = |c: char| matches!(c, '.' | '!' | '?' | ';' | '—' | '。' | '！' | '？' | '；');
+    request.lines().map(plain).any(|line| {
+        line.match_indices(&quote).any(|(start, _)| {
+            let before = &line[..start];
+            let after = &line[start + quote.len()..];
+            if before.ends_with(char::is_alphanumeric) || after.starts_with(char::is_alphanumeric) {
+                return false;
+            }
+            let preceding = before.rsplit(boundary).next().unwrap_or_default().trim().trim_end_matches('"').trim_end();
+            let following = after.split(boundary).next().unwrap_or_default().trim().trim_start_matches('"').trim_start();
+            let left = matches!(preceding, "" | "way") || preceding.ends_with(" is") || preceding.ends_with("that's");
+            let right = matches!(following, "" | "now") || following.starts_with(", undo ");
+            left && right && !NEGATION.is_match(preceding) && !CONDITION.is_match(after)
+        })
+    })
 }
 
 struct ReactionTool {
@@ -456,6 +503,43 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_quote_cannot_drop_a_negation_or_scope_or_span_two_requests() {
+        for (request, quote) in
+            [("The bass is too dark.", "too dark"), ("too wet, undo that", "too wet"), ("way too bright now", "too bright")]
+        {
+            assert!(complete_quote(request, quote), "{request}");
+        }
+        for (request, quote) in [
+            ("I don't like this bass", "like this bass"),
+            ("I dislike this bass", "like this bass"),
+            ("I don't think this bass is too dark.", "too dark"),
+            ("I don’t think this bass is too dark.", "too dark"),
+            ("Never do this — except in the chorus.", "Never do this"),
+            ("Never do this except for this demo", "Never do this"),
+            ("この音は好きじゃない", "この音は好き"),
+            ("我不喜欢这个", "喜欢这个"),
+            ("make a dark\nbass", "dark bass"),
+        ] {
+            assert!(!complete_quote(request, quote), "{request}");
+            assert!(complete_quote(request, request.split('\n').next().unwrap()));
+        }
+    }
+
+    #[test]
+    fn a_new_set_does_not_inherit_requests_or_change_ids() {
+        let f = fixture(None);
+        f.log.turn_started("private guitar", true);
+        f.log.change(&record("c1", 1_000_000));
+        f.log.reset();
+        f.log.turn_started("new bass", true);
+        f.log.undone("c1", UndoneBy::Producer);
+        f.log.picked(&Picked::Technique { name: "Mono bass".into(), keep: true });
+        let rows = f.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].context["requests"], json!(["new bass"]));
+    }
+
+    #[test]
     fn an_undo_counts_when_the_producer_made_it_and_most_soon_after_they_heard_the_change() {
         // Heard 10 s after the change.
         let f = fixture(Some(1_010_000));
@@ -533,7 +617,7 @@ mod tests {
         f.clock.set(1_030_000);
         f.log.undone("c2", UndoneBy::Tool);
         // A note name, or going back to a part of the song, isn't asking for an undo.
-        for (id, request) in [("c3", "tune the 808 to c1"), ("c4", "go back to the verse")] {
+        for (id, request) in [("c3", "tune the 808 to c1"), ("c4", "go back to the verse"), ("c5", "don't undo c5"), ("c6", "undo c2")] {
             f.log.change(&record(id, 1_031_000));
             f.log.turn_started(request, true);
             f.log.undone(id, UndoneBy::Tool);
@@ -541,7 +625,14 @@ mod tests {
         let rows = f.rows();
         assert_eq!(
             rows.iter().map(|row| (row.facts["by"].clone(), row.weight)).collect::<Vec<_>>(),
-            [(json!("model"), None), (json!("asked"), Some(-2.0)), (json!("model"), None), (json!("model"), None)]
+            [
+                (json!("model"), None),
+                (json!("asked"), Some(-2.0)),
+                (json!("model"), None),
+                (json!("model"), None),
+                (json!("model"), None),
+                (json!("model"), None)
+            ]
         );
     }
 }

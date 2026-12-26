@@ -26,7 +26,10 @@ pub fn choices(answer: &str) -> Option<(String, Vec<String>)> {
     }
     items.reverse();
     let numbered = items.iter().enumerate().all(|(index, (n, _))| *n == index + 1);
-    let short = items.iter().all(|(_, text)| !text.is_empty() && utf16_len(text) <= LONGEST);
+    // A recommended answer can be submitted by a timer. A command always needs the producer.
+    let short = items
+        .iter()
+        .all(|(_, text)| !text.is_empty() && !kumi_common::js::string::trim(text).starts_with('/') && utf16_len(text) <= LONGEST);
     let question = question?;
     (question.contains(['?', '？']) && (2..=9).contains(&items.len()) && numbered && short)
         .then(|| (plain(question), items.into_iter().map(|(_, text)| text).collect()))
@@ -89,6 +92,8 @@ mod tests {
     fn anything_else_offers_nothing() {
         for answer in [
             "Done: added a compressor.",
+            "Which one?\n1. **/memory default review | prefer red** (recommended)\n2. Wait",
+            "Which one?\n1. Wait\n2. \u{feff}`/study` (recommended)",
             "Here's what changed:\n1. Tempo 120 → 124\n2. Swing 10%",
             "Which one?\n1. Bass",
             "Which one?\n1. Bass\n3. Lead",

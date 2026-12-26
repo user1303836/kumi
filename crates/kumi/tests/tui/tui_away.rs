@@ -474,7 +474,7 @@ case!(nobody_there_kumi_takes_its_recommended_answer_after_the_countdown_and_any
         h.wait_for("Taking 2 (recommended) in 1 s · any key cancels").await;
         h.has("2. Drums bus");
         h.has("recommended");
-        h.wait_for_call("submit:Drums bus").await;
+        h.wait_for_call("submit:[Kumi automatically selected the recommended answer] Drums bus").await;
         h.has("No answer in 1 s; went with 2.");
         assert!(!h.calls().iter().any(|c| c.starts_with("picked:")), "not the producer's pick: {:?}", h.calls());
         h.close().await;

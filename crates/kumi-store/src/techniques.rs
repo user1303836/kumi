@@ -321,7 +321,7 @@ impl Table for Techniques {
         hash(row)
     }
     fn base(&self, t: &Technique, id: String) -> BaseRow {
-        BaseRow { label: t.label.clone(), id, hash: hash(t), at: Some(t.at), used: Some(t.used), undone: Some(t.undone) }
+        BaseRow { label: t.label.clone(), id, hash: hash(t), native_hash: None, at: Some(t.at), used: Some(t.used), undone: Some(t.undone) }
     }
     fn same(&self, before: &BaseRow, t: &Technique) -> bool {
         // An older Kumi labels a new technique with the number after the highest, so one kept after the

@@ -7,6 +7,7 @@
 //! are queued with a callback for their result, and reads run on a blocking thread. Synchronous
 //! throughout; the async side lives in the runtime.
 
+pub mod decisions;
 pub mod gaps;
 pub mod heard_settings;
 pub mod history;
@@ -105,6 +106,14 @@ impl Store {
     /// can still open the producer's notes and undo history after a rollback.
     pub fn open_studies(path: impl AsRef<Path>) -> Result<Store, StoreError> {
         Store::open_with(path.as_ref(), |connection| schema::migrate_with(connection, studies::MIGRATIONS))
+    }
+    /// Producer-authored decisions live in their own database beside the profile's kumi.db.
+    /// A rollback can still read notes and studies without knowing the decisions schema.
+    pub fn open_decisions(path: impl AsRef<Path>) -> Result<Store, StoreError> {
+        Store::open_with(path.as_ref(), |connection| {
+            connection.execute_batch("PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;")?;
+            schema::migrate_with(connection, decisions::MIGRATIONS)
+        })
     }
     fn open_with(path: &Path, migrate: impl FnOnce(&mut Connection) -> Result<(), StoreError>) -> Result<Store, StoreError> {
         let path = path.to_path_buf();

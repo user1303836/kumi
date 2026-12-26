@@ -307,7 +307,30 @@ pub const COMMANDS: &[Command] = {
                 can(|c| c.memory),
             )
         },
-        command("/memory", "★", Work, "What Kumi remembers", &["notes"], can(|c| c.memory)),
+        Command {
+            args: &[arg(
+                "action",
+                1,
+                &[],
+                Completes::Words(&[
+                    "help",
+                    "list",
+                    "find",
+                    "why",
+                    "project",
+                    "correct",
+                    "choice",
+                    "exception",
+                    "default",
+                    "edit",
+                    "stop",
+                    "undo",
+                    "remove",
+                    "mode",
+                ]),
+            )],
+            ..command("/memory", "★", Work, "What Kumi remembers", &["notes"], can(|c| c.memory))
+        },
         command("/note", "✎", Work, "Change a note's words: /note <id> <new words>", &[], can(|c| c.change_note)),
         command("/recipes", "≣", Work, "Your saved ways of working", &[], can(|c| c.recipes)),
         command("/recipe", "▸", Work, "Run a recipe now: /recipe <name> blank=value …", &[], can(|c| c.run_recipe)),
@@ -622,6 +645,9 @@ pub enum Effect {
     Goal,
     /// A read-only inspection or a saved study.
     Inspect,
+    Decisions {
+        words: String,
+    },
     KeepStudy,
     ShowStudy {
         id: Option<String>,
@@ -766,6 +792,9 @@ pub fn run(line: &str, now: &Now) -> Effect {
     if with_words("/goal") && can.goal {
         return Effect::Goal;
     }
+    if let Some(words) = argument(line, "/memory").filter(|_| can.memory) {
+        return Effect::Decisions { words };
+    }
     if argument(line, "/readonly").is_some() {
         return Effect::Inspect;
     }
@@ -802,3 +831,7 @@ pub fn run(line: &str, now: &Now) -> Effect {
     }
     Effect::Unknown { name: verb.to_string() }
 }
+
+/// Mark unattended defaults in the transcript, including when the conversation
+/// is reopened. Such answers are never evidence of the producer's preferences.
+pub const AUTO_ANSWER: &str = "[Kumi automatically selected the recommended answer] ";

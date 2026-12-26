@@ -1154,6 +1154,24 @@ Everything Kumi keeps shows as it happens, as a line in the conversation and a
 row at the top of the HISTORY tab with **forget**. `/memory` lists it all;
 choose an item to forget it, or a note to change its words or pin it.
 
+- **Your decisions**. Type `/memory project tempo | Try changes by ear | protect=trigger positions`.
+  Kumi saves your words in a local SQLite file beside its main database and checks the write.
+  - Use `default` in place of `project` for all projects. A project rule takes precedence
+    for the same topic. Use `/memory correct guitar | Low notes fire effects | when=rhythm rack`
+    or `/memory exception` with a condition. Conditions guide the model. They do not lock the DAW.
+  - Record a comparison with `/memory choice ending | hold | vs=fade | why=leaves room for the vocal`.
+    Choices need a matching cue. A correction or exception suppresses all examples on that topic.
+    Add `| study=<id>` to reference a report. Reports and decisions are deleted separately.
+  - `/memory list` includes stopped entries. `/memory find bass` searches active ones.
+    Copy the current ID and version into `/memory edit <id.version> | new words | kind=correct`,
+    `/memory stop <id.version>`, `/memory undo <id.version>` or `/memory remove <id.version>`.
+    Editing preserves omitted fields. Removing erases all revisions. Earlier chats, exports
+    and copies held by a provider may remain.
+  - On a direct request Kumi can send up to six decisions, including standing rules,
+    to the selected model. `/memory why` shows the last selection, including after a retry.
+    `/memory mode project` skips defaults. `/memory mode off` skips decisions for this session.
+    `/memory mode all` restores both. Notes, studies and chat history are separate.
+    See `/memory help` for the command formats.
 - **Project studies**. Use `/study` on an open, saved project. Add a question
   to narrow the scope. Kumi blocks project changes, playback and recording for that
   request, saves the finished report locally and reads it back before confirming.

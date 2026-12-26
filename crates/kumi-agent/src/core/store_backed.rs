@@ -8,7 +8,10 @@ use crate::core::{
     playbook::{checked_lesson, Lesson, PlaybookStore, Reaction, MAX_LESSONS},
     store_client::StoreClient,
     store_rows::{lesson_of, lesson_row, note_of, note_row, technique_of, technique_row},
-    techniques::{checked_technique, keep_in, Technique, TechniqueDraft, TechniqueStore, MAX_TECHNIQUES},
+    techniques::{
+        checked_technique, keep_in, Technique, TechniqueDraft, TechniqueRead, TechniqueStore, TechniqueTarget, MAX_TECHNIQUES,
+        STALE_TECHNIQUE,
+    },
 };
 use async_trait::async_trait;
 use kumi_common::time::now_ms;
@@ -160,6 +163,47 @@ impl SqliteTechniqueStore {
     pub fn new(client: StoreClient) -> SqliteTechniqueStore {
         SqliteTechniqueStore { client }
     }
+    /// Call inside one snapshot so the short label and its row ID cannot be interchanged.
+    fn version(c: &kumi_store::Connection, label: &str) -> Result<Option<TechniqueRead>, StoreError> {
+        let Some(technique) = techniques::in_use(c)?
+            .into_iter()
+            .rev()
+            .filter_map(|t| checked_technique(technique_of(t)))
+            .take(MAX_TECHNIQUES)
+            .find(|t| t.id == label)
+        else {
+            return Ok(None);
+        };
+        let Some(row) = techniques::base_of(c, &[technique_row(&technique)])?.pop() else { return Ok(None) };
+        Ok(Some(TechniqueRead { technique, row_id: Some(row.id) }))
+    }
+    async fn keep_target(
+        &self,
+        draft: TechniqueDraft,
+        request: Option<String>,
+        at: f64,
+        target: TechniqueTarget,
+    ) -> Result<(Technique, bool), RuntimeError> {
+        // Read, decide and write in one transaction: two Kumis keeping techniques at once can't take one
+        // id or make room with the same technique.
+        self.client
+            .write(move |c| {
+                let current = draft.replaces.as_deref().map(|id| Self::version(c, id)).transpose()?.flatten();
+                let mut list: Vec<Technique> = techniques::in_use(c)?.into_iter().map(technique_of).collect();
+                if !target.accepts(&draft, &list, current.as_ref()) {
+                    return Ok(None);
+                }
+                let (kept, refined, evicted) = keep_in(&mut list, draft, request, at);
+                if let Some(evicted) = evicted {
+                    techniques::archive(c, &evicted.id, at as i64)?;
+                }
+                techniques::put(c, &technique_row(&kept))?;
+                Ok(Some((kept, refined)))
+            })
+            .await
+            .map_err(error)?
+            .ok_or_else(|| RuntimeError::plain(STALE_TECHNIQUE))
+    }
 }
 #[async_trait(?Send)]
 impl TechniqueStore for SqliteTechniqueStore {
@@ -175,21 +219,40 @@ impl TechniqueStore for SqliteTechniqueStore {
         list.drain(..list.len().saturating_sub(MAX_TECHNIQUES));
         Ok(list)
     }
-    async fn keep(&self, draft: TechniqueDraft, request: Option<String>, at: f64) -> Result<(Technique, bool), RuntimeError> {
-        // Read, decide and write in one transaction: two Kumis keeping techniques at once can't take one
-        // id or make room with the same technique.
+    async fn read_version(&self, id: &str) -> Result<Option<TechniqueRead>, RuntimeError> {
+        let label = id.to_owned();
         self.client
-            .write(move |c| {
-                let mut list: Vec<Technique> = techniques::in_use(c)?.into_iter().map(technique_of).collect();
-                let (kept, refined, evicted) = keep_in(&mut list, draft, request, at);
-                if let Some(evicted) = evicted {
-                    techniques::archive(c, &evicted.id, at as i64)?;
-                }
-                techniques::put(c, &technique_row(&kept))?;
-                Ok((kept, refined))
+            .read(move |c| {
+                let snapshot = c.unchecked_transaction()?;
+                Self::version(&snapshot, &label)
             })
             .await
             .map_err(error)
+    }
+    async fn record_version(&self, read: &TechniqueRead, undone: bool, at: f64) -> Result<(), RuntimeError> {
+        let read = read.clone();
+        self.client
+            .write(move |c| {
+                let label = &read.technique.id;
+                if Self::version(c, label)?.is_some_and(|current| current.same_version(&read)) {
+                    techniques::record(c, label, undone, at as i64)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(error)
+    }
+    async fn keep(&self, draft: TechniqueDraft, request: Option<String>, at: f64) -> Result<(Technique, bool), RuntimeError> {
+        self.keep_target(draft, request, at, TechniqueTarget::Trusted).await
+    }
+    async fn keep_checked(
+        &self,
+        draft: TechniqueDraft,
+        request: Option<String>,
+        at: f64,
+        expected: Option<TechniqueRead>,
+    ) -> Result<(Technique, bool), RuntimeError> {
+        self.keep_target(draft, request, at, TechniqueTarget::checked(expected)).await
     }
     async fn record(&self, id: &str, undone: bool, at: f64) -> Result<(), RuntimeError> {
         let label = id.to_string();
@@ -233,6 +296,18 @@ impl PlaybookStore for SqlitePlaybookStore {
     async fn put(&self, lesson: &Lesson) -> Result<bool, RuntimeError> {
         let row = lesson_row(lesson);
         self.client.write(move |c| lessons::put(c, &row, MAX_LESSONS, now_ms())).await.map_err(error)
+    }
+    async fn update_if_present(&self, lesson: &Lesson) -> Result<bool, RuntimeError> {
+        let row = lesson_row(lesson);
+        self.client
+            .write(move |c| {
+                if !lessons::in_use(c)?.iter().any(|l| l.label == row.label) {
+                    return Ok(false);
+                }
+                lessons::put(c, &row, MAX_LESSONS, now_ms())
+            })
+            .await
+            .map_err(error)
     }
     async fn forget(&self, id: &str) -> Result<Option<Lesson>, RuntimeError> {
         let label = id.to_string();

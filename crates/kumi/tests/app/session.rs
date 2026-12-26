@@ -44,6 +44,7 @@ async fn settle() {
 struct Record {
     /// Steers the integration heard of: a judged run's changes from then on may be the producer's.
     live_steered: Cell<usize>,
+    packets: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
     created: RefCell<Vec<KernelOptions>>,
     closes: Cell<usize>,
@@ -107,6 +108,22 @@ impl Kernel for TestKernel {
         } else {
             emit(KernelEvent::Text { text: "answer".into() })?;
             Ok(complete())
+        }
+    }
+    async fn run_with_decisions(
+        &self,
+        input: &str,
+        pictures: Vec<Picture>,
+        signal: Signal,
+        emit: KernelEmit,
+        source: kumi_agent::core::contracts::DecisionSource,
+    ) -> Result<TurnResult, RuntimeError> {
+        let packet = source(12_000, "test/fixture".into()).await;
+        self.record.packets.borrow_mut().push(packet);
+        if pictures.is_empty() {
+            self.run(input, signal, emit).await
+        } else {
+            self.run_with(input, pictures, signal, emit).await
         }
     }
     async fn run_with(&self, input: &str, pictures: Vec<Picture>, signal: Signal, emit: KernelEmit) -> Result<TurnResult, RuntimeError> {
@@ -1793,10 +1810,63 @@ local_test!(memory_instructions_tools_and_forgetting, {
     h.session.close().await.unwrap();
 });
 
-// A conversation keeps the system text it began with when its kernel is made again (a stopped answer, another model
-// or effort), so the provider's cache of it still holds: a note the model keeps meanwhile is in the conversation already.
-// The producer changing what it holds (forgetting a note in /memory) makes the next kernel read it again.
-local_test!(a_rebuilt_kernel_keeps_the_conversations_system_text_until_the_producer_changes_it, {
+local_test!(decisions_follow_the_verified_project_and_reopen_with_their_versions, {
+    use kumi_agent::core::store_client::StoreClient;
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        let h = harness(None, |o| o.store = Some(StoreClient::new(kumi_store::Store::open(dir.path().join(name)).unwrap())));
+        live(&h, Some(SET_A));
+        h
+    };
+    let h = open("one.db");
+    h.session.start().await.unwrap();
+    let m = &h.session;
+    m.decisions("default bass | usually double").await.unwrap();
+    let saved = m.decisions("project bass | alternate line | protect=pickups").await.unwrap();
+    let key = saved.split_whitespace().nth(2).unwrap();
+    m.decisions("choice bass | slide down | vs=stop").await.unwrap();
+    m.submit("bass", None).await.unwrap();
+    let packet = || h.record.packets.borrow().last().unwrap().clone();
+    assert!(packet().contains("alternate line") && packet().contains("slide down") && !packet().contains("usually double"));
+    assert!(m.decisions("why").await.unwrap().contains(key));
+    let revised = m.decisions(&format!("edit {key} | g1 -> lowest | kind=correct")).await.unwrap();
+    assert!(revised.contains("pickups"));
+    let next = revised.split_whitespace().nth(2).unwrap();
+    assert!(m.decisions(&format!("remove {key}")).await.is_err());
+    m.submit("bass", None).await.unwrap();
+    assert!(packet().contains("lowest") && !packet().contains("slide down"));
+    m.close().await.unwrap();
+    let other = open("two.db");
+    other.session.start().await.unwrap();
+    assert!(!other.session.decisions("list").await.unwrap().contains("bass"));
+    other.session.close().await.unwrap();
+    let h = open("one.db");
+    let m = &h.session;
+    m.start().await.unwrap();
+    assert!(m.decisions("find bass").await.unwrap().contains(next));
+    h.record.refresh_error.set(true);
+    assert!(m.decisions(&format!("stop {next}")).await.is_err());
+    h.record.refresh_error.set(false);
+    live(&h, Some(SET_B));
+    assert!(m.decisions(&format!("stop {next}")).await.is_err());
+    m.submit("bass", None).await.unwrap();
+    let packet = || h.record.packets.borrow().last().unwrap().clone();
+    assert!(packet().contains("usually double") && !packet().contains("lowest"));
+    m.decisions("mode off").await.unwrap();
+    m.submit("bass", None).await.unwrap();
+    assert_eq!(h.record.packets.borrow().len(), 1);
+    assert!(!m.decisions("why").await.unwrap().contains("fixture"));
+    live(&h, Some(SET_A));
+    m.refresh().await.unwrap();
+    let stopped = m.decisions(&format!("stop {next}")).await.unwrap();
+    let restored = m.decisions(&format!("undo {}", stopped.split_whitespace().nth(2).unwrap())).await.unwrap();
+    assert!(restored.contains("lowest") && !restored.contains("stopped"));
+    m.decisions(&format!("remove {}", restored.split_whitespace().nth(2).unwrap())).await.unwrap();
+    assert!(!m.decisions("list").await.unwrap().contains("lowest"));
+    m.close().await.unwrap();
+});
+
+local_test!(the_kernel_refreshes_system_text_when_the_notes_change_even_across_retries, {
     use kumi_agent::core::memory::{create_memory_store, MemoryStoreOptions};
     let dir = tempfile::tempdir().unwrap();
     let store = create_memory_store(MemoryStoreOptions {
@@ -1830,9 +1900,12 @@ local_test!(a_rebuilt_kernel_keeps_the_conversations_system_text_until_the_produ
         .execute(json!({"note":"The Reese is the main bass","about":"producer"}).as_object().unwrap().clone(), Signal::new())
         .await
         .unwrap();
-    // An answer stopped before it settled: the next kernel is made again, with the same system text.
+    // An answer stopped before it settled still saw the note on its first attempt.
     let running = spawned(&h.session, "make it wider");
-    settle().await;
+    while h.record.calls.borrow().len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    assert!(h.record.created.borrow().last().unwrap().instructions.contains("The Reese is the main bass"));
     h.session.cancel().await.unwrap();
     running.await.unwrap().unwrap();
     h.session.submit("again", None).await.unwrap();
@@ -1842,10 +1915,11 @@ local_test!(a_rebuilt_kernel_keeps_the_conversations_system_text_until_the_produ
     h.session.refresh().await.unwrap();
     let made: Vec<String> = h.record.created.borrow().iter().map(|options| options.instructions.clone()).collect();
     assert!(made.len() >= 3, "{}", made.len());
-    assert!(made.iter().all(|text| *text == first), "the same system text every time it was made");
-    // The producer forgets a note: the next kernel reads what Kumi keeps again, the model's note with it.
-    h.session.forget("p1").await.unwrap();
-    h.session.reconfigure().await.unwrap();
+    assert!(made.last().unwrap().contains("The Reese is the main bass"));
+    // A forget in another window also invalidates the text without reconfiguring.
+    let mut notes = store.load(None).await.unwrap().producer;
+    notes.retain(|note| note.id != "p1");
+    store.save(MemoryScope::Producer, None, &notes).await.unwrap();
     h.session.refresh().await.unwrap();
     let last = h.record.created.borrow().last().unwrap().instructions.clone();
     assert!(!last.contains("Prefers short reverbs") && last.contains("The Reese is the main bass"), "{last}");
@@ -4058,25 +4132,24 @@ local_test!(library_tools_preferences_status_and_forgetting_follow_session_lifec
     assert!(h.session.forget_taste("tempo").await.unwrap());
     assert!(!h.session.forget_taste("tempo").await.unwrap());
     assert!(h.session.taste().await.unwrap().is_empty());
-    // The existing kernel keeps its cached preferences until it is rebuilt.
-    h.session.refresh().await.unwrap();
-    assert_eq!(h.record.created.borrow().len(), 1);
-    h.session.reconfigure().await.unwrap();
+    // Forgetting also retires the preference in the next active prompt.
     h.session.refresh().await.unwrap();
     assert!(!h.record.created.borrow().last().unwrap().instructions.contains("Tempo: usually"));
     h.events.borrow_mut().clear();
+    let updated = Rc::new(tokio::sync::Notify::new());
+    let event = updated.clone();
+    let stop = library.on_status(Rc::new(move |_| event.notify_one()));
     library.pause();
-    delay(450).await;
+    updated.notified().await;
+    stop();
     assert!(h.events.borrow().iter().any(|e| matches!(e, SessionEvent::Library(LibraryEvent { status }) if *status == library.status())));
     h.session.close().await.unwrap();
     let count = h.events.borrow().len();
-    let independent = Rc::new(Cell::new(0));
-    let seen = independent.clone();
-    let unlisten = library.on_status(Rc::new(move |_| seen.set(seen.get() + 1)));
+    let event = updated.clone();
+    let unlisten = library.on_status(Rc::new(move |_| event.notify_one()));
     library.resume();
-    delay(450).await;
+    updated.notified().await;
     assert_eq!(h.events.borrow().len(), count);
-    assert!(independent.get() > 0, "the session does not own the library lifetime");
     unlisten();
     library.close().await;
     let without = harness(None, |_| {});

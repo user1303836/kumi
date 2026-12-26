@@ -1424,6 +1424,23 @@ impl TuiApp {
                 self.0.scheduler.request();
                 return Ok(());
             }
+            Effect::Decisions { words } => {
+                self.clear_editor();
+                let text = match session.op(op::Decisions { words }).await {
+                    Ok(text) => text,
+                    Err(why) => {
+                        let mut state = self.0.state.borrow_mut();
+                        if state.editor.is_empty() && !why.message().contains("write committed") {
+                            state.editor.set(command);
+                        }
+                        return Err(why);
+                    }
+                };
+                self.resumed_words(vec![TranscriptLine { role: TranscriptRole::Assistant, text, tools: None }]);
+                self.0.state.borrow_mut().view.follow();
+                self.0.scheduler.request();
+                return Ok(());
+            }
             Effect::KeepStudy => {
                 self.clear_editor();
                 session.op(op::KeepStudy {}).await?;

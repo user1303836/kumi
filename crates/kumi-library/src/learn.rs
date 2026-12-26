@@ -518,6 +518,11 @@ impl<T: LogEntry + Clone + Send + Sync + 'static> Writer<T> {
         }
     }
 }
+/// Both the Live taste summary and loose palette rankings use this same population.
+/// Filter before choosing the newest file so a REAPER save cannot displace a Live Set.
+pub(crate) fn live_songs<'a>(entries: impl IntoIterator<Item = &'a SetEntry>) -> Vec<SetSummary> {
+    songs_of(entries.into_iter().filter(|entry| entry.set.as_ref().is_some_and(|set| set.daw.is_none())))
+}
 /// Each project's newest saved version contributes once to the producer's habits.
 pub fn songs_of<'a>(entries: impl IntoIterator<Item = &'a SetEntry>) -> Vec<SetSummary> {
     let mut newest: IndexMap<String, &SetEntry> = IndexMap::new();
@@ -859,8 +864,7 @@ pub async fn learn(options: LearnOptions) -> Result<LearnProgress, RuntimeError>
     // The producer's habits are learned from Live's Sets: another DAW's projects don't count towards them yet.
     if kinds.sets {
         set_writer.flush().await;
-        let live_sets = sets.values().filter(|entry| entry.set.as_ref().is_some_and(|set| set.daw.is_none()));
-        write_json(&Path::new(&plan.dir).join("taste.json"), &build_taste(&songs_of(live_sets), None)).await.map_err(io_error)?;
+        write_json(&Path::new(&plan.dir).join("taste.json"), &build_taste(&live_songs(sets.values()), None)).await.map_err(io_error)?;
     }
     progress.phase(LearnPhase::Sounds);
     let size = plan

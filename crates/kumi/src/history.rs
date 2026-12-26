@@ -78,7 +78,15 @@ fn cut(kept: &str) -> String {
     }
 }
 fn redacted(text: &str, secrets: &[String]) -> String {
-    string::trim(&without_keys(sanitize_text(text, secrets), joined)).to_string()
+    let safe = without_keys(sanitize_text(text, secrets), joined);
+    let words = string::trim(&safe);
+    // Both terminals share this file across projects. This includes rejected commands
+    // and draft history, before the memory store can validate or forget anything.
+    if words.split_whitespace().next().is_some_and(|verb| matches!(verb, "/memory" | "/note")) && words.split_whitespace().nth(1).is_some()
+    {
+        return String::new();
+    }
+    words.to_owned()
 }
 /// What a conversation's log keeps of its words: the input history's redaction, `secrets` (the keys this computer knows)
 /// then anything shaped like a key, with the words otherwise as they were (the screen cleans them as it draws them). A

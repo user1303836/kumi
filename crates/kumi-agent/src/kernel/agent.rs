@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::core::contracts::{
-    Kernel, KernelCheckpoint, KernelEmit, KernelEvent, OnText, Picture, StopReason, TranscriptLine, TurnResult, WaitFor,
+    DecisionSource, Kernel, KernelCheckpoint, KernelEmit, KernelEvent, OnText, Picture, StopReason, TranscriptLine, TurnResult, WaitFor,
 };
 use crate::core::hidden::{named_value, remember_text, unhidden, unhidden_owned};
 use crate::core::text::cut;
@@ -368,6 +368,17 @@ impl AgentKernel {
         signal: Signal,
         emit: KernelEmit,
     ) -> Result<TurnResult, RuntimeError> {
+        self.run_turn(input, pictures, signal, emit, None).await
+    }
+
+    async fn run_turn(
+        &self,
+        input: &str,
+        pictures: Vec<Picture>,
+        signal: Signal,
+        emit: KernelEmit,
+        decisions: Option<DecisionSource>,
+    ) -> Result<TurnResult, RuntimeError> {
         // Whatever this run comes to, the last turn's messages aren't its to give again: only what it settles is.
         self.inner.last_turn.set(0);
         if self.inner.closing.borrow().is_some() {
@@ -417,7 +428,7 @@ impl AgentKernel {
         if let Some((observation, _)) = observation {
             remember_text(observation.trim());
         }
-        turn(self.inner.clone(), request, signal, emit, state).await
+        turn(self.inner.clone(), request, signal, emit, state, decisions).await
     }
 
     /// The model that carries on when this kernel's own can't: its plan's limit reached (waiting for the reset
@@ -627,6 +638,16 @@ impl Kernel for AgentKernel {
     async fn run_with(&self, input: &str, pictures: Vec<Picture>, signal: Signal, emit: KernelEmit) -> Result<TurnResult, RuntimeError> {
         AgentKernel::run_with(self, input, pictures, signal, emit).await
     }
+    async fn run_with_decisions(
+        &self,
+        input: &str,
+        pictures: Vec<Picture>,
+        signal: Signal,
+        emit: KernelEmit,
+        decisions: DecisionSource,
+    ) -> Result<TurnResult, RuntimeError> {
+        self.run_turn(input, pictures, signal, emit, Some(decisions)).await
+    }
     async fn close(&self) {
         AgentKernel::close(self).await
     }
@@ -698,6 +719,8 @@ struct Early {
 
 /// One turn's shared state: its signal, its listener, what it has said, and the call under way early.
 struct Turn {
+    decisions: Option<DecisionSource>,
+    sent_context: RefCell<String>,
     inner: Rc<Inner>,
     abort: Abort,
     deliver: Rc<dyn Fn(KernelEvent)>,
@@ -716,7 +739,14 @@ struct Turn {
     broke_off: Cell<bool>,
 }
 
-async fn turn(inner: Rc<Inner>, first: Message, signal: Signal, emit: KernelEmit, state: Rc<Running>) -> Result<TurnResult, RuntimeError> {
+async fn turn(
+    inner: Rc<Inner>,
+    first: Message,
+    signal: Signal,
+    emit: KernelEmit,
+    state: Rc<Running>,
+    decisions: Option<DecisionSource>,
+) -> Result<TurnResult, RuntimeError> {
     let failed = Controller::new();
     let abort = Abort::new(vec![signal.clone(), inner.lifetime.signal.clone(), failed.signal.clone()]);
     // A throwing listener must not leave a half-delivered turn in history.
@@ -733,6 +763,8 @@ async fn turn(inner: Rc<Inner>, first: Message, signal: Signal, emit: KernelEmit
         })
     };
     let turn = Turn {
+        decisions,
+        sent_context: RefCell::default(),
         inner: inner.clone(),
         abort: abort.clone(),
         deliver,
@@ -928,13 +960,42 @@ impl Turn {
 
     /// The step's request, as `binding` shapes it: made for each attempt, so the first (nearly every step's only one)
     /// goes to the model as it was made, never copied.
-    fn request(&self, binding: &ModelBinding) -> CallOptions {
-        (binding.prepare)(ModelRequest {
+    async fn request(&self, binding: &ModelBinding) -> Result<CallOptions, StepError> {
+        // Add decisions only to a disposable copy of the current request. They never enter
+        // conversation history, log, side questions or checkpoints. Recheck on retries too.
+        let mut messages = self.conversation();
+        if let Some(source) = &self.decisions {
+            let used = messages.iter().map(bytes_of).sum::<usize>() + messages.len() + 1;
+            let available = (self.inner.budget_now().limit as usize).saturating_sub(used + 128);
+            let packet = source(available, binding.id.clone()).await;
+            self.abort.check()?;
+            if self.sent_context.borrow().as_str() != packet {
+                // Signed reasoning from a previous attempt is tied to its original inputs.
+                let earlier = without_reasoning(&self.earlier.borrow());
+                let current = without_reasoning(&self.messages.borrow());
+                *self.earlier.borrow_mut() = Rc::new(earlier);
+                *self.messages.borrow_mut() = current;
+                self.earlier_bytes.set(None);
+                messages = self.conversation();
+                *self.sent_context.borrow_mut() = packet.clone();
+            }
+            if !packet.is_empty() {
+                let first = self.earlier.borrow().len();
+                if let Some(Message::User { content, .. }) = messages.get_mut(first) {
+                    if let Some(UserPart::Text(text)) = content.first_mut() {
+                        text.text.push_str(&packet);
+                    } else {
+                        content.push(UserPart::Text(TextPart::new(packet)));
+                    }
+                }
+            }
+        }
+        Ok((binding.prepare)(ModelRequest {
             instructions: self.inner.instructions.clone(),
-            messages: self.conversation(),
+            messages,
             tools: self.inner.specs.clone(),
             session_id: self.inner.session_id.clone(),
-        })
+        }))
     }
 
     fn settle_history(&self) {
@@ -946,6 +1007,7 @@ impl Turn {
     fn settle(&self, after: Vec<Message>) {
         let mut history = std::mem::take(&mut *self.earlier.borrow_mut());
         *self.inner.history.borrow_mut() = Rc::default();
+        let after = if self.sent_context.borrow().is_empty() { after } else { without_reasoning(&after) };
         self.inner.last_turn.set(after.len());
         Rc::make_mut(&mut history).extend(after);
         *self.inner.history.borrow_mut() = history;
@@ -1076,7 +1138,7 @@ impl Turn {
             // What it thinks shows as it streams, but isn't output: a call that fails after it can still be tried again.
             let on_reasoning = |text: &str| (self.deliver)(KernelEvent::Reasoning { text: text.to_string() });
             let attempted: Result<StepResult, StepError> = async {
-                let mut call = self.request(&binding);
+                let mut call = self.request(&binding).await?;
                 call.abort_signal = Some(self.abort.signal());
                 kumi_ai::timing::effort(&call);
                 let timed = kumi_ai::timing::model_call(&binding.id);

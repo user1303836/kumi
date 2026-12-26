@@ -117,7 +117,8 @@ mod tests {
         assert_eq!(record_of(&db, &source.path).unwrap(), None);
         record(&db, &source, 0, None, 1).unwrap();
         assert_eq!(record_of(&db, &source.path).unwrap(), Some(Record { blake3: source.blake3.clone(), base: None }));
-        let base = [BaseRow { label: "p1".into(), id: "01ABC".into(), hash: "h".into(), at: None, used: None, undone: None }];
+        let base =
+            [BaseRow { label: "p1".into(), id: "01ABC".into(), hash: "h".into(), native_hash: None, at: None, used: None, undone: None }];
         record(&db, &source, 0, Some(&base), 2).unwrap();
         assert_eq!(record_of(&db, &source.path).unwrap().unwrap().base.as_deref(), Some(&base[..]));
     }

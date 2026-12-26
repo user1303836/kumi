@@ -1267,6 +1267,7 @@ fn what_the_session_hands_the_app_keeps_its_wire_shape() {
         now: ConversationNow { id: "mgj6k3cw0a0b0c".into(), title: "Kick work".into(), kept: true, touched: false },
         set_choices: vec![SetChoice::Open, SetChoice::Copy, SetChoice::Cancel],
         memory: MemoryView {
+            decisions: vec![],
             studies: vec![],
             memory: Memory {
                 producer: vec![MemoryNote { id: "p1".into(), text: "Works in D minor a lot".into(), at: AT, pinned: false }],
@@ -1711,6 +1712,7 @@ pub(crate) fn requests() -> Vec<Op> {
         op::ConversationLines { id: "01JB9Z6P1Q".into() }.into(),
         op::ConversationToExport {}.into(),
         op::Memory {}.into(),
+        op::Decisions { words: "list".into() }.into(),
         op::KeepStudy {}.into(),
         op::ReadStudy { id: None }.into(),
         op::ReadStudy { id: Some("r01HZ3AB4RTYSZ7QH9EZB6J6MPR".into()) }.into(),

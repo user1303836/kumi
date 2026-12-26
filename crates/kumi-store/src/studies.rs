@@ -217,6 +217,11 @@ pub fn list(c: &Connection) -> Result<Vec<Entry>, StoreError> {
 pub fn has_reports(c: &Connection) -> Result<bool, StoreError> {
     Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM reports)", [], |r| r.get(0))?)
 }
+/// Reports have fresh, immutable IDs. Pin a scan to the report it started under,
+/// including when neither source has been observed yet. A rowid can be reused.
+pub fn latest_id(c: &Connection) -> Result<Option<String>, StoreError> {
+    Ok(c.query_row("SELECT id FROM reports ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)).optional()?)
+}
 pub fn read(c: &Connection, id: Option<&str>) -> Result<Option<Report>, StoreError> {
     Ok(c.query_row(
         "SELECT id,at,title,producer,analysis,discussion,open_version,saved_version FROM reports
