@@ -210,6 +210,12 @@ fn notes_match(actual: &Value, proposed: &Value) -> bool {
 }
 #[derive(Clone)]
 struct Record(Rc<RefCell<Value>>);
+
+struct CreatedClipAuthority {
+    hierarchy: Value,
+    notes_revision: Value,
+}
+
 impl Record {
     fn get(&self, key: &str) -> Value {
         self.0.borrow()[key].clone()
@@ -302,8 +308,7 @@ impl SessionMidiTransactionManager {
     pub async fn preview_async(&self, request: &mut Value) -> Result<Value, LiveError> {
         validate_request(request)?;
         let status = self.require(CREATE_CAPS, CREATE_OPS)?;
-        let snapshot = self.views.view_for(None, &[request["trackRef"].clone()], None, &[]).await?;
-        self.preview_snapshot(request, &status, &serde_json::to_value(snapshot)?)
+        self.preview_snapshot(request, &status, &self.target_view(request, None).await?)
     }
     fn existing(&self, id: &str, key: &str) -> Result<Option<Value>, LiveError> {
         if let Some((prior, result)) = self.idempotency.borrow().get(key) {
@@ -512,6 +517,10 @@ fn check_undo(record: &Record, clip: &Value) -> Result<(), LiveError> {
 }
 
 impl SessionMidiTransactionManager {
+    async fn target_view(&self, target: &Value, context: Option<&LiveOperationContext>) -> Result<Value, LiveError> {
+        let scene = number(&target["sceneIndex"]) as usize;
+        Ok(serde_json::to_value(self.views.target_rows(context, std::slice::from_ref(&target["trackRef"]), Some(scene)).await?)?)
+    }
     async fn view_record(
         &self,
         record: &Record,
@@ -522,7 +531,50 @@ impl SessionMidiTransactionManager {
         if let Some(reference) = reference {
             refs.push(reference.clone());
         }
-        Ok(serde_json::to_value(self.views.view_for(context, &refs, None, &[]).await?)?)
+        let parts = [LiveSnapshotPart::Tracks, LiveSnapshotPart::Scenes];
+        Ok(serde_json::to_value(self.views.view_for(context, &refs, Some(&parts), &[]).await?)?)
+    }
+    /// clip.create checked the target's track, slot and scene. Bind the exact clip read to those
+    /// same identities. Live checks them again when adding notes or deleting the clip, so a later
+    /// occupant of the same slot can never become the target of either operation.
+    async fn created_authority(
+        &self,
+        record: &Record,
+        clip: &Value,
+        context: Option<&LiveOperationContext>,
+        require_snapshot: bool,
+    ) -> Result<CreatedClipAuthority, LiveError> {
+        let target = record.get("target");
+        let reference = record.get("clipRef");
+        let identity = record.get("clipIdentity");
+        if clip["objectIdentity"] != identity
+            || (!clip["ref"].is_null() && clip["ref"] != reference)
+            || (!clip["parentRef"].is_null() && clip["parentRef"] != target["slotRef"])
+        {
+            return Err(fail("MIDI clip hierarchy changed after creation"));
+        }
+        let hierarchy = json!({
+            "expectedObjectIdentity":identity,
+            "expectedTrackRef":target["trackRef"],"expectedTrackIdentity":target["trackIdentity"],
+            "expectedSlotRef":target["slotRef"],"expectedSlotIdentity":target["slotIdentity"],
+            "expectedSceneRef":target["sceneRef"],"expectedSceneIdentity":target["sceneIdentity"]
+        });
+        let mut notes_revision = clip["notesRevision"].clone();
+        // Recovery, cleanup, clips with no note write and older adapters with incomplete rows
+        // keep the independent hierarchy read. Do not adopt a replacement or a newer note edit.
+        if require_snapshot || !clip["ref"].is_string() || !clip["parentRef"].is_string() || !digest(&notes_revision) {
+            let snapshot = self.view_record(record, Some(&reference), context).await?;
+            if deletion_authority(&snapshot, &reference)? != hierarchy {
+                return Err(fail("MIDI clip hierarchy changed after creation"));
+            }
+            if let Some(current) = clip_in(&snapshot, &reference).and_then(|row| row["notesRevision"].as_str()) {
+                if notes_revision.is_string() && notes_revision != current {
+                    return Err(fail("MIDI clip notes changed after verification"));
+                }
+                notes_revision = current.into();
+            }
+        }
+        Ok(CreatedClipAuthority { hierarchy, notes_revision })
     }
     async fn get_or_absent(
         &self,
@@ -552,13 +604,8 @@ impl SessionMidiTransactionManager {
                 return Err(fail("transaction-owned MIDI clip changed before compensation"));
             }
             record.put("compensationFingerprint", observed_fingerprint);
-            record.put(
-                "compensationArgs",
-                with_authority(
-                    json!({"ref":reference}),
-                    deletion_authority(&self.view_record(record, Some(&reference), context).await?, &reference)?,
-                ),
-            );
+            let authority = self.created_authority(record, &observed, context, true).await?;
+            record.put("compensationArgs", with_authority(json!({"ref":reference}), authority.hierarchy));
         } else {
             let Some(observed) = self.get_or_absent(record, &reference, context).await? else { return Ok(()) };
             if record.get("compensationFingerprint").is_null() || fingerprint(&observed)? != string(&record.get("compensationFingerprint"))
@@ -624,8 +671,9 @@ impl SessionMidiTransactionManager {
         record.put("applyKey", key);
         let mut reference = None;
         let result = async {
-            let snapshot = self.view_record(&record, None, context).await?;
             let target = record.get("target");
+            let snapshot =
+                if reconciliation { self.view_record(&record, None, context).await? } else { self.target_view(&target, context).await? };
             let proposed = record.get("proposed");
             if !reconciliation
                 && revision(&snapshot, &target_authority(&snapshot, &target["trackRef"], &target["sceneIndex"])?)
@@ -658,16 +706,24 @@ impl SessionMidiTransactionManager {
                         return Err(fail("Live did not return the empty MIDI note revision"));
                     }
                     record.put("appliedNotesRevision", creation["notesRevision"].clone());
+                } else {
+                    let authority = self.created_authority(&record, &creation, context, reconciliation).await?;
+                    // Live fingerprints the canonical note list. An older adapter may
+                    // supply the revision only in the subsequent snapshot. Never
+                    // acknowledge a producer's intervening edit as our starting point.
+                    if authority.notes_revision != hash(&json!([]))? {
+                        return Err(fail("Live did not confirm the empty MIDI note revision before writing"));
+                    }
+                    record.put(
+                        "noteArgs",
+                        json!({
+                            "ref":clip_ref,"notes":proposed["notes"],
+                            "expectedClipAuthority":authority.hierarchy,"expectedNotesRevision":authority.notes_revision
+                        }),
+                    );
                 }
             }
             if !array(&proposed["notes"]).is_empty() {
-                if record.get("noteArgs").is_null() {
-                    let snapshot = self.view_record(&record, Some(&clip_ref), context).await?;
-                    record.put(
-                        "noteArgs",
-                        with_authority(json!({"ref":clip_ref,"notes":proposed["notes"]}), note_authority(&snapshot, &clip_ref)?),
-                    );
-                }
                 let added = self.adapter.invoke_async(&LiveInvocation::new("note.add-batch", record.get("noteArgs")), context).await?;
                 if !digest(&added["notesRevision"]) {
                     return Err(fail("Live did not return the fingerprinted MIDI note state"));
@@ -681,7 +737,9 @@ impl SessionMidiTransactionManager {
             if !verified_content(&record, &verified) || verified["notesRevision"] != record.get("appliedNotesRevision") {
                 return Err(fail("Live did not confirm exact MIDI clip contents"));
             }
-            record.put("clipDeleteAuthority", deletion_authority(&self.view_record(&record, Some(&clip_ref), context).await?, &clip_ref)?);
+            let authority =
+                self.created_authority(&record, &verified, context, reconciliation || array(&proposed["notes"]).is_empty()).await?;
+            record.put("clipDeleteAuthority", authority.hierarchy);
             Ok(self.applied(id, key, &record, clip_ref, &verified))
         }
         .await;

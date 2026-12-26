@@ -57,6 +57,11 @@ impl Recording {
         if let Some(window) = request.tracks {
             result.tracks = Some(result.tracks().iter().skip(window.from).take(window.count).cloned().collect());
         }
+        if let Some(window) = request.scenes {
+            result.scenes = Some(result.scenes().iter().skip(window.from).take(window.count).cloned().collect());
+        } else if request.parts.as_ref().is_some_and(|parts| !parts.contains(&LiveSnapshotPart::Scenes)) {
+            result.scenes = None;
+        }
         result.window = Some(request.clone());
         if self.move_after_focus.replace(false) && request.focus.is_some() {
             let mut state = self.state.borrow_mut();
@@ -187,6 +192,34 @@ async fn views_read_the_tracks_an_operation_names_whole_find_references_and_page
     adapter.requests.borrow_mut().clear();
     views.view_for(None, &[json!("parameter:gain-1")], None, &[]).await.unwrap();
     assert_eq!(*adapter.requests.borrow(), vec![LiveSnapshotRequest::focused(vec![19])]);
+}
+#[tokio::test]
+async fn a_session_slot_needs_just_its_track_and_scene_and_a_missing_owner_stays_missing() {
+    let adapter = Recording::new(20);
+    let views = views(&adapter);
+    {
+        let mut state = adapter.state.borrow_mut();
+        state.tracks_mut()[17].ref_ = "1:track:17".into();
+        state.scenes = Some((0..7).map(|i| Scene::new(format!("1:scene:{i}").into(), &format!("s{i}"), "Scene", i)).collect());
+        state.scene_count = Some(7);
+    }
+    let slot = views.target_rows(None, &[json!("1:track:17"), json!("1:clip:17:5")], Some(5)).await.unwrap();
+    assert_eq!(slot.tracks(), &adapter.state.borrow().tracks()[17..18]);
+    assert_eq!(slot.scenes(), &adapter.state.borrow().scenes()[5..6]);
+    assert_eq!(views.track_count.get(), 20);
+    check_snapshot_answer(slot, &adapter.requests.borrow()[0]).unwrap();
+
+    let device = [json!("1:device:17:0"), json!("1:track:17"), Value::Null];
+    let owner = views.target_rows(None, &device, None).await.unwrap();
+    assert_eq!(owner.tracks(), &adapter.state.borrow().tracks()[17..18]);
+    check_snapshot_answer(owner, &adapter.requests.borrow()[1]).unwrap();
+    let missing = views.target_rows(None, &[json!("1:track:20")], None).await.unwrap();
+    assert!(missing.tracks().is_empty());
+    check_snapshot_answer(missing, &adapter.requests.borrow()[2]).unwrap();
+    let two = views.target_rows(None, &[json!("1:track:17"), json!("1:device:3:0")], None).await.unwrap();
+    assert!(!two.tracks()[3].is_light() && !two.tracks()[17].is_light());
+    adapter.ignore.set(true);
+    assert_eq!(views.target_rows(None, &device, None).await.unwrap().tracks(), adapter.state.borrow().tracks());
 }
 #[tokio::test]
 async fn a_paged_whole_set_read_keeps_each_arrangement_clip_once() {
