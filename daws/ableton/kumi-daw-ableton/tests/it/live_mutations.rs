@@ -1247,6 +1247,29 @@ async fn parameter_batches_keep_the_values_the_plan_already_grouped() {
                 assert_eq!(*previews.borrow(), [group(0.1, 0.2), group(0.3, 0.4), group(0.5, 0.6)]);
                 assert_eq!(integration.history.entries.borrow().len(), 3);
             }
+            // Both refs are current, but the second belongs to a different device. Even with the
+            // fast setter available, check the whole group before writing either parameter.
+            let other = "7:parameter:7:device:0:1:2";
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let integration = pictured_reply(
+                HostPolicy::standalone(),
+                vec!["live_status", "live_run_python", "live_device_parameter_preview", "live_device_parameter_apply"],
+                move |name, args| {
+                    assert_eq!(name, "live_device_parameter_preview");
+                    assert_eq!(args["values"][1]["parameterRef"], other);
+                    serde_json::from_value(json!({"isError":true,"content":[{"type":"text","text":"not a child of this device"}]})).unwrap()
+                },
+                &[(device, "device"), (drive, "parameter"), (other, "parameter")],
+                calls.clone(),
+            )
+            .await;
+            let mut mixed = group(0.1, 0.2);
+            mixed["values"][1]["parameterRef"] = json!(other);
+            let input = plan(json!([{"tool":"set_device_parameter","input":mixed}]));
+            let result = integration.mutations.make_changes(input, Signal::new()).await.unwrap();
+            assert!(result.is_error, "{}", result.text);
+            assert!(calls.borrow().iter().any(|call| call == "live_device_parameter_preview"));
+            assert!(integration.history.entries.borrow().is_empty());
         })
         .await;
 }
