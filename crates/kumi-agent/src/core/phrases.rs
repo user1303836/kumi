@@ -48,13 +48,14 @@ const TEMPO: std::ops::RangeInclusive<f64> = 20.0..=999.0;
 /// A track name a phrase may give: past this, it's a sentence.
 const NAME_WORDS: usize = 5;
 
-static TEMPO_FIRST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:tempo|bpm)\s+(\d{2,3}(?:\.\d{1,2})?)(?:\s*bpm)?$").expect("regex"));
+static TEMPO_FIRST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:(?:set|change) (?:the )?)?(?:tempo|bpm) (?:to )?(\d{2,3}(?:\.\d{1,2})?)(?: ?bpm)?$").expect("regex"));
 static TEMPO_LAST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{2,3}(?:\.\d{1,2})?)\s*bpm$").expect("regex"));
 static SWITCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(mute|unmute|solo|unsolo|arm|disarm)\s+(.+)$").expect("regex"));
 static POSITION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^track\s+(\d{1,3})$").expect("regex"));
-static LOOP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^loop\s+(?:bars?\s+)?(\d{1,4})\s*(?:-|–|—|to|through)\s*(\d{1,4})$").expect("regex"));
-static METRONOME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^metronome\s+(on|off)$").expect("regex"));
+static LOOP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:loop (?:bars? )?|set (?:the )?loop to bars? )(\d{1,4}) *(?:-|–|—|to|through) *(\d{1,4})$").expect("regex")
+});
 /// Words that make a request more than a switch: "and", "then", "a bit", "please"…
 static MORE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\b(and|then|but|also|except|bit|little|slightly|more|less|too|please|while|until|after|before|when|if|all|every|other|others|again)\b")
@@ -78,11 +79,26 @@ pub fn parse(text: &str) -> Option<Intent> {
         let (from_bar, to_bar): (u32, u32) = (found[1].parse().ok()?, found[2].parse().ok()?);
         return (from_bar >= 1 && to_bar >= from_bar).then_some(Intent::Loop { from_bar, to_bar });
     }
-    if line == "loop off" {
-        return Some(Intent::LoopOff);
-    }
-    if let Some(found) = METRONOME.captures(&line) {
-        return Some(Intent::Metronome { on: &found[1] == "on" });
+    match line.as_str() {
+        "loop off" | "turn loop off" | "turn the loop off" | "turn off loop" | "turn off the loop" | "disable loop"
+        | "disable the loop" => {
+            return Some(Intent::LoopOff);
+        }
+        "metronome on"
+        | "turn metronome on"
+        | "turn the metronome on"
+        | "turn on metronome"
+        | "turn on the metronome"
+        | "enable metronome"
+        | "enable the metronome" => return Some(Intent::Metronome { on: true }),
+        "metronome off"
+        | "turn metronome off"
+        | "turn the metronome off"
+        | "turn off metronome"
+        | "turn off the metronome"
+        | "disable metronome"
+        | "disable the metronome" => return Some(Intent::Metronome { on: false }),
+        _ => {}
     }
     if let Some(found) = SWITCH.captures(&line) {
         let (switch, on) = match &found[1] {
@@ -214,10 +230,18 @@ mod tests {
             ("tempo 124 bpm", Some(Tempo { bpm: 124.0 })),
             ("tempo 87.5", Some(Tempo { bpm: 87.5 })),
             ("  tempo   140.  ", Some(Tempo { bpm: 140.0 })),
+            ("Set the tempo to 124.", Some(Tempo { bpm: 124.0 })),
+            ("set   tempo  87.5 BPM", Some(Tempo { bpm: 87.5 })),
+            ("Change the BPM to 132.25", Some(Tempo { bpm: 132.25 })),
+            ("set bpm to 128", Some(Tempo { bpm: 128.0 })),
             ("tempo 19", None),
             ("tempo 1000", None),
             ("tempo 124?", None),
             ("tempo up a bit", None),
+            ("set the tempo to 1000 bpm", None),
+            ("change the tempo by 20 bpm", None),
+            ("set tempo to 125?", None),
+            ("set the tempo to 124 for the intro", None),
             ("set the tempo to 124 and add a kick", None),
             ("what's the tempo", None),
             ("tempo", None),
@@ -252,10 +276,19 @@ mod tests {
             ("loop bars 9 to 16", Some(Loop { from_bar: 9, to_bar: 16 })),
             ("loop bar 1 to 4", Some(Loop { from_bar: 1, to_bar: 4 })),
             ("loop 5 through 8", Some(Loop { from_bar: 5, to_bar: 8 })),
+            ("Set the loop to bars 9–16.", Some(Loop { from_bar: 9, to_bar: 16 })),
+            ("set loop to bars 1 through 4", Some(Loop { from_bar: 1, to_bar: 4 })),
+            ("set the loop to beats 1-4", None),
+            ("set the loop to bars 4-1", None),
             ("loop 16-9", None),
             ("loop 0-4", None),
             ("loop off", Some(LoopOff)),
             ("Loop off.", Some(LoopOff)),
+            ("turn the loop off", Some(LoopOff)),
+            ("turn off the loop", Some(LoopOff)),
+            ("disable loop", Some(LoopOff)),
+            ("turn off the clip loop", None),
+            ("turn off the loop and play", None),
             ("loop on", None),
             ("loop the chorus", None),
             ("loop 9-16 and play", None),
@@ -263,8 +296,13 @@ mod tests {
             ("metronome on", Some(Metronome { on: true })),
             ("metronome off", Some(Metronome { on: false })),
             ("Metronome Off", Some(Metronome { on: false })),
+            ("turn the metronome on", Some(Metronome { on: true })),
+            ("turn off the metronome", Some(Metronome { on: false })),
+            ("enable the metronome", Some(Metronome { on: true })),
+            ("disable metronome", Some(Metronome { on: false })),
             ("metronome", None),
-            ("turn the metronome on", None),
+            ("turn the metronome on when recording", None),
+            ("turn the metronome on\nplay", None),
             ("make the bass darker", None),
             ("mute drums\nsolo bass", None),
             ("", None),

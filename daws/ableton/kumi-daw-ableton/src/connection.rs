@@ -1001,6 +1001,16 @@ impl LiveConnection {
     }
     /// The model's bounded reads, with references authorized by this observation alone.
     pub async fn invoke(&self, name: &str, input: JsonObject, original: Signal) -> ToolResult {
+        self.model_reads(name, vec![input], false, original).await
+    }
+
+    /// In a read script, independent discovery requests can reach the bridge on the same Live tick.
+    /// No other operation is batched. All parents and cursors have to be current *before* the first read.
+    pub(crate) async fn discover_many(&self, inputs: Vec<JsonObject>, original: Signal) -> ToolResult {
+        self.model_reads("live_discover", inputs, true, original).await
+    }
+
+    async fn model_reads(&self, name: &str, inputs: Vec<JsonObject>, batch: bool, original: Signal) -> ToolResult {
         let signal = abort::any([original, self.lifetime.clone()]);
         let lease = self.lease.get();
         let mut reading = false;
@@ -1015,105 +1025,105 @@ impl LiveConnection {
             if !self.has(name) {
                 return Err(observation("That read isn't available for the open Set right now"));
             }
-            let named = self.references.borrow().lengthen(&Value::Object(input));
-            let named = context::object(&named)?;
-            let mut args = if name == "live_discover" { context::discovery_args(&named)? } else { named };
-            let mut private_fields = Vec::new();
-            if name == "live_discover" {
-                if matches!(args["kind"].as_str(), Some("session-clip" | "arrangement-clip")) {
-                    if let Some(fields) = args.get_mut("fields").and_then(Value::as_array_mut) {
-                        for extra in ["objectIdentity", "name"] {
-                            if !fields.iter().any(|field| field == extra) {
-                                fields.push(json!(extra));
-                                private_fields.push(extra);
+            let mut queries = Vec::with_capacity(inputs.len());
+            for input in inputs {
+                let named = self.references.borrow().lengthen(&Value::Object(input));
+                let named = context::object(&named)?;
+                let mut args = if name == "live_discover" { context::discovery_args(&named)? } else { named };
+                let mut private_fields = Vec::new();
+                if name == "live_discover" {
+                    if matches!(args["kind"].as_str(), Some("session-clip" | "arrangement-clip")) {
+                        if let Some(fields) = args.get_mut("fields").and_then(Value::as_array_mut) {
+                            for extra in ["objectIdentity", "name"] {
+                                if !fields.iter().any(|field| field == extra) {
+                                    fields.push(json!(extra));
+                                    private_fields.push(extra);
+                                }
                             }
                         }
                     }
+                    self.references.borrow().validate_parent_and_cursor(&args)?;
+                } else {
+                    self.references.borrow().require_fresh_references(&args)?;
                 }
-                self.references.borrow().validate_parent_and_cursor(&args)?;
-            } else {
-                self.references.borrow().require_fresh_references(&args)?;
+                queries.push((args, private_fields));
             }
             reading = true;
             if name != "live_discover" {
                 self.guard_epoch(signal.clone(), epoch, lease).await?;
             }
-            let mut result = self.call(name, args.clone(), signal.clone()).await?;
-            self.assert_lease(lease, &signal)?;
-            if result_size(&result) > 64 * 1024 {
-                self.discard_reads();
-                return Ok(ToolResult::error("Result too large; narrow fields/parent/page instead of requesting a whole Set dump."));
-            }
-            if result.is_error != Some(true) && name == "live_discover" {
-                self.assert_epoch(context::payload(&result)?.get("epoch"), epoch)?;
-                let kind = args["kind"].as_str().unwrap();
-                let first = context::discovery_payload(&result, kind, epoch)?;
-                let mut items = views::rows(&first);
-                if kind == "set" && (items.len() != 1 || Some(context::set_identity(&context::object(&items[0])?)?) != *self.set.borrow()) {
-                    return Err(self.changed());
-                }
-                let mut next = next_cursor(&first);
-                self.register_rows(kind, &object_rows(&items)?, &args, next.as_deref())?;
-                let mut pages = 1;
-                while next.is_some() && pages < 3 && stringify(&json!(items)).len() < 32 * 1024 {
-                    let mut page_args = args.clone();
-                    page_args.insert("cursor".into(), json!(next));
-                    let more = self.call(name, page_args.clone(), signal.clone()).await?;
-                    self.assert_lease(lease, &signal)?;
-                    if more.is_error == Some(true) || result_size(&more) > 64 * 1024 {
-                        break;
-                    }
-                    let page = (|| -> Result<JsonObject, ReadError> {
-                        self.assert_epoch(context::payload(&more)?.get("epoch"), epoch)?;
-                        let page = context::discovery_payload(&more, kind, epoch)?;
-                        self.register_rows(kind, &object_rows(&views::rows(&page))?, &page_args, next_cursor(&page).as_deref())?;
+            // Keep the same observation lease and the caller's exclusive hold until every reply is in.
+            // Read the first pages together, then process in input order so short names are deterministic.
+            // Only a whole, checked group gets back to the script. Never register a late reply after a failure.
+            let mut answers = Vec::new();
+            // A single request can ask for a very large list, even though we refuse to show the
+            // model a result over 64 KiB. Keep such reads serial and never queue many huge replies.
+            let width = if batch && queries.iter().all(|(args, _)| args.get("limit").and_then(Value::as_f64).is_some_and(|n| n <= 256.0)) {
+                32
+            } else {
+                1
+            };
+            for group in queries.chunks(width) {
+                self.assert_lease(lease, &signal)?;
+                let results = futures::future::join_all(group.iter().map(|(args, _)| {
+                    self.call(name, args.clone(), signal.clone()).map(|result| {
+                        let page = result?;
+                        if result_size(&page) > 64 * 1024 {
+                            return Err(observation("Result too large; narrow fields/parent/page instead of requesting a whole Set dump."));
+                        }
                         Ok(page)
-                    })();
-                    let Ok(page) = page else { break };
-                    items.extend(views::rows(&page));
-                    next = next_cursor(&page);
-                    pages += 1;
-                }
-                if pages > 1 || !private_fields.is_empty() {
-                    let mut merged = context::payload(&result)?;
-                    for row in items.iter_mut().filter_map(Value::as_object_mut) {
-                        for field in &private_fields {
-                            row.shift_remove(*field);
+                    })
+                }))
+                .await;
+                self.assert_lease(lease, &signal)?;
+                let mut pages = Vec::with_capacity(group.len());
+                for ((args, private_fields), result) in group.iter().zip(results) {
+                    let mut result = result?;
+                    if result.is_error != Some(true) && name == "live_discover" {
+                        result = self.discovery_pages(result, args, private_fields, epoch, lease, &signal).await?;
+                        // A later page can invalidate the observation even when the first is still usable
+                        // as a partial page. Never register the next reply against the new observation.
+                        if batch {
+                            self.assert_lease(lease, &signal)?;
                         }
                     }
-                    merged.insert("items".into(), json!(items));
-                    if pages > 1 {
-                        merged.shift_remove("nextCursor");
-                        merged.insert("truncated".into(), json!(next.is_some()));
-                        if let Some(next) = next {
-                            merged.insert("nextCursor".into(), json!(next));
+                    pages.push(result);
+                }
+                // Each discovery page carries its epoch. Verify Live is still connected on that epoch
+                // after the whole group, as for a single discovery after all its pages.
+                self.guard_epoch(signal.clone(), epoch, lease).await?;
+                for result in pages {
+                    if result.is_error != Some(true) {
+                        if name == "live_snapshot" {
+                            let data = context::payload(&result)?;
+                            self.assert_epoch(data.get("epoch"), epoch)?;
+                            let snapshot = context::object(data.get("snapshot").unwrap_or(&Value::Null))?;
+                            if Some(context::set_identity(&context::object(snapshot.get("set").unwrap_or(&Value::Null))?)?)
+                                != *self.set.borrow()
+                            {
+                                return Err(self.changed());
+                            }
+                        } else if name == "live_status" {
+                            let data = context::status_payload(&result)?;
+                            if data.get("connected") != Some(&Value::Bool(true)) {
+                                self.lose_live();
+                            }
+                            self.assert_epoch(data.get("epoch"), epoch)?;
                         }
                     }
-                    result = views::wrapped(merged);
+                    let encoded =
+                        self.references.borrow_mut().encode(&result, epoch, name == "live_discover", &self.iso_now(), &self.generation);
+                    if encoded.is_error {
+                        self.discard_reads();
+                        return Ok(encoded);
+                    }
+                    if !batch {
+                        return Ok(encoded);
+                    }
+                    answers.push(encoded.text);
                 }
             }
-            self.guard_epoch(signal.clone(), epoch, lease).await?;
-            if result.is_error != Some(true) {
-                if name == "live_snapshot" {
-                    let data = context::payload(&result)?;
-                    self.assert_epoch(data.get("epoch"), epoch)?;
-                    let snapshot = context::object(data.get("snapshot").unwrap_or(&Value::Null))?;
-                    if Some(context::set_identity(&context::object(snapshot.get("set").unwrap_or(&Value::Null))?)?) != *self.set.borrow() {
-                        return Err(self.changed());
-                    }
-                } else if name == "live_status" {
-                    let data = context::status_payload(&result)?;
-                    if data.get("connected") != Some(&Value::Bool(true)) {
-                        self.lose_live();
-                    }
-                    self.assert_epoch(data.get("epoch"), epoch)?;
-                }
-            }
-            let encoded = self.references.borrow_mut().encode(&result, epoch, name == "live_discover", &self.iso_now(), &self.generation);
-            if encoded.is_error {
-                self.discard_reads();
-            }
-            Ok(encoded)
+            Ok(ToolResult::text(format!("[{}]", answers.join(","))))
         }
         .await;
         match result {
@@ -1128,6 +1138,64 @@ impl LiveConnection {
                 })
             }
         }
+    }
+
+    async fn discovery_pages(
+        &self,
+        mut result: CallToolResult,
+        args: &JsonObject,
+        private_fields: &[&str],
+        epoch: f64,
+        lease: u64,
+        signal: &Signal,
+    ) -> Result<CallToolResult, ReadError> {
+        self.assert_epoch(context::payload(&result)?.get("epoch"), epoch)?;
+        let kind = args["kind"].as_str().unwrap();
+        let first = context::discovery_payload(&result, kind, epoch)?;
+        let mut items = views::rows(&first);
+        if kind == "set" && (items.len() != 1 || Some(context::set_identity(&context::object(&items[0])?)?) != *self.set.borrow()) {
+            return Err(self.changed());
+        }
+        let mut next = next_cursor(&first);
+        self.register_rows(kind, &object_rows(&items)?, args, next.as_deref())?;
+        let mut pages = 1;
+        while next.is_some() && pages < 3 && stringify(&json!(items)).len() < 32 * 1024 {
+            let mut page_args = args.clone();
+            page_args.insert("cursor".into(), json!(next));
+            let more = self.call("live_discover", page_args.clone(), signal.clone()).await?;
+            self.assert_lease(lease, signal)?;
+            if more.is_error == Some(true) || result_size(&more) > 64 * 1024 {
+                break;
+            }
+            let page = (|| -> Result<JsonObject, ReadError> {
+                self.assert_epoch(context::payload(&more)?.get("epoch"), epoch)?;
+                let page = context::discovery_payload(&more, kind, epoch)?;
+                self.register_rows(kind, &object_rows(&views::rows(&page))?, &page_args, next_cursor(&page).as_deref())?;
+                Ok(page)
+            })();
+            let Ok(page) = page else { break };
+            items.extend(views::rows(&page));
+            next = next_cursor(&page);
+            pages += 1;
+        }
+        if pages > 1 || !private_fields.is_empty() {
+            let mut merged = context::payload(&result)?;
+            for row in items.iter_mut().filter_map(Value::as_object_mut) {
+                for field in private_fields {
+                    row.shift_remove(*field);
+                }
+            }
+            merged.insert("items".into(), json!(items));
+            if pages > 1 {
+                merged.shift_remove("nextCursor");
+                merged.insert("truncated".into(), json!(next.is_some()));
+                if let Some(next) = next {
+                    merged.insert("nextCursor".into(), json!(next));
+                }
+            }
+            result = views::wrapped(merged);
+        }
+        Ok(result)
     }
     pub async fn rows(&self, kind: &str, extra: JsonObject, signal: Signal) -> Result<Vec<JsonObject>, ReadError> {
         self.read_rows(kind, extra, signal, false).await

@@ -1954,7 +1954,14 @@ impl<S: RefScheme + 'static> Integration for OwnIntegration<S> {
             return Ok(None);
         }
         let Some(snapshot) = self.looked.borrow().clone() else { return Ok(None) };
-        let Some(rows) = self.every_track(&snapshot, &signal).await? else { return Ok(None) };
+        // Only a track phrase needs the full list. Paging a big project to set its tempo can otherwise
+        // send the request to the model just because there are more tracks than a phrase reads.
+        let rows = if matches!(intent, Intent::Track { .. }) {
+            let Some(rows) = self.every_track(&snapshot, &signal).await? else { return Ok(None) };
+            rows
+        } else {
+            Vec::new()
+        };
         let slots = match intent {
             Intent::Loop { .. } if self.daw.phrases.loops_by_slot => match self.slots(&snapshot, &signal).await? {
                 Some(slots) => Some(slots),
@@ -1962,6 +1969,12 @@ impl<S: RefScheme + 'static> Integration for OwnIntegration<S> {
             },
             _ => None,
         };
+        // The preview uses the book's epoch. If it has moved on since the look, don't use that look's
+        // tempo map or loop, even for a phrase that needed no further reads.
+        let Some(epoch) = snapshot.get("epoch").and_then(Value::as_str) else { return Ok(None) };
+        if self.epoch.borrow().as_deref() != Some(epoch) {
+            return Ok(None);
+        }
         // Each track by this turn's short ref, as the look named them; the master never counts, nor a send track by place.
         let named: Vec<(String, String, bool, bool)> = {
             let mut book = self.book.borrow_mut();

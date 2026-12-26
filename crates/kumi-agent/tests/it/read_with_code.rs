@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use kumi_agent::core::hidden::{named, HIDDEN};
 use kumi_agent::kernel::code;
 use kumi_common::abort::Signal;
-use kumi_types::contracts::{JsonObject, KernelTool, Reach, ToolResult};
+use kumi_types::contracts::{BatchReader, JsonObject, KernelTool, Reach, ToolResult};
 use kumi_types::daw::DawProfile;
 use kumi_types::errors::RuntimeError;
 use serde_json::{json, Value};
@@ -42,6 +42,9 @@ impl KernelTool for Fake {
     fn only_reads(&self) -> bool {
         self.reads
     }
+    fn batch_reader(&self) -> Option<&dyn BatchReader> {
+        matches!(self.name, "read_device" | "read_notes").then_some(self)
+    }
     fn dropped(&self) -> u64 {
         self.drops.as_ref().map_or(0, |drops| drops.get())
     }
@@ -52,6 +55,22 @@ impl KernelTool for Fake {
             drops.set(drops.get() + 1);
         }
         Ok(result)
+    }
+}
+
+#[async_trait(?Send)]
+impl BatchReader for Fake {
+    async fn read_batch(&self, inputs: Vec<JsonObject>, signal: Signal) -> Result<ToolResult, RuntimeError> {
+        assert!(code::calling());
+        let mut results = vec![];
+        for input in inputs {
+            let read = self.execute(input, signal.clone()).await?;
+            if read.is_error {
+                return Ok(read);
+            }
+            results.push(read.text);
+        }
+        Ok(ToolResult::text(format!("[{}]", results.join(","))))
     }
 }
 
@@ -197,6 +216,36 @@ return {thresholds, seen, failed: new Error("none")};"#,
 }
 
 #[tokio::test]
+async fn a_script_can_group_independent_reads_after_every_input_checks_out() {
+    let project = project();
+    let result = run(
+        &project.tools,
+        r#"const page = list_devices();
+const inputs = [7, 3, 0].map(i => ({device: page.items[i]}));
+return read_device(inputs).map(row => row.name);"#,
+    )
+    .await;
+    assert_eq!(answered(&result), json!({"result":["Compressor 7", hiding(), "Compressor 0"], "calls":4}));
+    assert_eq!(named(&format!("Compressor 3{HIDDEN}")), hiding());
+    project.read.borrow_mut().clear();
+    let result = run(
+        &project.tools,
+        r#"const refused = [];
+for (const input of [[], Array(33).fill({device: "device:1"}), [{device: "device:1"}, {device: 3}], [null]]) {
+  try { read_device(input); } catch (error) { refused.push(error.message); }
+}
+try { list_devices([{}]); } catch (error) { refused.push(error.message); }
+return refused;"#,
+    )
+    .await;
+    let errors = answered(&result);
+    let refused = errors["result"].as_array().unwrap();
+    assert_eq!(refused.len(), 5);
+    assert!(refused[2].as_str().unwrap().contains("input 2"));
+    assert!(project.read.borrow().is_empty(), "nothing in an invalid group runs");
+}
+
+#[tokio::test]
 async fn a_calls_error_is_the_scripts_to_catch_and_one_it_doesnt_catch_says_where() {
     let project = project();
     // An input the tool's schema refuses never reaches the tool; the script catches it and goes on.
@@ -279,6 +328,28 @@ async fn a_failed_read_that_drops_the_turns_refs_ends_the_script_there() {
     assert!(result.text.contains("read_notes: An audio clip has no notes") && result.text.contains("drops the refs"), "{}", result.text);
     // It ended at the read that failed: the clips after it were never asked for.
     assert_eq!(ran.borrow().len(), 2);
+    ran.borrow_mut().clear();
+    let result = run(&tools, "try { read_notes([{clip:1}, {clip:2}]); } catch (error) {} return read_notes({clip:3});").await;
+    assert!(result.is_error && result.text.contains("drops the refs"), "{}", result.text);
+    assert_eq!(ran.borrow().len(), 2);
+}
+
+#[tokio::test]
+async fn a_batch_crossing_the_call_limit_is_stopped_before_any_of_it_runs() {
+    let project = project();
+    // 1,984 reads, then 15 made by toJSON itself. Its result asks for two more, with room for just one.
+    let result = run(
+        &project.tools,
+        r#"const group = Array(32).fill({device: "device:1"});
+for (let i = 0; i < 62; i++) read_device(group);
+try {
+  read_device({toJSON() { read_device(group.slice(0, 15)); return group.slice(0, 2); }});
+} catch (error) {}
+return "done";"#,
+    )
+    .await;
+    assert!(result.is_error && result.text.contains("2000 calls"), "{}", result.text);
+    assert_eq!(project.read.borrow().len(), 1_999);
 }
 
 #[tokio::test]
@@ -386,6 +457,9 @@ impl KernelTool for Slow {
     fn only_reads(&self) -> bool {
         true
     }
+    fn batch_reader(&self) -> Option<&dyn BatchReader> {
+        Some(self)
+    }
     async fn execute(&self, _input: JsonObject, signal: Signal) -> Result<ToolResult, RuntimeError> {
         self.started.notify_one();
         signal.cancelled().await;
@@ -396,21 +470,31 @@ impl KernelTool for Slow {
     }
 }
 
+#[async_trait(?Send)]
+impl BatchReader for Slow {
+    async fn read_batch(&self, _: Vec<JsonObject>, signal: Signal) -> Result<ToolResult, RuntimeError> {
+        self.execute(JsonObject::new(), signal).await
+    }
+}
+
 #[tokio::test]
 async fn stopping_the_answer_stops_the_script_and_lets_the_read_it_waits_on_wind_down() {
     let (started, put_back) = (Rc::new(tokio::sync::Notify::new()), Rc::new(Cell::new(false)));
     let tools: Vec<Rc<dyn KernelTool>> = vec![Rc::new(Slow { started: started.clone(), put_back: put_back.clone() })];
     let tool = code::tool(&DawProfile::ABLETON, &tools).unwrap();
-    let signal = Signal::new();
-    let input = json!({"code": "for (;;) { try { read_slowly({}); } catch (error) {} }"}).as_object().unwrap().clone();
-    let stop = signal.clone();
-    let (result, ()) = tokio::join!(tool.execute(input, signal), async {
-        started.notified().await;
-        stop.cancel();
-    });
-    let result = result.unwrap();
-    assert!(result.is_error && result.text.contains("stopped"), "{}", result.text);
-    // The read under way heard the stop itself and put back what it had to, as it does for a call of the answer's own:
-    // it wasn't dropped where it stood.
-    assert!(put_back.get());
+    for call in ["read_slowly({})", "read_slowly([{}, {}])"] {
+        put_back.set(false);
+        let signal = Signal::new();
+        let input = json!({"code": format!("for (;;) {{ try {{ {call}; }} catch (error) {{}} }}")}).as_object().unwrap().clone();
+        let stop = signal.clone();
+        let (result, ()) = tokio::join!(tool.execute(input, signal), async {
+            started.notified().await;
+            stop.cancel();
+        });
+        let result = result.unwrap();
+        assert!(result.is_error && result.text.contains("stopped"), "{}", result.text);
+        // The read under way heard the stop itself and put back what it had to, as it does for a call of the answer's own:
+        // it wasn't dropped where it stood.
+        assert!(put_back.get());
+    }
 }

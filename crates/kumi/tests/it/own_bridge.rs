@@ -796,6 +796,7 @@ async fn renoises_focus_is_its_middle_frame_with_the_panes_open_beside_it() {
 /// shown 200 as if they were all.
 #[tokio::test(flavor = "current_thread")]
 async fn a_project_bigger_than_the_snapshot_says_so() {
+    use kumi_agent::core::phrases::parse;
     use kumi_agent::core::study::{Capture, Source};
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -838,8 +839,22 @@ async fn a_project_bigger_than_the_snapshot_says_so() {
             renoise.start(Signal::new()).await.unwrap();
             let observation = renoise.observe(Signal::new(), None).await.unwrap();
             let context: Value = serde_json::from_str(&observation.context).unwrap();
+            // Tempo needs no track pages, even in a song too big to list. Its preview still names this song's epoch.
+            let tempo = parse("Set the tempo to 140.").unwrap();
+            let before = host.asked.borrow().len();
+            host.answers.borrow_mut().push(("change_preview", json!({"epoch":"3","display":{"unchanged":true}}), false));
+            let done = renoise.instant(&tempo, Signal::new()).await.unwrap().expect("an instant tempo change");
+            assert!(!done.is_error, "{}", done.text);
+            assert_eq!(
+                &host.asked.borrow()[before..],
+                &[("change_preview".to_string(), json!({"kind":"song-bpm","input":{"bpm":140.0},"epoch":"3"}))]
+            );
+
             let rows = json!([{"ref":"3:track:1","name":"Kick"},{"ref":"3:track:2","name":"Kick"}]);
             host.answers.borrow_mut().push(("read", json!({"epoch":"3","items":rows}), false));
+            // The only Kick in the snapshot has a namesake on a later page.
+            assert!(renoise.instant(&parse("mute kick").unwrap(), Signal::new()).await.unwrap().is_none());
+            assert_eq!(host.asked.borrow().last().unwrap().1["kind"], "track");
             let facts = renoise.study_facts(&observation, None, Signal::new()).await;
             let [Capture::Complete(list)] = facts.as_slice() else { panic!("missing paged track list") };
             assert_eq!(list.facts.len(), 2);
@@ -850,6 +865,12 @@ async fn a_project_bigger_than_the_snapshot_says_so() {
                 [Capture::Unavailable(Source::Open, _)]
             ));
             assert_eq!(context["moreTracks"], "Not every track is listed here; renoise_read kind track pages through every one");
+            // A read has since seen a different epoch. Even a phrase without a track needs a fresh look now.
+            host.answers.borrow_mut().push(("read", json!({"epoch":"4","items":[]}), false));
+            observation.tools[0].execute(json!({"kind":"track"}).as_object().unwrap().clone(), Signal::new()).await.unwrap();
+            let before = host.asked.borrow().len();
+            assert!(renoise.instant(&tempo, Signal::new()).await.unwrap().is_none());
+            assert_eq!(host.asked.borrow().len(), before, "nothing changed in the new song");
         })
         .await;
 }

@@ -24,8 +24,15 @@ fn refs(clips: &[Value]) -> Vec<Value> {
     refs
 }
 fn clips_of(s: &LiveSnapshot, reference: &Value) -> Vec<Value> {
-    let s = serde_json::to_value(s).unwrap();
-    s["arrangement"]["clips"].as_array().into_iter().flatten().filter(|c| c.is_object() && c["trackRef"] == *reference).cloned().collect()
+    s.arrangement
+        .as_ref()
+        .and_then(|a| a.clips.as_deref())
+        .unwrap_or_default()
+        .iter()
+        .filter(|c| c.get("trackRef") == Some(reference))
+        .cloned()
+        .map(Value::Object)
+        .collect()
 }
 fn midi_args(p: &Value) -> Result<Vec<Value>, String> {
     if !p.is_object() {
@@ -117,41 +124,58 @@ impl McpHost {
             if clips.len()>1&&!status.has_operation("transaction.group"){return Err(LiveError::error("several clips at once need Kumi's Live extension to group them"));}
             let refs=refs(&clips);let context=LiveOperationContext::with_deadline(self.deadline(reads::AUDITION_DEADLINE_MS));
             let snapshot=self.views.view_for(Some(&context),&refs,None,&[]).await?;
-            let tracks=refs.iter().map(|r|Ok((r.clone(),self.extension_track(&snapshot,r,TrackMedia::Midi,"make clips on")?))).collect::<Result<Vec<_>,LiveError>>()?;
+            let tracks=refs.iter().map(|r|Ok((r.clone(),self.extension_track(&snapshot,r,TrackMedia::Midi,"make clips on")?,clips_of(&snapshot,r)))).collect::<Result<Vec<_>,LiveError>>()?;
             for (i,clip) in clips.iter().enumerate(){
-                let end=number(&clip["start"])+number(&clip["length"]);let name=&tracks.iter().find(|(r,_)|*r==clip["trackRef"]).unwrap().1.name;
-                if let Some(other)=clips_of(&snapshot,&clip["trackRef"]).iter().find(|o|number(&o["start"])<end&&arrangement_clip_end(o)>number(&clip["start"])){return Err(LiveError::error(format!("track \"{name}\" already has \"{}\" in the Arrangement between beat {} and {}; clear the range first (live_clip_clear_range) or choose another place",js_string(other.get("name").filter(|v|!v.is_null()).unwrap_or(&json!("a clip")))?,js_string(&clip["start"])?,kumi_common::js::number::to_string(end))));}
+                let (_,track,existing)=tracks.iter().find(|(r,..)|*r==clip["trackRef"]).unwrap();
+                let end=number(&clip["start"])+number(&clip["length"]);let name=&track.name;
+                if let Some(other)=existing.iter().find(|o|number(&o["start"])<end&&arrangement_clip_end(o)>number(&clip["start"])){return Err(LiveError::error(format!("track \"{name}\" already has \"{}\" in the Arrangement between beat {} and {}; clear the range first (live_clip_clear_range) or choose another place",js_string(other.get("name").filter(|v|!v.is_null()).unwrap_or(&json!("a clip")))?,js_string(&clip["start"])?,kumi_common::js::number::to_string(end))));}
                 if clips.iter().enumerate().any(|(j,o)|j!=i&&o["trackRef"]==clip["trackRef"]&&number(&o["start"])<end&&number(&o["start"])+number(&o["length"])>number(&clip["start"])){return Err(LiveError::error(format!("two of the new clips overlap on \"{name}\"")));}
             }
-            let payload=json!({"clips":clips.iter().map(|c|{let mut c=c.clone();c["expectedName"]=json!(tracks.iter().find(|(r,_)|*r==c["trackRef"]).unwrap().1.name);c}).collect::<Vec<_>>()});
-            let prior=json!({"clipIdentities":refs.iter().flat_map(|r|clips_of(&snapshot,r).into_iter().map(|c|c["objectIdentity"].clone())).collect::<Vec<_>>()});
+            let payload=json!({"clips":clips.iter().map(|c|{let mut c=c.clone();c["expectedName"]=json!(tracks.iter().find(|(r,..)|*r==c["trackRef"]).unwrap().1.name);c}).collect::<Vec<_>>()});
+            let prior=json!({"clipIdentities":tracks.iter().flat_map(|(_,_,existing)|existing.iter().map(|c|c["objectIdentity"].clone())).collect::<Vec<_>>()});
             let t=json!({"id":tempo::transaction_id("arrmidi"),"epoch":status.epoch,"kind":"arrangement-midi-create","fence":self.midi_fence(&snapshot,&refs)?,"payload":payload,"prior":prior,"expiresAt":now_ms_f64()+TRANSACTION_TTL_MS,"state":"previewed"});
             self.retain_bounded_transaction(&self.clip_lifecycle_transactions,t.clone(),"Arrangement MIDI clip")?;
-            Ok(success_text(id,&json!({"transactionId":t["id"],"epoch":t["epoch"],"clips":clips.iter().map(|c|json!({"trackRef":c["trackRef"],"trackName":tracks.iter().find(|(r,_)|*r==c["trackRef"]).unwrap().1.name,"start":c["start"],"length":c["length"],"name":c["name"],"notes":c["notes"].as_array().unwrap().len()})).collect::<Vec<_>>(),"impact":"creates-arrangement-midi-clips","confirmation":"apply","expiresAt":t["expiresAt"]})))
+            Ok(success_text(id,&json!({"transactionId":t["id"],"epoch":t["epoch"],"clips":clips.iter().map(|c|json!({"trackRef":c["trackRef"],"trackName":tracks.iter().find(|(r,..)|*r==c["trackRef"]).unwrap().1.name,"start":c["start"],"length":c["length"],"name":c["name"],"notes":c["notes"].as_array().unwrap().len()})).collect::<Vec<_>>(),"impact":"creates-arrangement-midi-clips","confirmation":"apply","expiresAt":t["expiresAt"]})))
         }.await;
         result.unwrap_or_else(|e| {
             adapter_tool_error(id, &e, "No clip was made; discover the tracks again and preview from fresh references.")
         })
     }
+    /// A discovery lists the entire track. Reuse its rows for every clip on that track in this one look,
+    /// then start fresh on the next poll, on reconciliation and when explaining a failed write.
+    async fn midi_track_clips<'a>(
+        &self,
+        by_track: &'a mut HashMap<String, Vec<Value>>,
+        track: &Value,
+        context: &LiveOperationContext,
+    ) -> Result<&'a [Value], LiveError> {
+        use std::collections::hash_map::Entry;
+        match by_track.entry(track.as_str().unwrap().to_owned()) {
+            Entry::Occupied(rows) => Ok(rows.into_mut()),
+            Entry::Vacant(slot) => {
+                let request = serde_json::from_value(json!({"kind":"arrangement-clip","parent":track})).unwrap();
+                let rows = self.views.discover_all(&request, Some(context), None).await?;
+                Ok(slot.insert(rows.into_iter().map(Value::Object).collect()))
+            }
+        }
+    }
     async fn created_arrangement_midi_clips(&self, t: &Value, context: &LiveOperationContext) -> Result<Vec<Option<Value>>, LiveError> {
         let mut found = vec![];
-        let before = t["prior"]["clipIdentities"].as_array().cloned().unwrap_or_default();
+        let mut by_track = HashMap::new();
+        let before: HashSet<_> = t["prior"]["clipIdentities"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         for c in t["payload"]["clips"].as_array().unwrap() {
-            let rows = self
-                .views
-                .discover_all(
-                    &serde_json::from_value(json!({"kind":"arrangement-clip","parent":c["trackRef"]})).unwrap(),
-                    Some(context),
-                    None,
-                )
-                .await?;
-            found.push(rows.into_iter().map(Value::Object).find(|r| {
-                !before.contains(&r["objectIdentity"])
-                    && is_non_empty_string(&r["objectIdentity"], 256)
-                    && (number(&r["start"]) - number(&c["start"])).abs() < 1e-6
-                    && (number(&r["length"]) - number(&c["length"])).abs() < 1e-6
-                    && c.get("name").is_none_or(|n| r.get("name") == Some(n))
-            }));
+            let rows = self.midi_track_clips(&mut by_track, &c["trackRef"], context).await?;
+            found.push(
+                rows.iter()
+                    .find(|r| {
+                        is_non_empty_string(&r["objectIdentity"], 256)
+                            && !before.contains(r["objectIdentity"].as_str().unwrap())
+                            && (number(&r["start"]) - number(&c["start"])).abs() < 1e-6
+                            && (number(&r["length"]) - number(&c["length"])).abs() < 1e-6
+                            && c.get("name").is_none_or(|n| r.get("name") == Some(n))
+                    })
+                    .cloned(),
+            );
         }
         Ok(found)
     }
@@ -197,19 +221,12 @@ impl McpHost {
     async fn arrangement_midi_seen(&self, t: &Value, context: &LiveOperationContext) -> Result<String, LiveError> {
         let before = t["prior"]["clipIdentities"].as_array().cloned().unwrap_or_default();
         let mut said = vec![];
+        let mut by_track = HashMap::new();
         for c in t["payload"]["clips"].as_array().unwrap() {
             let (start, end) = (number(&c["start"]), number(&c["start"]) + number(&c["length"]));
-            let rows = self
-                .views
-                .discover_all(
-                    &serde_json::from_value(json!({"kind":"arrangement-clip","parent":c["trackRef"]})).unwrap(),
-                    Some(context),
-                    None,
-                )
-                .await?;
+            let rows = self.midi_track_clips(&mut by_track, &c["trackRef"], context).await?;
             let new: Vec<_> = rows
-                .into_iter()
-                .map(Value::Object)
+                .iter()
                 .filter(|r| {
                     !before.contains(&r["objectIdentity"])
                         && number(&r["start"]) < end

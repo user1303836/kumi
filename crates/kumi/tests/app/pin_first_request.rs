@@ -577,16 +577,20 @@ local_test!(a_script_naming_a_track_as_the_model_read_it_reaches_live_with_the_t
 // A read that fails in Live drops the refs the turn has read, the script's own among them: a script that skips the
 // failure ends there and says so, where it would otherwise answer with what it had as if that were all.
 local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_answer_goes_back, {
-    let code = "const tracks = live_discover({kind: \"track\"}).live.items;\n\
-                return tracks.filter(track => track.mediaKind === \"midi\").map(track => track.ref);";
+    let code = "const [tracks, selection] = live_discover([{kind:'track'}, {kind:'selection'}]);\n\
+                return [tracks.live.items.filter(track => track.mediaKind === 'midi').map(track => track.ref), selection.live.kind];";
     // (The fixture's Live has no answer for its Browser's roots: that read fails.)
     let skipping = "const tracks = live_discover({kind: \"track\"}).live.items;\n\
                     const roots = [];\n\
                     for (const track of tracks) { try { roots.push(live_browser_roots({})); } catch (error) {} }\n\
                     return {tracks: tracks.length, roots: roots.length};";
+    // The track read would succeed on its own. The fixture has no scene reply, so the script must
+    // stop even if it catches the error. The failed group must not return a partial track list.
+    let missing = "try { return live_discover([{kind:'scene'}, {kind:'track'}]); } catch (error) {} return 'partial';";
     let script: Script = Rc::new(move |n| match n {
         1 => call("read_with_code", json!({"code": code})),
         2 => call("read_with_code", json!({"code": skipping})),
+        3 => call("read_with_code", json!({"code": missing})),
         _ => answer("Done."),
     });
     let run = run(FULL, script).await;
@@ -594,11 +598,32 @@ local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_
     let sent = serde_json::to_value(&requests[1].messages).unwrap();
     let result = &sent.as_array().unwrap().last().unwrap()["content"][0];
     assert_eq!(result["toolName"], "read_with_code", "{sent}");
-    assert_eq!(result["output"], json!({"type": "text", "value": "{\"result\":[\"track:1\",\"track:3\"],\"calls\":1}"}), "{sent}");
+    assert_eq!(
+        result["output"],
+        json!({"type": "text", "value": "{\"result\":[[\"track:1\",\"track:3\"],\"selection\"],\"calls\":2}"}),
+        "{sent}"
+    );
+    CALLED.with(|calls| {
+        let calls = calls.borrow();
+        assert!(
+            calls.windows(3).any(|window| {
+                window[0].0 == "live_discover"
+                    && window[0].1["kind"] == "track"
+                    && window[1].0 == "live_discover"
+                    && window[1].1["kind"] == "selection"
+                    && window[2].0 == "live_status"
+            }),
+            "the independent reads should share one final epoch check"
+        );
+    });
     let sent = serde_json::to_value(&requests[2].messages).unwrap();
     let result = &sent.as_array().unwrap().last().unwrap()["content"][0];
     let said = result["output"]["value"].as_str().unwrap_or_default();
     assert!(said.contains("live_browser_roots: ") && said.contains("drops the refs"), "{sent}");
     let asked = CALLED.with(|called| called.borrow().iter().filter(|(name, _)| name == "live_browser_roots").count());
     assert_eq!(asked, 1, "the script read on after Live dropped its refs");
+    let sent = serde_json::to_value(&requests[3].messages).unwrap();
+    let result = &sent.as_array().unwrap().last().unwrap()["content"][0];
+    let said = result["output"]["value"].as_str().unwrap_or_default();
+    assert!(said.contains("live_discover: ") && said.contains("drops the refs"), "{said}");
 });

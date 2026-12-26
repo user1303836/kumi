@@ -491,6 +491,15 @@ struct LiveTool {
 const AWAY_FROM_LIVE: &[&str] = &["find_sounds"];
 
 #[async_trait(?Send)]
+impl BatchReader for LiveTool {
+    async fn read_batch(&self, inputs: Vec<JsonObject>, signal: Signal) -> Result<ToolResult, RuntimeError> {
+        // A batch holds Live just once. A competing tool or a render cannot interleave its changes.
+        let _live = self.owner.rendering.hold(&signal).await?;
+        Ok(self.owner.connection.discover_many(inputs, signal).await)
+    }
+}
+
+#[async_trait(?Send)]
 impl KernelTool for LiveTool {
     fn name(&self) -> &str {
         &self.name
@@ -507,6 +516,9 @@ impl KernelTool for LiveTool {
     /// Live's reads: its notes, and the reads its bridge offers a model.
     fn only_reads(&self) -> bool {
         self.reach() == Reach::DawRead
+    }
+    fn batch_reader(&self) -> Option<&dyn BatchReader> {
+        (self.name == "live_discover").then_some(self)
     }
     /// A read that Live refuses, one too large, or a change to the Set drops the refs and cursors the turn has read.
     fn dropped(&self) -> u64 {

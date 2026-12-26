@@ -21,6 +21,7 @@ use std::{cell::RefCell, rc::Rc};
 /// clips on track 1 (at bar 9; split; looped; looped on a bridge without start markers), with their notes.
 struct Live {
     calls: RefCell<Vec<JsonObject>>,
+    first_listing: RefCell<Option<CallToolResult>>,
 }
 fn reply(kind: &str, items: Value) -> CallToolResult {
     page(kind, items, false)
@@ -44,6 +45,11 @@ impl McpEndpoint for Live {
         self.calls.borrow_mut().push(args.clone());
         let parent = args.get("parent").and_then(Value::as_str).unwrap_or("");
         let pad = |name: &str, note: u8| json!({"name":name,"note":note,"chains":[{"name":name}]});
+        if args["kind"] == "arrangement-clip" {
+            if let Some(listing) = self.first_listing.take() {
+                return Ok(listing);
+            }
+        }
         Ok(match args["kind"].as_str().unwrap() {
             "device" if args.get("filter").is_some() => reply(
                 "device",
@@ -120,7 +126,7 @@ impl McpEndpoint for Live {
     }
 }
 async fn connection() -> (Rc<Live>, Rc<LiveConnection>) {
-    let live = Rc::new(Live { calls: RefCell::new(vec![]) });
+    let live = Rc::new(Live { calls: RefCell::new(vec![]), first_listing: RefCell::new(None) });
     let mut options = ConnectionOptions::new(Rc::new(|_, _| {}));
     let endpoint = live.clone();
     options.connect = Some(Rc::new(move |_| {
@@ -158,11 +164,15 @@ async fn notation_becomes_the_notes_live_takes() {
             assert_eq!((written["start"].clone(), written["length"].clone()), (json!(32.0), json!(8.0)));
             assert_eq!(written["notes"], json!([{"pitch":48,"start":2.0,"duration":4.0,"velocity":100}]));
             // Several clips, and drums named by the track's pads.
-            let input =
-                object(json!({"clips":[{"trackRef":"7:track:0","start":0,"length":4,"notation":"kick x... *4\nsnare ....x... *2"}]}));
+            let input = object(json!({"clips":[
+                {"trackRef":"7:track:0","start":0,"length":4,"notation":"kick x... *4\nsnare ....x... *2"},
+                {"trackRef":"7:track:0","start":4,"length":4,"notation":"snare x... *4"}
+            ]}));
             let written = expand("write_arrangement_clip", input, &connection, Some(120.), &signal).await.unwrap().input;
             let pitches: Vec<_> = written["clips"][0]["notes"].as_array().unwrap().iter().map(|n| n["pitch"].as_u64().unwrap()).collect();
             assert_eq!(pitches, [36, 36, 38, 36, 36, 38]);
+            assert_eq!(written["clips"][1]["notes"][0]["pitch"], 38);
+            assert_eq!(live.calls.borrow().len(), 2, "one device list and one pad list for both clips");
         })
         .await;
 }
@@ -287,10 +297,14 @@ fn heard(clip: &Value, origin: f64) -> Vec<(u8, f64, f64)> {
 async fn an_arrangement_clip_prints_what_it_plays_where_it_plays_it() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_, connection) = connection().await;
+            let (live, connection) = connection().await;
             let refs = ["7:arrangement_clip:1:1", "7:arrangement_clip:1:2", "7:arrangement_clip:1:3", "7:arrangement_clip:1:4"];
             let read = read_notes(&object(json!({"clipRefs": refs})), &connection, Some(120.), Signal::new()).await;
             let clips: Value = serde_json::from_str(&read.text).unwrap();
+            let count = |kind: &str| live.calls.borrow().iter().filter(|args| args["kind"] == kind).count();
+            assert_eq!(count("arrangement-clip"), 1);
+            assert_eq!(count("device"), 1);
+            assert_eq!(count("note"), refs.len());
             // A split clip: its window, from its start marker; a note past its end is cut there, and the notes outside
             // the window are counted, not shown.
             let split = &clips["clips"][0];
@@ -323,10 +337,29 @@ async fn an_arrangement_clip_prints_what_it_plays_where_it_plays_it() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_incomplete_or_stale_track_read_doesnt_hide_the_next_clip() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (live, connection) = connection().await;
+            let refs = ["7:arrangement_clip:1:1", "7:arrangement_clip:1:2"];
+            let mut stale = reply("arrangement-clip", json!([]));
+            stale.structured_content.as_mut().unwrap()["epoch"] = json!(8);
+            for first in [page("arrangement-clip", json!([]), true), stale] {
+                live.first_listing.replace(Some(first));
+                let read = read_notes(&object(json!({"clipRefs": refs})), &connection, None, Signal::new()).await;
+                let clips: Value = serde_json::from_str(&read.text).unwrap();
+                assert!(clips["clips"][0]["error"].is_string());
+                assert_eq!(clips["clips"][1]["name"], "Loop");
+            }
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn read_notes_says_what_it_leaves_out() {
     tokio::task::LocalSet::new()
         .run_until(async {
-            let (_, connection) = connection().await;
+            let (live, connection) = connection().await;
             // A clip read in part isn't exact, and says so.
             let read = read_notes(&object(json!({"clipRef":"7:clip:0:1"})), &connection, None, Signal::new()).await;
             let clips: Value = serde_json::from_str(&read.text).unwrap();
@@ -337,6 +370,7 @@ async fn read_notes_says_what_it_leaves_out() {
             let clips: Value = serde_json::from_str(&read.text).unwrap();
             assert_eq!(clips["clips"].as_array().unwrap().len(), 16);
             assert_eq!(clips["more"], json!("16 clips at a time: ask again for the other 1"));
+            assert_eq!(live.calls.borrow().iter().filter(|args| args["kind"] == "device").count(), 4, "one rack and pad read per call");
         })
         .await;
 }
