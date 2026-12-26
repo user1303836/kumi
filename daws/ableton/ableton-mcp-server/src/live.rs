@@ -2812,12 +2812,7 @@ impl LiveViews {
                     scenes: scene.map(|from| LiveSnapshotWindow { from, count: 1 }),
                     ..LiveSnapshotRequest::of_parts(parts.to_vec())
                 };
-                let snapshot = self.read(&*(self.adapter)(), context, request).await?;
-                // A read budget can cut off a track window. A missing window on
-                // older scripts means the whole snapshot, which works as is.
-                if snapshot.window.as_ref().and_then(|w| w.tracks).is_none_or(|window| window.count > 0) {
-                    return Ok(snapshot);
-                }
+                return self.read(&*(self.adapter)(), context, request).await;
             }
         }
         self.view_for(context, refs, Some(parts), &[]).await

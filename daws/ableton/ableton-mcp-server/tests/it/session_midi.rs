@@ -70,6 +70,7 @@ fn synchronous_undo_refusal_keeps_applied_authority_for_a_later_check() {
 struct Faults {
     report_slot: Cell<bool>,
     replace_after_read: Cell<bool>,
+    edit_after_incomplete_read: Cell<bool>,
     snapshots: RefCell<Vec<LiveSnapshotRequest>>,
     lose_delete: Cell<bool>,
     fail_read: Cell<bool>,
@@ -127,6 +128,13 @@ impl AsyncLiveAdapter for Adapter {
             let clip = state["tracks"][0]["clips"].as_array_mut().unwrap().iter_mut().find(|c| c["ref"] == r.as_str()).unwrap();
             clip["objectIdentity"] = json!("producer:replacement");
         }
+        if self.faults.edit_after_incomplete_read.replace(false) {
+            use ableton_mcp_server::protocol::registry::{canonical_json, sha256_hex, UNBOUNDED_CANONICAL_LIMITS};
+            let mut state = self.sim.state.borrow_mut();
+            let clip = state["tracks"][0]["clips"].as_array_mut().unwrap().iter_mut().find(|c| c["ref"] == r.as_str()).unwrap();
+            clip["notes"] = json!([request()["notes"][0]]);
+            clip["notesRevision"] = sha256_hex(&canonical_json(&clip["notes"], &UNBOUNDED_CANONICAL_LIMITS).unwrap()).into();
+        }
         Ok(observed)
     }
     async fn invoke_async(&self, i: &LiveInvocation, _: Option<&LiveOperationContext>) -> Result<Value, LiveError> {
@@ -149,6 +157,9 @@ impl AsyncLiveAdapter for Adapter {
             let mut state = self.sim.state.borrow_mut();
             let clip = state["tracks"][0]["clips"].as_array_mut().unwrap().iter_mut().find(|c| c["ref"] == result["ref"]).unwrap();
             clip["parentRef"] = i.args["expectedSlotRef"].clone();
+            if self.faults.edit_after_incomplete_read.get() {
+                clip.as_object_mut().unwrap().remove("notesRevision");
+            }
             result["createdFingerprint"] =
                 sha256_hex(&canonical_json(&without_playback_state(clip), &UNBOUNDED_CANONICAL_LIMITS).unwrap()).into();
         }
@@ -244,6 +255,22 @@ async fn a_replacement_between_creation_and_note_write_gets_no_notes_and_survive
         assert_eq!(clip["notes"], json!([]));
         assert!(!faults.operations.borrow().iter().any(|op| op == "clip.delete"));
     }
+}
+
+#[tokio::test]
+async fn a_missing_creation_revision_cannot_adopt_an_intervening_note_edit() {
+    let (adapter, faults) = adapter();
+    faults.report_slot.set(true);
+    faults.edit_after_incomplete_read.set(true);
+    let manager = SessionMidiTransactionManager::new(adapter.clone(), None);
+    let preview = manager.preview_async(&mut request()).await.unwrap();
+    let id = preview["transactionId"].as_str().unwrap();
+    let error = manager.apply_async(id, &json!("apply"), "apply", None).await.unwrap_err();
+    assert!(error.message().contains("empty MIDI note revision"), "{error}");
+    assert_eq!(*faults.operations.borrow(), ["clip.create"]);
+    let state = adapter.sim.state.borrow();
+    let clip = state["tracks"][0]["clips"].as_array().unwrap().iter().find(|c| c["name"] == "Bounded Beat").unwrap();
+    assert_eq!(clip["notes"], json!([request()["notes"][0]]));
 }
 
 #[tokio::test]

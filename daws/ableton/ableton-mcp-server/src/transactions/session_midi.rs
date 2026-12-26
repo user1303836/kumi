@@ -708,8 +708,11 @@ impl SessionMidiTransactionManager {
                     record.put("appliedNotesRevision", creation["notesRevision"].clone());
                 } else {
                     let authority = self.created_authority(&record, &creation, context, reconciliation).await?;
-                    if !authority.notes_revision.is_string() {
-                        return Err(fail("MIDI clip notes revision is unavailable"));
+                    // Live fingerprints the canonical note list. An older adapter may
+                    // supply the revision only in the subsequent snapshot. Never
+                    // acknowledge a producer's intervening edit as our starting point.
+                    if authority.notes_revision != hash(&json!([]))? {
+                        return Err(fail("Live did not confirm the empty MIDI note revision before writing"));
                     }
                     record.put(
                         "noteArgs",

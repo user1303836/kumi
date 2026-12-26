@@ -9,7 +9,6 @@ struct Recording {
     requests: RefCell<Vec<LiveSnapshotRequest>>,
     ignore: Cell<bool>,
     whole_pages: Cell<bool>,
-    cut_window: Cell<bool>,
     move_after_focus: Cell<bool>,
     discoveries: RefCell<Vec<LiveDiscoveryResult>>,
 }
@@ -36,7 +35,6 @@ impl Recording {
             requests: RefCell::new(vec![]),
             ignore: Cell::new(false),
             whole_pages: Cell::new(false),
-            cut_window: Cell::new(false),
             move_after_focus: Cell::new(false),
             discoveries: RefCell::new(vec![]),
         })
@@ -61,12 +59,10 @@ impl Recording {
         }
         if let Some(window) = request.scenes {
             result.scenes = Some(result.scenes().iter().skip(window.from).take(window.count).cloned().collect());
+        } else if request.parts.as_ref().is_some_and(|parts| !parts.contains(&LiveSnapshotPart::Scenes)) {
+            result.scenes = None;
         }
         result.window = Some(request.clone());
-        if request.tracks.is_some() && self.cut_window.replace(false) {
-            result.window.as_mut().unwrap().tracks.as_mut().unwrap().count = 0;
-            result.tracks_mut().clear();
-        }
         if self.move_after_focus.replace(false) && request.focus.is_some() {
             let mut state = self.state.borrow_mut();
             let last = state.tracks_mut().pop().unwrap();
@@ -198,7 +194,7 @@ async fn views_read_the_tracks_an_operation_names_whole_find_references_and_page
     assert_eq!(*adapter.requests.borrow(), vec![LiveSnapshotRequest::focused(vec![19])]);
 }
 #[tokio::test]
-async fn a_session_slot_needs_just_its_track_and_scene_and_a_cut_read_does_not_lose_its_owner() {
+async fn a_session_slot_needs_just_its_track_and_scene_and_a_missing_owner_stays_missing() {
     let adapter = Recording::new(20);
     let views = views(&adapter);
     {
@@ -211,11 +207,15 @@ async fn a_session_slot_needs_just_its_track_and_scene_and_a_cut_read_does_not_l
     assert_eq!(slot.tracks(), &adapter.state.borrow().tracks()[17..18]);
     assert_eq!(slot.scenes(), &adapter.state.borrow().scenes()[5..6]);
     assert_eq!(views.track_count.get(), 20);
+    check_snapshot_answer(slot, &adapter.requests.borrow()[0]).unwrap();
 
     let device = [json!("1:device:17:0"), json!("1:track:17"), Value::Null];
-    adapter.cut_window.set(true);
-    let retried = views.target_rows(None, &device, None).await.unwrap();
-    assert_eq!(retried.tracks().iter().filter(|t| !t.is_light()).collect::<Vec<_>>(), vec![&adapter.state.borrow().tracks()[17]]);
+    let owner = views.target_rows(None, &device, None).await.unwrap();
+    assert_eq!(owner.tracks(), &adapter.state.borrow().tracks()[17..18]);
+    check_snapshot_answer(owner, &adapter.requests.borrow()[1]).unwrap();
+    let missing = views.target_rows(None, &[json!("1:track:20")], None).await.unwrap();
+    assert!(missing.tracks().is_empty());
+    check_snapshot_answer(missing, &adapter.requests.borrow()[2]).unwrap();
     let two = views.target_rows(None, &[json!("1:track:17"), json!("1:device:3:0")], None).await.unwrap();
     assert!(!two.tracks()[3].is_light() && !two.tracks()[17].is_light());
     adapter.ignore.set(true);
