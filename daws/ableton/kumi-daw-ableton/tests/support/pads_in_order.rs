@@ -34,6 +34,7 @@ const SINCE: &[(&str, &str)] = &[
     (r#"e.g. {"sample": ["…/Kick.wav", "…/Snare.wav", "…/Hat.wav"]},"#, r#"e.g. {"note": [36, 37, 38, 39]},"#),
     // (make_changes' line for it, the fields it takes: a note may be left out)
     ("in a new Simpler on… (deviceRef, sample, note?, instrument?)", "in a new Simpler on… (deviceRef, note, sample, instrument?)"),
+    ("Inspect clips with {} or arrange them with sections. ", ""),
     // The model can use known stock IDs directly and group a device's settings by name.
     (r#"For known stock devices use the exact itemId directly. Live verifies it before loading. For other items or an unknown or refused ID, use live_browser_search and take the exact isDevice true id including any #2 suffix. Stock IDs include"#, r#"Use the exact id of an isDevice true result from live_browser_search as itemId (keep any #2 suffix), such as"#),
     (r#""instruments/Operator", "instruments/Wavetable", "audio_effects/EQ Eight", "audio_effects/Auto Filter", "audio_effects/Saturator", "audio_effects/Reverb""#, r#""instruments/Operator", "audio_effects/Reverb""#),

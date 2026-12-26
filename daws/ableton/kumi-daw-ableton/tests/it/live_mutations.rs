@@ -361,7 +361,12 @@ async fn replay() {
                 let changed = said["changes"].as_array().is_some_and(|changes| !changes.is_empty());
                 assert_eq!(said["save"].is_string(), changed, "{label}: {text}");
             }
-            eq(&value, &case["results"][index]["value"], &label);
+            // Since #1352 an explicit null list is a type error, distinct from zero steps.
+            if case["label"] == "plan-input" && operation["input"].get("steps") == Some(&Value::Null) {
+                assert_eq!(value, json!({"isError":true,"text":"`steps` must be a list."}), "{label}");
+            } else {
+                eq(&value, &case["results"][index]["value"], &label);
+            }
             eq(&state, &case["results"][index]["state"], &format!("{label} state"));
         }
         let label = format!("{} case {case_index}", case["label"]);
