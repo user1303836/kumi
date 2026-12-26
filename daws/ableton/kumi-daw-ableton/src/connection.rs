@@ -1202,7 +1202,13 @@ impl LiveConnection {
                 self.register_rows(kind, &object_rows(&views::rows(&page))?, &page_args, next_cursor(&page).as_deref())?;
                 Ok(page)
             })();
-            let Ok(page) = page else { break };
+            let page = match page {
+                Ok(page) => page,
+                // Registration can reject a later row after registering earlier ones. A group
+                // must not keep those refs and present a successful partial result.
+                Err(error) if seen.is_some() => return Err(error),
+                Err(_) => break,
+            };
             items.extend(views::rows(&page));
             next = next_cursor(&page);
             pages += 1;

@@ -64,11 +64,24 @@ impl McpEndpoint for Bridge {
         CALLED.with(|called| called.borrow_mut().push((name.to_owned(), Value::Object(args.clone()))));
         let key = format!("{name}:{}", args.get("kind").and_then(Value::as_str).unwrap_or(""));
         let mut reply = self.replies.get(&key).cloned().ok_or_else(|| RuntimeError::plain(format!("no reply for {key}")))?;
-        if key == "live_discover:track" && REPLACE_NEXT_TRACK.with(|flag| flag.replace(false)) {
-            // The same position and epoch. The second listing will see the original track again.
-            let track = &mut reply["structuredContent"]["items"][0];
-            track["objectIdentity"] = json!("live:replacement");
-            track["name"] = json!("Replacement");
+        if key == "live_discover:track" {
+            if args.get("cursor").and_then(Value::as_str) == Some("bad-page") {
+                reply["structuredContent"]["items"] = Value::Null;
+            } else {
+                match NEXT_TRACK_READ.with(Cell::take) {
+                    Some(TrackRead::Replaced) => {
+                        // The same position and epoch. The second listing will see the original track again.
+                        let track = &mut reply["structuredContent"]["items"][0];
+                        track["objectIdentity"] = json!("live:replacement");
+                        track["name"] = json!("Replacement");
+                    }
+                    Some(TrackRead::BadContinuation) => {
+                        reply["structuredContent"]["truncated"] = json!(true);
+                        reply["structuredContent"]["nextCursor"] = json!("bad-page");
+                    }
+                    None => return Ok(serde_json::from_value(reply).unwrap()),
+                }
+            }
             reply["content"][0]["text"] = json!(reply["structuredContent"].to_string());
         }
         Ok(serde_json::from_value(reply).unwrap())
@@ -87,10 +100,14 @@ impl McpEndpoint for Bridge {
     }
 }
 
+enum TrackRead {
+    Replaced,
+    BadContinuation,
+}
 thread_local! {
     /// What the bridge was asked, each tool and its arguments.
     static CALLED: RefCell<Vec<(String, Value)>> = const { RefCell::new(Vec::new()) };
-    static REPLACE_NEXT_TRACK: Cell<bool> = const { Cell::new(false) };
+    static NEXT_TRACK_READ: Cell<Option<TrackRead>> = const { Cell::new(None) };
 }
 
 /// Which public-tools case the bridge plays.
@@ -601,8 +618,12 @@ local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_
         2 => call("read_with_code", json!({"code": skipping})),
         3 => call("read_with_code", json!({"code": missing})),
         4 => {
-            REPLACE_NEXT_TRACK.with(|flag| flag.set(true));
+            NEXT_TRACK_READ.with(|next| next.set(Some(TrackRead::Replaced)));
             call("read_with_code", json!({"code": moved}))
+        }
+        5 => {
+            NEXT_TRACK_READ.with(|next| next.set(Some(TrackRead::BadContinuation)));
+            call("read_with_code", json!({"code": code}))
         }
         _ => answer("Done."),
     });
@@ -643,4 +664,8 @@ local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_
     let result = &sent.as_array().unwrap().last().unwrap()["content"][0];
     let said = result["output"]["value"].as_str().unwrap_or_default();
     assert!(said.contains("same position") && said.contains("drops the refs"), "{said}");
+    let sent = serde_json::to_value(&requests[5].messages).unwrap();
+    let result = &sent.as_array().unwrap().last().unwrap()["content"][0];
+    let said = result["output"]["value"].as_str().unwrap_or_default();
+    assert!(said.contains("Malformed discovery") && said.contains("drops the refs"), "{said}");
 });
