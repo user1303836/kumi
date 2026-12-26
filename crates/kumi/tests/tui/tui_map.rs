@@ -464,6 +464,7 @@ case!(space_plays_the_point_chosen_and_again_stops_it, async {
     h.wait_for("Sounds 12").await;
     h.type_text(" ").await;
     h.wait_for("▶ playing").await;
+    given(&started, 1).await;
     // Half a second of it (or its whole length, shorter), in both channels.
     let length = started.borrow()[0];
     assert!(length > 0 && length <= 48_000, "{length}");

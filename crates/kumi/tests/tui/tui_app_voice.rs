@@ -52,24 +52,25 @@ case!(held_protocol_and_legacy_repeats, async {
     h.type_text(PRESS).await;
     h.type_text(&format!("{REPEAT}{REPEAT}")).await;
     h.has("let go to stop · esc to cancel");
-    delay(400).await;
+    // Eight microphone samples carry the take past the short-tap cutoff. Legacy terminals
+    // date the release from the last repeat, so the take must be long enough before that key.
+    h.wait_for("▇▇▇▇▇▇▇▇").await;
     h.type_text(RELEASE).await;
+    h.wait_for("make the bass darker").await;
     assert_eq!(*v.calls.borrow(), ["listen", "stop", "write "]);
-    h.has("make the bass darker");
     h.close().await;
     let v = voice::Control::new("make the bass darker");
     let h = talking(v.clone());
     h.start().await;
     h.type_text("\x14").await;
-    delay(300).await;
+    h.wait_for("▇▇▇▇▇▇▇▇").await;
     for _ in 0..6 {
         h.type_text("\x14").await;
     }
     h.has("let go to stop");
     assert_eq!(*v.calls.borrow(), ["listen"]);
-    delay(450).await;
+    h.wait_for("make the bass darker").await;
     assert_eq!(*v.calls.borrow(), ["listen", "stop", "write "]);
-    h.has("make the bass darker");
     h.type_text("\x15\x14").await;
     h.type_text("\x14").await;
     delay(450).await;
