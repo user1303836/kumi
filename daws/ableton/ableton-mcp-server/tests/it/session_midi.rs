@@ -68,6 +68,9 @@ fn synchronous_undo_refusal_keeps_applied_authority_for_a_later_check() {
 }
 #[derive(Default)]
 struct Faults {
+    report_slot: Cell<bool>,
+    replace_after_read: Cell<bool>,
+    snapshots: RefCell<Vec<LiveSnapshotRequest>>,
     lose_delete: Cell<bool>,
     fail_read: Cell<bool>,
     lose_notes: Cell<bool>,
@@ -103,8 +106,13 @@ impl LiveAdapter for Adapter {
 }
 #[async_trait::async_trait(?Send)]
 impl AsyncLiveAdapter for Adapter {
-    async fn snapshot_async(&self, _: Option<&LiveOperationContext>, _: Option<&LiveSnapshotRequest>) -> Result<LiveSnapshot, LiveError> {
-        self.sim.snapshot()
+    async fn snapshot_async(
+        &self,
+        _: Option<&LiveOperationContext>,
+        request: Option<&LiveSnapshotRequest>,
+    ) -> Result<LiveSnapshot, LiveError> {
+        self.faults.snapshots.borrow_mut().push(request.cloned().unwrap_or_default());
+        self.sim.snapshot_view(request)
     }
     async fn discover_async(&self, _: &LiveDiscoveryRequest, _: Option<&LiveOperationContext>) -> Result<LiveDiscoveryResult, LiveError> {
         Err(LiveError::error("not used by this test adapter"))
@@ -113,7 +121,13 @@ impl AsyncLiveAdapter for Adapter {
         if self.faults.fail_read.replace(false) {
             return Err(LiveError::error("remote adapter request timed out"));
         }
-        self.sim.get(r)
+        let observed = self.sim.get(r)?;
+        if self.faults.replace_after_read.replace(false) {
+            let mut state = self.sim.state.borrow_mut();
+            let clip = state["tracks"][0]["clips"].as_array_mut().unwrap().iter_mut().find(|c| c["ref"] == r.as_str()).unwrap();
+            clip["objectIdentity"] = json!("producer:replacement");
+        }
+        Ok(observed)
     }
     async fn invoke_async(&self, i: &LiveInvocation, _: Option<&LiveOperationContext>) -> Result<Value, LiveError> {
         self.faults.operations.borrow_mut().push(i.operation.clone());
@@ -129,6 +143,15 @@ impl AsyncLiveAdapter for Adapter {
             }
         }
         let mut result = self.sim.invoke(&invocation)?;
+        if i.operation == "clip.create" && self.faults.report_slot.get() {
+            // Live's exact clip row includes its slot, which the simulator normally omits.
+            use ableton_mcp_server::protocol::registry::{canonical_json, sha256_hex, UNBOUNDED_CANONICAL_LIMITS};
+            let mut state = self.sim.state.borrow_mut();
+            let clip = state["tracks"][0]["clips"].as_array_mut().unwrap().iter_mut().find(|c| c["ref"] == result["ref"]).unwrap();
+            clip["parentRef"] = i.args["expectedSlotRef"].clone();
+            result["createdFingerprint"] =
+                sha256_hex(&canonical_json(&without_playback_state(clip), &UNBOUNDED_CANONICAL_LIMITS).unwrap()).into();
+        }
         if i.operation == "clip.create" && self.faults.cache_create.get() {
             self.faults.cache.borrow_mut().insert(i.operation.clone(), result.clone());
         }
@@ -165,12 +188,15 @@ fn context(id: &str, key: &str) -> LiveOperationContext {
 #[tokio::test]
 async fn asynchronous_lifecycle_uses_batch_notes_and_windowed_pagination() {
     let (adapter, faults) = adapter();
+    faults.report_slot.set(true);
     let manager = SessionMidiTransactionManager::new(adapter.clone(), None);
     let preview = manager.preview_async(&mut request()).await.unwrap();
     let id = preview["transactionId"].as_str().unwrap();
     assert_eq!(manager.apply_async(id, &json!("apply"), "async-apply", None).await.unwrap()["state"], "applied");
     assert_eq!(manager.apply_async(id, &json!("apply"), "async-apply", None).await.unwrap()["idempotent"], true);
     assert_eq!(*faults.operations.borrow(), vec!["clip.create", "note.add-batch"]);
+    // Only preview and the pre-write check read the track. Exact clip reads cover both later checks.
+    assert_eq!(faults.snapshots.borrow().len(), 2);
     let page = discover_session_async(adapter.clone(), "note", 1.0, None).await.unwrap();
     assert_eq!(page["truncated"], true);
     assert_eq!(
@@ -180,6 +206,60 @@ async fn asynchronous_lifecycle_uses_batch_notes_and_windowed_pagination() {
     assert_eq!(manager.undo_async(id, &json!("undo"), "undo", None).await.unwrap()["state"], "undone");
     assert_eq!(manager.undo_async(id, &json!("undo"), "undo", None).await.unwrap()["idempotent"], true);
 }
+#[tokio::test]
+async fn a_single_track_and_scene_still_fence_a_replaced_scene() {
+    let (adapter, faults) = adapter();
+    let manager = SessionMidiTransactionManager::new(adapter.clone(), None);
+    let mut input = request();
+    input["trackRef"] = json!("1:track:0");
+    adapter.sim.state.borrow_mut()["tracks"][0]["ref"] = input["trackRef"].clone();
+    let preview = manager.preview_async(&mut input).await.unwrap();
+    let id = preview["transactionId"].as_str().unwrap();
+    adapter.sim.state.borrow_mut()["scenes"][1]["objectIdentity"] = json!("producer:scene");
+    let error = manager.apply_async(id, &json!("apply"), "apply", None).await.unwrap_err();
+    assert!(error.message().contains("changed since preview"), "{error}");
+    assert!(faults.operations.borrow().is_empty());
+    let reads = faults.snapshots.borrow();
+    assert_eq!(reads.len(), 2);
+    for read in reads.iter() {
+        assert_eq!(read.tracks, Some(LiveSnapshotWindow { from: 0, count: 1 }));
+        assert_eq!(read.scenes, Some(LiveSnapshotWindow { from: 1, count: 1 }));
+        assert_eq!(read.parts, Some(vec![LiveSnapshotPart::Tracks, LiveSnapshotPart::Scenes]));
+    }
+}
+
+#[tokio::test]
+async fn a_replacement_between_creation_and_note_write_gets_no_notes_and_survives_cleanup() {
+    for report_slot in [true, false] {
+        let (adapter, faults) = adapter();
+        faults.report_slot.set(report_slot);
+        faults.replace_after_read.set(true);
+        let manager = SessionMidiTransactionManager::new(adapter.clone(), None);
+        let preview = manager.preview_async(&mut request()).await.unwrap();
+        let id = preview["transactionId"].as_str().unwrap();
+        let error = manager.apply_async(id, &json!("apply"), "apply", None).await.unwrap_err();
+        assert!(error.message().contains("compensation failed"), "{error}");
+        let state = adapter.sim.state.borrow();
+        let clip = state["tracks"][0]["clips"].as_array().unwrap().iter().find(|c| c["objectIdentity"] == "producer:replacement").unwrap();
+        assert_eq!(clip["notes"], json!([]));
+        assert!(!faults.operations.borrow().iter().any(|op| op == "clip.delete"));
+    }
+}
+
+#[tokio::test]
+async fn undo_keeps_the_original_slot_identity_when_the_clip_still_looks_the_same() {
+    let (adapter, faults) = adapter();
+    faults.report_slot.set(true);
+    let manager = SessionMidiTransactionManager::new(adapter.clone(), None);
+    let preview = manager.preview_async(&mut request()).await.unwrap();
+    let id = preview["transactionId"].as_str().unwrap();
+    let applied = manager.apply_async(id, &json!("apply"), "apply", None).await.unwrap();
+    adapter.sim.state.borrow_mut()["tracks"][0]["clipSlots"][1]["objectIdentity"] = json!("producer:slot");
+    let error = manager.undo_async(id, &json!("undo"), "undo", None).await.unwrap_err();
+    assert!(error.message().contains("deletion refused"), "{error}");
+    assert_eq!(adapter.sim.state.borrow()["tracks"][0]["clipSlots"][1]["clipRef"], applied["clipRef"]);
+}
+
 #[tokio::test]
 async fn lost_deletion_acknowledgement_only_reconciles_with_exact_key() {
     let (adapter, faults) = adapter();

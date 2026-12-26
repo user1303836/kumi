@@ -199,7 +199,7 @@ impl McpHost {
             let item=self.async_adapter().invoke_async(&LiveInvocation::new("browser.inspect",json!({"itemId":p["itemId"]})),Some(&LiveOperationContext::with_deadline(self.deadline(reads::AUDITION_DEADLINE_MS)))).await?;
             if item.is_null(){return Err(LiveError::type_error("Cannot read properties of null (reading 'id')"));}
             if item["id"]!=p["itemId"]||item["isDevice"]!=true||!item["name"].is_string()||!is_non_empty_string(&item["objectIdentity"],256){return Err(LiveError::error("browser item lacks exact track-loadable identity"));}
-            let snapshot=self.views.view_for(None,&[p["chainRef"].clone(),p["trackRef"].clone()],None,&[]).await?;
+            let snapshot=self.views.target_rows(None,&[p["chainRef"].clone(),p["trackRef"].clone()],None).await?;
             let target=p.get("chainRef").map(|v|self.chain_on_track(&snapshot,v.as_str().unwrap())).transpose()?;
             if target.as_ref().is_some_and(|t|p.get("trackRef").is_some_and(|r|r!=&t.track["ref"])){return Err(LiveError::error("browser target chain isn't on that track"));}
             let reference=target.as_ref().map(|t|t.track["ref"].clone()).unwrap_or_else(||p["trackRef"].clone());
@@ -259,7 +259,7 @@ impl McpHost {
             let status=self.require_connected(Some("session.read"))?;if json!(status.epoch)!=t["epoch"]{return Ok(transaction_error(id,"Live connection epoch changed; preview again"));}
             let adapter=self.async_adapter();let context=self.transaction_context(p,signal,reads::AUDITION_DEADLINE_MS);
             if !reconciliation{
-                let snapshot=self.views.view_for(Some(&context),&[t["payload"]["trackRef"].clone(),t["payload"]["chainRef"].clone()],None,&[]).await?;
+                let snapshot=self.views.target_rows(Some(&context),&[t["payload"]["trackRef"].clone(),t["payload"]["chainRef"].clone()],None).await?;
                 let value=serde_json::to_value(&snapshot).unwrap();let track=array(&value["tracks"]).iter().find(|r|r["ref"]==t["payload"]["trackRef"]);
                 let current=track.and_then(|track|{let authority=if let Some(chain)=t["payload"]["chainRef"].as_str(){self.chain_on_track(&snapshot,chain).and_then(|c|self.chain_device_authority(track,&c.chain))}else{self.track_device_authority(track)};authority.ok().map(|a|track_fence(&t["payload"]["trackRef"],&a))});
                 if !track.is_some_and(|r|["regular","group","audio","midi","return","main"].contains(&r["kind"].as_str().unwrap_or("")))||current.as_deref()!=t["fence"].as_str(){return Ok(transaction_error(id,"track identity or devices changed since preview; preview again"));}
@@ -268,7 +268,7 @@ impl McpHost {
             let loaded=adapter.invoke_async(&LiveInvocation::new("browser.load",t["payload"].clone()),Some(&context)).await?;
             if loaded.is_null(){return Err(LiveError::type_error("Cannot read properties of null (reading 'loaded')"));}
             if loaded["loaded"]!=true||!is_non_empty_string(&loaded["deviceRef"],256)||!is_non_empty_string(&loaded["deviceObjectIdentity"],256)||!is_non_empty_string(&loaded["createdFingerprint"],64){return Err(LiveError::error("browser load did not return exact created device identity"));}
-            let snapshot=self.views.view_for(Some(&context),&[loaded["deviceRef"].clone(),t["payload"]["trackRef"].clone(),t["payload"]["chainRef"].clone()],None,&[]).await?;
+            let snapshot=self.views.target_rows(Some(&context),&[loaded["deviceRef"].clone(),t["payload"]["trackRef"].clone(),t["payload"]["chainRef"].clone()],None).await?;
             let reference=loaded["deviceRef"].as_str().unwrap();let created=self.device_row(&snapshot,reference)?;
             if created.device["objectIdentity"]!=loaded["deviceObjectIdentity"]{return Err(LiveError::error("browser-loaded device identity was not confirmed"));}
             if t["payload"]["chainRef"].is_string()&&t["payload"]["chainRef"]!=created.owner_ref{return Err(LiveError::error("browser-loaded device is not in the requested chain"));}
@@ -277,7 +277,7 @@ impl McpHost {
                 let mut previous=fingerprint.clone();let mut settled=false;
                 for _ in 0..12{
                     tokio::time::sleep(Duration::from_millis(250)).await;
-                    let snapshot=self.views.view_for(Some(&context),&[loaded["deviceRef"].clone(),t["payload"]["trackRef"].clone()],None,&[]).await?;let again=self.device_row(&snapshot,reference)?;
+                    let snapshot=self.views.target_rows(Some(&context),&[loaded["deviceRef"].clone(),t["payload"]["trackRef"].clone()],None).await?;let again=self.device_row(&snapshot,reference)?;
                     if again.device["objectIdentity"]!=loaded["deviceObjectIdentity"]{return Err(LiveError::error("browser-loaded device identity was not confirmed"));}
                     fingerprint=arrangement::capture_object_fingerprint(&owned_device_fingerprint_row(&again.device))?;
                     settled=fingerprint==previous;previous=fingerprint.clone();if settled{break;}
