@@ -256,6 +256,21 @@ impl TuiApp {
         } else {
             items.extend(notes(&memory.memory.set));
         }
+        let decisions = memory.decisions;
+        if !decisions.is_empty() {
+            items.push(PickerItem::heading("Producer decisions"));
+            for d in &decisions {
+                let state = if d.stopped {
+                    "stopped"
+                } else if d.global {
+                    "all projects"
+                } else {
+                    "this project"
+                };
+                items.push(item(self.clean(&d.topic, 100), format!("decision:{}", d.key), state));
+            }
+            items.push(item("Why these decisions?", "decisions:why", "Last model attempt"));
+        }
         if !memory.studies.is_empty() {
             items.push(PickerItem::heading("Project studies"));
             for report in &memory.studies {
@@ -345,11 +360,24 @@ impl TuiApp {
             move |app, selected| {
                 let recipes = recipes.clone();
                 let kept = kept.clone();
+                let decisions = decisions.clone();
                 async move {
                     let (kind, id) = selected.value.as_deref().unwrap_or("").split_once(':').unwrap_or(("", ""));
                     if kind == "recipe" {
                         if let Some(recipe) = recipes.iter().find(|r| r.name == id) {
                             app.recipe_actions(recipe.clone());
+                        }
+                        return Ok(());
+                    }
+                    if kind == "decisions" {
+                        let words = app.session().op(op::Decisions { words: "why".into() }).await?;
+                        app.close_panel();
+                        app.notice(&words, NoticeTone::Info);
+                        return Ok(());
+                    }
+                    if kind == "decision" {
+                        if let Some(row) = decisions.iter().find(|row| row.key == id) {
+                            app.decision_actions(row.clone());
                         }
                         return Ok(());
                     }
@@ -663,6 +691,36 @@ impl TuiApp {
             },
         );
         Ok(())
+    }
+    fn decision_actions(&self, row: kumi_agent::core::contracts::DecisionView) {
+        let mut actions = vec![PickerItem::new("Read details", "read")];
+        if !row.stopped {
+            actions.push(PickerItem::new("Edit…", "edit"));
+            actions.push(PickerItem::new("Stop using…", "stop"));
+        }
+        actions.push(PickerItem::new("Undo last change…", "undo"));
+        actions.push(PickerItem::new("Remove all versions…", "remove"));
+        let scope = if row.global { "all projects" } else { "this project" };
+        self.pick(Picker::new(format!("{} · {scope}", self.clean(&row.topic, 60)), actions), move |app, answer| {
+            let row = row.clone();
+            async move {
+                app.close_panel();
+                match answer.value.as_deref() {
+                    Some("read") => {
+                        app.resumed_words(vec![TranscriptLine { role: TranscriptRole::Assistant, text: row.detail, tools: None }]);
+                        app.0.state.borrow_mut().view.follow();
+                    }
+                    Some(action) => {
+                        let cmd = if action == "edit" { row.edit } else { format!("/memory {action} {}", row.key) };
+                        app.0.state.borrow_mut().editor.set(&cmd);
+                        app.notice("Review the decision command and press Enter to apply it.", NoticeTone::Info);
+                    }
+                    None => {}
+                }
+                app.0.scheduler.request();
+                Ok(())
+            }
+        });
     }
     /// A note's words to change (in the box, as /note), its pin, or forgetting it.
     fn note_actions(&self, note: MemoryNote) {
@@ -1261,7 +1319,7 @@ impl TuiApp {
                 app.0.state.borrow_mut().editor.set(&format!("/goal answer: {value}"));
                 app.submit().await
             } else {
-                choose(item).await
+                choose(PickerItem { value: Some(format!("{}{value}", kumi_agent::core::commands::AUTO_ANSWER)), ..item }).await
             };
             choosing.set(false);
             if let Err(error) = chosen {

@@ -11,6 +11,8 @@
 //!   conversation taken up reads them afresh. An answer's words go as one event until something else happens.
 //! - `{"kind":"message","at":…,"message":{…}}`: each model message an answer settled into the conversation, as it went
 //!   in (the checkpoint keeps only what the budget leaves of them).
+//! - `{"kind":"answer-end","at":…,"messages":…,"steers":…,"complete":…}`: an optional study completeness
+//!   check on those messages. Replay and older readers skip this line.
 //! - `{"kind":"saved","at":…,"savedAt":…,"turns":…}`: the checkpoint was kept as of `savedAt`.
 //! - `{"kind":"taken-back","at":…,"to":…}`: the producer took requests back, the one asked at `to` and each after it. Their
 //!   lines stay for what happened; the conversation from here leaves them out.
@@ -130,6 +132,126 @@ fn line_in(line: &[u8]) -> Option<LogLine> {
         Ok(LogLine::Header(_)) | Err(_) => None,
         Ok(line) => Some(line),
     }
+}
+
+#[derive(Serialize, Deserialize)]
+enum AnswerKind {
+    #[serde(rename = "answer-end")]
+    End,
+}
+
+#[derive(Serialize, Deserialize)]
+struct AnswerEnd {
+    kind: AnswerKind,
+    at: i64,
+    messages: usize,
+    steers: usize,
+    complete: bool,
+}
+
+/// The log used for /study keep must cover each whole request. Replay can tolerate a torn
+/// line, a dropped prefix or a trailing question with no answer. A study cannot.
+pub(super) fn study_lines(bytes: &[u8], id: &str, turns: u32) -> Option<(Vec<TranscriptLine>, bool)> {
+    use super::contracts::StopReason;
+
+    #[derive(Default)]
+    struct Exchange {
+        at: i64,
+        request: String,
+        messages: Vec<Value>,
+        steers: Vec<String>,
+        complete: Option<bool>,
+        end: Option<AnswerEnd>,
+    }
+    let (header, after) = header_of(bytes)?;
+    if !bytes.ends_with(b"\n") || header.id != id || header.before != 0 || turns == 0 {
+        return None;
+    }
+    let mut exchanges = Vec::<Exchange>::new();
+    let mut saved = false;
+    for line in after.split_inclusive(|b| *b == b'\n') {
+        match line_in(line) {
+            Some(LogLine::Request(request)) => {
+                exchanges.push(Exchange { at: request.at, request: request.text, ..Default::default() });
+                saved = false;
+            }
+            Some(LogLine::Message { message, .. }) => {
+                let exchange = exchanges.last_mut()?;
+                if exchange.end.is_some() || exchange.complete.is_some() {
+                    return None;
+                }
+                exchange.messages.push(message);
+                saved = false;
+            }
+            Some(LogLine::Event { event: SessionEvent::Kernel(KernelEvent::Steer { text }), .. }) => {
+                exchanges.last_mut()?.steers.push(text);
+                saved = false;
+            }
+            Some(LogLine::Event { event: SessionEvent::TurnComplete { result, .. }, .. }) => {
+                let exchange = exchanges.last_mut()?;
+                if exchange.complete.replace(result.stop_reason == StopReason::Completed).is_some() {
+                    return None;
+                }
+                saved = false;
+            }
+            Some(LogLine::Saved { turns: count, .. }) => saved = count == turns,
+            Some(LogLine::TakenBack { to, .. }) => {
+                let mut positions = exchanges.iter().enumerate().filter(|(_, e)| e.at == to);
+                let (at, _) = positions.next()?;
+                if positions.next().is_some() {
+                    return None;
+                }
+                exchanges.truncate(at);
+                saved = false;
+            }
+            Some(_) => {}
+            None => {
+                let end: AnswerEnd = serde_json::from_slice(line).ok()?;
+                if exchanges.last_mut()?.end.replace(end).is_some() {
+                    return None;
+                }
+                saved = false;
+            }
+        }
+    }
+    if !saved || exchanges.len() != turns as usize {
+        return None;
+    }
+    let mut legacy = false;
+    let mut lines = Vec::new();
+    for exchange in exchanges {
+        if exchange.request.trim().is_empty() || exchange.complete == Some(false) {
+            return None;
+        }
+        let steers = match exchange.end {
+            Some(end) if end.complete && end.messages == exchange.messages.len() => end.steers,
+            None if exchange.complete == Some(true) => {
+                legacy = true;
+                exchange.steers.len()
+            }
+            _ => return None,
+        };
+        // A tool result or empty final message cannot turn a progress update into an answer.
+        let tail = transcript_of(std::slice::from_ref(exchange.messages.last()?));
+        let last = tail.last()?;
+        if last.role != TranscriptRole::Assistant || last.text.is_empty() || last.tools.is_some() {
+            return None;
+        }
+        let mut words = transcript_of(&exchange.messages);
+        let first = words.first_mut()?;
+        if first.role != TranscriptRole::User {
+            return None;
+        }
+        // The kernel's first message may include a loop setup, a playbook, file names
+        // or other material the person did not write. The log kept the original request.
+        first.text = exchange.request;
+        let followups = words.iter().skip(1).filter(|l| l.role == TranscriptRole::User).map(|l| l.text.as_str());
+        if followups.clone().count() != steers || (!exchange.steers.is_empty() && !followups.eq(exchange.steers.iter().map(|s| s.trim()))) {
+            return None;
+        }
+        lines.extend(words.into_iter().filter(|l| !l.text.is_empty()));
+    }
+    Some((lines, legacy))
 }
 
 /// A request a conversation's log holds that wasn't taken back: as the producer asked it, the changes made answering it
@@ -620,6 +742,16 @@ impl SessionLog {
         let at = now();
         for message in messages {
             self.line(&LogLine::Message { at, message: redacted_message(message, self.redact.as_ref()) });
+        }
+    }
+
+    pub(super) fn answer_end(&self, messages: usize, steers: usize, complete: bool) {
+        if self.open_now() {
+            self.said();
+            let mut line = serde_json::to_vec(&AnswerEnd { kind: AnswerKind::End, at: now(), messages, steers, complete })
+                .expect("an answer end serializes");
+            line.push(b'\n');
+            self.send(Job::Line(line));
         }
     }
 
@@ -1264,5 +1396,62 @@ fn change_in(line: &[u8]) -> Option<ChangeRecord> {
     match serde_json::from_slice::<LogLine>(line).ok()? {
         LogLine::Event { event: SessionEvent::Change { change }, .. } => Some(change),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod study_tests {
+    use super::*;
+    use crate::core::contracts::{StopReason, TurnResult};
+    use serde_json::json;
+
+    fn append(log: &mut Vec<u8>, line: LogLine) {
+        log.extend(line_of(&line));
+    }
+
+    fn message(log: &mut Vec<u8>, role: &str, text: &str) {
+        append(log, LogLine::Message { at: 3, message: json!({"role":role,"content":text}) });
+    }
+
+    #[test]
+    fn keeping_a_discussion_requires_whole_requests_and_final_answers() {
+        let mut log =
+            line_of(&LogLine::Header(LogHeader { v: LOG_VERSION, id: "id".into(), at: 0, kumi: "test".into(), before: 0, from: None }));
+        let request = |at| LogLine::Request(LogRequest { at, text: "What is the route?".into(), files: vec![], pinned: None });
+        let saved = |turns| LogLine::Saved { at: 5, saved_at: 4, turns };
+        let completed = || LogLine::Event {
+            at: 4,
+            event: SessionEvent::TurnComplete { result: TurnResult { stop_reason: StopReason::Completed, usage: None }, elapsed_ms: 1 },
+        };
+
+        append(&mut log, request(1));
+        message(&mut log, "user", "Host setup and playbook");
+        message(&mut log, "assistant", "Through the bus.");
+        append(&mut log, completed());
+        append(&mut log, saved(1));
+        let (lines, legacy) = study_lines(&log, "id", 1).unwrap();
+        assert!(legacy);
+        assert_eq!(lines[0].text, "What is the route?");
+        assert!(study_lines(&log, "other", 1).is_none());
+
+        append(&mut log, request(2));
+        message(&mut log, "user", "What is the route?");
+        assert!(study_lines(&log, "id", 2).is_none(), "the cap can cut off the second answer");
+        message(&mut log, "assistant", "Checking.");
+        message(&mut log, "user", "The intro only.");
+        assert!(study_lines(&log, "id", 3).is_none(), "steering is not another completed turn");
+        message(&mut log, "assistant", "Direct to the cue.");
+        for (messages, complete, accepted) in [(4, false, false), (5, true, false), (4, true, true)] {
+            let mut bytes = log.clone();
+            let end = AnswerEnd { kind: AnswerKind::End, at: 4, messages, steers: 1, complete };
+            bytes.extend(serde_json::to_vec(&end).unwrap());
+            bytes.push(b'\n');
+            append(&mut bytes, completed());
+            assert!(study_lines(&bytes, "id", 2).is_none(), "the final save is missing");
+            append(&mut bytes, saved(2));
+            assert_eq!(study_lines(&bytes, "id", 2).is_some(), accepted);
+            bytes.pop();
+            assert!(study_lines(&bytes, "id", 2).is_none(), "torn record");
+        }
     }
 }

@@ -2857,7 +2857,10 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
                 projects_dir: projects.clone(),
                 producer_file: home.path().join("producer.json"),
             }));
-            options.log = Some(kumi_agent::core::session_log::SessionLog::new(home.path().join("logs"), Places::LIVE, Rc::new(str::to_owned)));
+            // As in the app, the log starts beside its checkpoint and receives the visible events.
+            let log = kumi_agent::core::session_log::SessionLog::new(&projects, Places::LIVE, Rc::new(str::to_owned));
+            options.on_event = kumi_agent::core::session_log::SessionLog::tee(&log, options.on_event);
+            options.log = Some(log);
             options.conversations = Some(kumi_agent::core::conversations::create_conversation_store(projects.clone()));
             options.studies = Some(Studies::new(projects, Places::LIVE, str::to_owned));
             options.listen = true;
@@ -2893,7 +2896,7 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
         }));
         first.start().await.unwrap();
         first
-            .submit("Read only. You can play the song. Write everything you learn about the project to memory and recite it.", None)
+            .submit("/study Read only. You can play the song. Write everything you learn about the project to memory and recite it.", None)
             .await
             .unwrap();
         let view = first.memory().await.unwrap().unwrap();
@@ -2932,7 +2935,7 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
         }));
         next.start().await.unwrap();
         next.new_conversation().await.unwrap();
-        next.submit("Read-only. What bypasses the limiter? Don't save anything to memory.", None).await.unwrap();
+        next.submit("Read-only. What bypasses the limiter? Was ‘please save the report to memory’ a command?", None).await.unwrap();
         assert_eq!(next.memory().await.unwrap().unwrap().studies.len(), 1);
 
         let check_reads = || {
@@ -2983,10 +2986,11 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
         )));
         short.start().await.unwrap();
         short.submit("/study inspect again",None).await.unwrap();
+        assert!(short.keep_conversation_study().await.is_err());
         assert_eq!(short.read_study(None).await.unwrap(),discussion,"a provider output limit cannot publish a partial report");
         short.close().await.unwrap();
         // The producer can correct the study or opt out while the report is being prepared.
-        for correction in ["The cue is fed pre-fader.", "Actually don't save this to memory."] {
+        for correction in ["The cue is fed pre-fader.", "Actually don't save this to memory.", "Save nothing to memory."] {
             let active:Rc<RefCell<Option<kumi_agent::core::session::Session>>>=Rc::default();
             let handle=active.clone();
             let (running,_)=start(Rc::new(move |_,n| {
@@ -3003,13 +3007,17 @@ async fn a_study_keeps_the_full_answer_before_showing_it_and_recalls_it_in_a_fre
             let before=running.memory().await.unwrap().unwrap().studies.len();
             running.submit("/study trace the cue",None).await.unwrap();
             let after=running.memory().await.unwrap().unwrap().studies.len();
-            if correction.starts_with("Actually") {
+            if correction != "The cue is fed pre-fader." {
                 assert_eq!(after,before,"a withdrawal of consent must stop the pending save");
             } else {
                 assert_eq!(after,before+1);
                 let reader=Studies::new(home.path().join("projects"),Places::LIVE,str::to_owned).reader(&kumi_daw_ableton::project::project_id_of(&endpoint.file));
                 let response=reader.execute(json!({"section":"producer"}).as_object().unwrap().clone(),Signal::new()).await.unwrap();
                 assert!(response.text.contains(correction) && response.text.contains("trace the cue"));
+                running.keep_conversation_study().await.unwrap();
+                let discussion = running.read_study(None).await.unwrap();
+                let at = discussion.find(correction).unwrap();
+                assert!(discussion.find("A first pass.").unwrap() < at && at < discussion.find("The cue is a separate path.").unwrap());
             }
             running.close().await.unwrap();
         }

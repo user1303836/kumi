@@ -5,10 +5,10 @@ use crate::core::{
     goal_mode::command_word,
     loop_run::{loop_setup_for, wants_loop, LoopRun, LOOP_BUDGET, LOOP_HINT},
     match_run::{starts_match, MatchBudget, MatchDecision, MatchRun, MatchState, MatchStop, KEEP_GOING, MATCH_BUDGET},
-    playbook::{lesson_from, lesson_line, playbook_brief, PlaybookStore, Reaction},
+    playbook::{lesson_from, lesson_line, playbook_brief, PlaybookStore},
     search_memory::{trials_heard, SlotSearch},
     taste_log::kept_request,
-    techniques::{waiting_note, NEGATIVE, POSITIVE},
+    techniques::waiting_note,
 };
 use crate::kernel::agent::no_room;
 use kumi_common::js::number::{round, to_string};
@@ -77,17 +77,35 @@ impl Session {
         let Some(mut lesson) = lesson_from(run, now() as f64) else {
             return;
         };
-        let replacing = if carried { self.0.state.borrow().last_lesson.as_ref().map(|l| l.id.clone()) } else { None };
-        if let Some(id) = &replacing {
-            lesson.id = id.clone();
+        // A forget may finish while a continuation is running. It must not
+        // turn that continuation into a newly learned copy under a fresh ID.
+        if carried {
+            let mut state = self.0.state.borrow_mut();
+            let Some(previous) = &state.last_lesson else {
+                state.last_run = None;
+                return;
+            };
+            lesson.id.clone_from(&previous.id);
         }
         self.0.state.borrow_mut().last_lesson = Some(LastLesson { id: lesson.id.clone(), judged: false });
         let this = self.clone();
         let work = self.playbook_serial(move |store| {
             async move {
-                store.put(&lesson).await?;
+                if carried {
+                    // A different window may have forgotten it since this match started.
+                    if !store.update_if_present(&lesson).await? {
+                        let mut state = this.0.state.borrow_mut();
+                        if state.last_lesson.as_ref().is_some_and(|l| l.id == lesson.id) {
+                            state.last_lesson = None;
+                            state.last_run = None;
+                        }
+                        return Ok(());
+                    }
+                } else {
+                    store.put(&lesson).await?;
+                }
                 this.emit(SessionEvent::Lesson {
-                    action: if replacing.is_some() { LessonAction::Updated } else { LessonAction::Learned },
+                    action: if carried { LessonAction::Updated } else { LessonAction::Learned },
                     id: lesson.id.clone(),
                     line: lesson_line(&lesson),
                 });
@@ -106,15 +124,17 @@ impl Session {
             l.judged = true;
             l.id.clone()
         };
-        let reaction = if NEGATIVE.is_match(input) {
-            Reaction::Disliked
-        } else if POSITIVE.is_match(input) {
-            Reaction::Liked
-        } else {
-            return;
-        };
+        let Some(reaction) = crate::core::playbook::lesson_reaction(input) else { return };
         let work = self.playbook_serial(move |store| async move { store.react(&id, reaction).await }.boxed_local());
         tokio::task::spawn_local(work);
+    }
+    // Reconfirm the open document after a long analysis without advancing the
+    // session or moving this answer into another conversation.
+    async fn same_study_target(&self, op: &Operation, held: &Held, project: &str) -> bool {
+        let Some(integration) = self.0.state.borrow().integration.clone() else { return false };
+        let hints = ObserveHints { read_only: true, ..Default::default() };
+        let Ok(snapshot) = integration.observe(op.signal.clone(), Some(hints)).await else { return false };
+        self.current(op) && held.key == snapshot.key && self.study_project(&snapshot) == Some(project)
     }
     pub(super) async fn ask(
         &self,
@@ -132,12 +152,17 @@ impl Session {
         // At the end they're the report, so save and verify it before showing it.
         let report = (op.request == Request::Study && held.study_project.is_some()).then(|| Rc::new(RefCell::new(String::new())));
         let pending = report.clone();
+        let corrections = Rc::new(RefCell::new(Vec::new()));
+        let delivered = corrections.clone();
         let emit = Rc::new(move |event: KernelEvent| {
             if current.current(&progress) {
                 if let (Some(said), KernelEvent::Text { text }) = (&said, &event) {
                     said.borrow_mut().push_str(text);
                 }
                 progress.progress(Some(&event));
+                if let KernelEvent::Steer { text } = &event {
+                    delivered.borrow_mut().push(text.clone());
+                }
                 if let Some(pending) = &pending {
                     match &event {
                         KernelEvent::Text { text } => {
@@ -163,34 +188,45 @@ impl Session {
         let mut pictures = pictures;
         pictures.extend(shown);
         let input = format!("{text}{OBSERVATION_MARKER}\n{observation}\n</current_observation_untrusted>{note}{reports}");
-        let result = if pictures.is_empty() {
+        let source = self.decision_source(op).await;
+        self.assert_current(op)?;
+        let result = if let Some(source) = source {
+            held.value.run_with_decisions(&input, pictures, op.signal.clone(), emit, source).await
+        } else if pictures.is_empty() {
             held.value.run(&input, op.signal.clone(), emit).await
         } else {
             held.value.run_with(&input, pictures, op.signal.clone(), emit).await
         };
-        // What the answer settled into the conversation goes in its log, message by message.
+        let complete = matches!(&result, Ok(turn) if turn.stop_reason == StopReason::Completed)
+            && !held.value.last_answer_truncated()
+            && !op.signal.is_cancelled();
+        let corrections = corrections.take();
         if let Some(log) = &self.0.options.log {
-            log.messages(&held.value.last_turn());
+            let messages = held.value.last_turn();
+            log.messages(&messages);
+            if self.0.options.studies.is_some() {
+                log.answer_end(messages.len(), corrections.len(), complete);
+            }
         }
         if let Some(report) = report.filter(|_| self.current(op)) {
-            // The prompt may include Kumi's own attachment metadata, paths and instructions.
-            let producer = op.study_words.take();
             let text = report.take();
-            if producer.is_none() {
-                self.notice("Kumi didn't save a study because you asked it not to.");
-            } else if matches!(&result, Ok(turn) if turn.stop_reason == StopReason::Completed)
-                && !held.value.last_answer_truncated()
-                && !op.signal.is_cancelled()
+            if let (Some(store), Some(project), Some(permission), Some(original)) =
+                (&self.0.options.studies, held.study_project.as_deref(), &op.study, &op.input)
             {
-                if let (Some(store), Some(project), Some(producer)) =
-                    (&self.0.options.studies, held.study_project.as_deref(), producer.as_deref())
-                {
-                    if let Err(why) = self.keep_study(store, project, producer, &text, false).await {
-                        self.notice(format!("Kumi couldn't save the project study. {why}"));
+                if permission.withdrawn() {
+                    self.notice("Kumi didn't save a study because you asked it not to.");
+                } else if complete && !self.same_study_target(op, &held, project).await {
+                    self.notice("Kumi couldn't confirm the same project was still open. No study was saved.");
+                } else if complete {
+                    // Keep the original request and delivered corrections, never the augmented model prompt.
+                    let words = study::requests(std::iter::once(original.as_str()).chain(corrections.iter().map(String::as_str)));
+                    let grant = Some((permission.clone(), op.signal.clone()));
+                    if let Err(why) = self.keep_study(store, project, &words, &text, false, grant).await {
+                        self.notice(format!("Project study · {why}"));
                     }
+                } else {
+                    self.notice("Kumi didn't save a study because the answer didn't finish.");
                 }
-            } else {
-                self.notice("Kumi didn't save a study because the answer didn't finish.");
             }
             if !text.is_empty() {
                 self.emit(KernelEvent::Text { text }.into());
@@ -214,7 +250,8 @@ impl Session {
         // tried by the hundred, the model coming back for structural leaps. /loop on its own picks a paused one up.
         let inspecting = op.request.read_only();
         if inspecting {
-            self.notice("Read-only request. Kumi won’t change the project, play it or capture audio.");
+            let save = if op.request == Request::Study { "Study requested." } else { "No study will be saved." };
+            self.notice(format!("Read-only request. Kumi won’t change the project, play it or capture audio. {save}"));
         }
         let searching = self.0.state.borrow().integration.as_ref().is_some_and(|i| i.has_goal());
         if let Some(request) =
@@ -297,7 +334,7 @@ impl Session {
         let note = match &self.0.learned {
             Some(l) => {
                 // An explicit /loop is work toward a goal: nobody is asked to keep a technique from it.
-                l.drafts.turn_started(&text, explicit.is_none());
+                l.drafts.turn_started(&text, op.foreground.get() && explicit.is_none());
                 l.drafts.waiting().map(|name| waiting_note(&name)).unwrap_or_default()
             }
             None => String::new(),
@@ -306,7 +343,7 @@ impl Session {
         let carried =
             self.0.options.matching && !starts_match(&text) && KEEP_GOING.is_match(&text) && self.0.state.borrow().last_run.is_some();
         if !carried {
-            self.judge_lesson(&text);
+            self.judge_lesson(if op.foreground.get() { &text } else { "" });
         }
         // A DAW Kumi only reads gets no judged rounds: they change the DAW between judgings.
         let reads_only = self.reads_only() || inspecting;
@@ -343,6 +380,8 @@ impl Session {
                 "No persistent project study can be saved right now. Do not claim one was kept."
             };
             format!("\n[Kumi] Study the open project in the scope requested. Inspect read_study with source=open or saved when indicated in the observation. Give a self-contained report with a short overview first, then detailed sections with evidence. Trace routing independently of groups, including muted sources, sidechains and external paths. Inspect nested devices, exposed plug-in settings, control events and automation, including clips without notes. Distinguish saved state, current readings, producer intent and inference. Name what is unverified. {storage}")
+        } else if op.request == Request::ReadOnly {
+            "\n[Kumi] This is a read-only request. No new study will be saved. If asked to keep the report, explain that /study keep saves the conversation and /study starts a new saved report.".into()
         } else {
             String::new()
         };
@@ -360,7 +399,7 @@ impl Session {
         // What the producer asked (an explicit /loop's request, not Kumi's words around it). A match run goes on by
         // itself: its words aren't a reaction.
         if let Some(taste) = &self.0.taste {
-            taste.turn_started(explicit.as_deref().unwrap_or(&text), run.is_none());
+            taste.turn_started(explicit.as_deref().unwrap_or(&text), op.foreground.get() && run.is_none());
         }
         let text = match &explicit {
             Some(request) => loop_setup_for(&self.0.options.profile, request),
@@ -411,7 +450,14 @@ impl Session {
             s.matching = None;
             s.last_run = Some(run.clone());
         }
-        self.learn_from(&run.borrow(), carried);
+        if !carried {
+            self.0.state.borrow_mut().last_lesson = None;
+        }
+        if matches!(&result, Ok(turn) if turn.stop_reason == StopReason::Completed) && !op.signal.is_cancelled() {
+            self.learn_from(&run.borrow(), carried);
+        } else {
+            self.0.state.borrow_mut().last_run = None;
+        }
         result.map(Some)
     }
     async fn run_match(

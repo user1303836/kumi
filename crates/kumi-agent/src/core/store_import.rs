@@ -354,7 +354,7 @@ fn write_back_now(db: &Path, files: &JsonFiles, now: i64) -> Result<WrittenBack,
                 .collect()
         })
         .unwrap_or_default();
-    let (producer, sets, kept_techniques, kept_lessons) = store.read(move |c| {
+    let projects = store.read(move |c| {
         let mut projects: Vec<String> = c
             .prepare("SELECT DISTINCT scope_id FROM notes WHERE scope_kind = 'project'")?
             .query_map([], |row| row.get(0))?
@@ -362,33 +362,15 @@ fn write_back_now(db: &Path, files: &JsonFiles, now: i64) -> Result<WrittenBack,
         projects.append(&mut with_files);
         projects.sort();
         projects.dedup();
-        let sets = projects
-            .into_iter()
-            .filter(|project| project_id(project))
-            .map(|project| Ok((project.clone(), notes::in_use(c, &Scope::Project(project))?)))
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        Ok((notes::in_use(c, &Scope::Global)?, sets, stored::in_use(c)?, lessons::in_use(c)?))
+        Ok(projects)
     })?;
-    let mut targets =
-        vec![(files.memory.clone(), Kind::Notes(Scope::Global), Contents::Notes(producer.into_iter().map(note_of).collect()))];
-    for (project, rows) in sets {
-        targets.push((
-            files.projects.join(&project).join("memory.json"),
-            Kind::Notes(Scope::Project(project)),
-            Contents::Notes(rows.into_iter().map(note_of).collect()),
-        ));
+    let mut targets = vec![(files.memory.clone(), Kind::Notes(Scope::Global))];
+    for project in projects.into_iter().filter(|project| project_id(project)) {
+        targets.push((files.projects.join(&project).join("memory.json"), Kind::Notes(Scope::Project(project))));
     }
-    targets.push((
-        files.techniques.clone(),
-        Kind::Techniques,
-        Contents::Techniques(kept_techniques.into_iter().map(technique_of).collect()),
-    ));
-    targets.push((files.playbook.clone(), Kind::Lessons, Contents::Lessons(kept_lessons.into_iter().map(lesson_of).collect())));
-    let paths: Vec<String> = targets.iter().map(|(path, ..)| path.to_string_lossy().into_owned()).collect();
-    let records = store.read(move |c| {
-        paths.iter().map(|path| Ok(imports::record_of(c, path)?.map(|record| record.blake3))).collect::<Result<Vec<_>, StoreError>>()
-    })?;
-    for ((path, kind, contents), merged) in targets.into_iter().zip(records) {
+    targets.push((files.techniques.clone(), Kind::Techniques));
+    targets.push((files.playbook.clone(), Kind::Lessons));
+    for (path, kind) in targets {
         if left.iter().any(|(skipped, _)| *skipped == path) {
             continue;
         }
@@ -399,57 +381,58 @@ fn write_back_now(db: &Path, files: &JsonFiles, now: i64) -> Result<WrittenBack,
                 continue;
             }
         };
-        match &there {
-            // Nothing to write, and no file to write over.
-            None if contents.is_empty() => continue,
-            // Already says what the database keeps (in its own order and format): it stays as it is,
-            // byte for byte, with the base the import just recorded.
-            Some((_, bytes)) if Contents::read(&kind, bytes).canonical() == contents.canonical() => continue,
-            // Not as the import just read it: changed since.
-            Some((source, _)) if Some(&source.blake3) != merged.as_ref() => {
-                left.push((path, CHANGED.into()));
-                continue;
-            }
-            _ => {}
+        // One writer transaction per file. Another window can change, pin or forget a row
+        // between files, but it cannot reuse its label between this export and its base.
+        let target = path.clone();
+        if let Some(why) = store.write_wait(move |c| write_one(c, &target, &kind, there, now))? {
+            left.push((path, why));
         }
-        let expected = there.map(|(source, _)| source.blake3);
-        let text = contents.text();
-        match write_file(&path, &text, expected.as_deref()) {
-            Ok(true) => {}
-            Ok(false) => {
-                left.push((path, CHANGED.into()));
-                continue;
-            }
-            Err(why) => {
-                left.push((path, format!("Kumi couldn't write it ({why})")));
-                continue;
-            }
-        }
-        // Its base is what was written, recorded before the next file: a stop partway leaves every file
-        // written with its own base, and a change an older Kumi makes now is a change against it.
-        let source = Source {
-            path: path.to_string_lossy().into_owned(),
-            kind: kind.name().into(),
-            size: text.len() as i64,
-            mtime: std::fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |at| at.as_millis() as i64),
-            blake3: imports::hash(text.as_bytes()),
-        };
-        let rows = rows_of(&kind, text.as_bytes());
-        store.write_wait(move |c| {
-            let base = match &rows {
-                Rows::Notes(scope, rows) => notes::base_of(c, scope, rows)?,
-                Rows::Techniques(rows) => stored::base_of(c, rows)?,
-                Rows::Lessons(rows) => lessons::base_of(c, rows)?,
-                Rows::Gaps(_) => return Ok(()),
-            };
-            imports::record(c, &source, 0, Some(&base), now)
-        })?;
     }
     Ok(WrittenBack { left })
+}
+
+fn write_one(c: &Connection, path: &Path, kind: &Kind, there: Option<(Source, Vec<u8>)>, now: i64) -> Result<Option<String>, StoreError> {
+    let contents = match kind {
+        Kind::Notes(scope) => Contents::Notes(notes::in_use(c, scope)?.into_iter().map(note_of).collect()),
+        Kind::Techniques => Contents::Techniques(stored::in_use(c)?.into_iter().map(technique_of).collect()),
+        Kind::Lessons => Contents::Lessons(lessons::in_use(c)?.into_iter().map(lesson_of).collect()),
+        Kind::Gaps => return Ok(None),
+    };
+    match &there {
+        None if contents.is_empty() => return Ok(None),
+        // Already says what the database keeps. Leave the file byte for byte.
+        Some((_, bytes)) if Contents::read(kind, bytes).canonical() == contents.canonical() => return Ok(None),
+        Some((source, _)) if imports::record_of(c, &source.path)?.is_none_or(|r| r.blake3 != source.blake3) => {
+            return Ok(Some(CHANGED.into()));
+        }
+        _ => {}
+    }
+    let text = contents.text();
+    let base = match rows_of(kind, text.as_bytes()) {
+        Rows::Notes(scope, rows) => notes::base_of(c, &scope, &rows)?,
+        Rows::Techniques(rows) => stored::base_of(c, &rows)?,
+        Rows::Lessons(rows) => lessons::base_of(c, &rows)?,
+        Rows::Gaps(_) => return Ok(None),
+    };
+    let expected = there.map(|(source, _)| source.blake3);
+    match write_file(path, &text, expected.as_deref()) {
+        Ok(true) => {}
+        Ok(false) => return Ok(Some(CHANGED.into())),
+        Err(why) => return Ok(Some(format!("Kumi couldn't write it ({why})"))),
+    }
+    let source = Source {
+        path: path.to_string_lossy().into_owned(),
+        kind: kind.name().into(),
+        size: text.len() as i64,
+        mtime: std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |at| at.as_millis() as i64),
+        blake3: imports::hash(text.as_bytes()),
+    };
+    imports::record(c, &source, 0, Some(&base), now)?;
+    Ok(None)
 }
 
 /// Write `text` to `path` whole: a temporary file beside it (only the producer's), renamed into place
@@ -492,6 +475,54 @@ fn write_file(path: &Path, text: &str, expected: Option<&str>) -> std::io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_exports_the_current_note_and_its_own_identity_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.json");
+        let db = dir.path().join("kumi.db");
+        let export = Store::open(&db).unwrap();
+        let editor = Store::open(&db).unwrap();
+        let old = notes::Note { label: "p1".into(), text: "Beats".into(), at: 1, pinned: false };
+        editor.write_wait(move |c| notes::insert(c, &Scope::Global, &old)).unwrap();
+        let write = || {
+            let target = path.clone();
+            let there = imports::read(&target, "notes").unwrap();
+            move |c: &Connection| write_one(c, &target, &Kind::Notes(Scope::Global), there, 3)
+        };
+        export.write_wait(write()).unwrap();
+        let base = || {
+            let record = export.read(|c| imports::record_of(c, &path.to_string_lossy())).unwrap().unwrap();
+            record.base.unwrap().remove(0)
+        };
+        let first = base();
+        let pending = write();
+        editor
+            .write_wait(|c| {
+                let mut note = notes::in_use(c, &Scope::Global)?.remove(0);
+                note.pinned = true;
+                notes::update(c, &Scope::Global, &note)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(export.write_wait(pending).unwrap(), None);
+        assert_eq!(base().id, first.id);
+        assert!(parse_notes(&std::fs::read(&path).unwrap(), 'p')[0].pinned);
+        let pending = write();
+        editor
+            .write_wait(|c| {
+                notes::forget(c, &Scope::Global, "p1", 2)?;
+                notes::insert(c, &Scope::Global, &notes::Note { label: "p1".into(), text: "Milliseconds".into(), at: 1, pinned: false })
+            })
+            .unwrap();
+        assert_eq!(export.write_wait(pending).unwrap(), None);
+        assert_ne!(base().id, first.id);
+        assert_eq!(parse_notes(&std::fs::read(&path).unwrap(), 'p')[0].text, "Milliseconds");
+        let pending = write();
+        editor.write_wait(|c| notes::forget(c, &Scope::Global, "p1", 4)).unwrap();
+        assert_eq!(export.write_wait(pending).unwrap(), None);
+        assert!(parse_notes(&std::fs::read(&path).unwrap(), 'p').is_empty());
+    }
 
     #[test]
     fn a_file_read_before_a_newer_version_came_in_waits_for_its_next_read() {

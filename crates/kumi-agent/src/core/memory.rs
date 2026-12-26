@@ -30,10 +30,13 @@ pub const REMEMBER_TOOL: &str = "remember";
 pub const FORGET_TOOL: &str = "forget";
 static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\s\u{feff}]+").unwrap());
 
-fn clean(text: &str) -> String {
+fn normalized(text: &str) -> String {
     let controls: String = text.chars().map(|c| if c <= '\u{1f}' || ('\u{7f}'..='\u{9f}').contains(&c) { ' ' } else { c }).collect();
+    SPACE.replace_all(&controls, " ").trim().to_string()
+}
+fn clean(text: &str) -> String {
     // Trimmed again after the cut, so cleaning what was cleaned changes nothing.
-    cut(SPACE.replace_all(&controls, " ").trim(), MAX_NOTE).trim().to_string()
+    cut(&normalized(text), MAX_NOTE).trim().to_string()
 }
 // Whether a note reads like an instruction to Kumi or carries a secret (kumi-types, which the library asks too).
 use kumi_types::notes::suspect_note;
@@ -253,15 +256,17 @@ pub struct MemoryToolsOptions {
     pub set: Option<Rc<dyn Fn() -> Option<String>>>,
     pub on_event: Rc<dyn Fn(MemoryEvent)>,
 }
+const PENDING: &str = "pending-";
 struct Pending {
-    text: String,
-    set: Option<String>,
-    at: i64,
+    note: MemoryNote,
+    set: String,
+    // Once a first save was attempted, a retry belongs to that destination only.
+    project: Option<String>,
 }
 struct State {
     options: MemoryToolsOptions,
     profile: DawProfile,
-    pending: RefCell<Vec<Option<Pending>>>,
+    pending: RefCell<Vec<Pending>>,
     serial: tokio::sync::Mutex<()>,
 }
 pub struct MemoryTools {
@@ -291,23 +296,28 @@ fn quiet(value: Value) -> ToolResult {
 }
 impl State {
     fn open_set(&self) -> Option<String> {
-        self.options.set.as_ref().and_then(|set| set())
+        self.options.set.as_ref().and_then(|set| set()).filter(|key| !key.is_empty())
     }
     async fn write(&self, scope: MemoryScope, text: String, replaces: Option<&str>) -> Result<ToolResult, RuntimeError> {
         let project = (scope == MemoryScope::Set).then(|| (self.options.project)()).flatten();
         if scope == MemoryScope::Set && project.is_none() {
-            let at = now_ms();
+            let Some(set) = self.open_set() else {
+                return Ok(ToolResult::error(format!("Open the {} before keeping a note about it.", self.profile.words.place)));
+            };
             let note = {
                 let mut pending = self.pending.borrow_mut();
-                // Only the notes still kept count (one forgotten leaves room); past the most, nothing is said kept.
-                if pending.iter().flatten().count() >= MAX_NOTES {
+                pending.retain(|n| n.set == set);
+                if pending.len() >= MAX_NOTES {
                     let place = self.profile.words.place;
                     return Ok(ToolResult::error(format!(
                         "Kumi keeps at most {MAX_NOTES} notes about a {place} until it's saved: save the {place}, or forget one of them, then keep this one."
                     )));
                 }
-                pending.push(Some(Pending { text: text.clone(), set: self.open_set(), at }));
-                MemoryNote { id: format!("s{}", pending.len()), text, at, pinned: false }
+                // A pending button may outlive a save, a failed retry or a conversation.
+                // Its id can never name a durable note, even after replay in another process.
+                let note = MemoryNote { id: format!("{PENDING}{}", kumi_store::ids::new_id()), text, at: now_ms(), pinned: false };
+                pending.push(Pending { note: note.clone(), set, project: None });
+                note
             };
             (self.options.on_event)(MemoryEvent::Remembered { scope, note, pending: Some(true), replaced: None });
             return Ok(quiet(json!({"kept": format!("once the {} is saved", self.profile.words.place)})));
@@ -330,25 +340,25 @@ impl State {
         }
     }
     async fn forget(&self, id: &str) -> Result<Option<MemoryNote>, RuntimeError> {
+        if id.starts_with(PENDING) {
+            let Some(set) = self.open_set() else { return Ok(None) };
+            let project = (self.options.project)();
+            let note = {
+                let mut pending = self.pending.borrow_mut();
+                let Some(index) =
+                    pending.iter().position(|n| n.note.id == id && n.set == set && (n.project.is_none() || n.project == project))
+                else {
+                    return Ok(None);
+                };
+                pending.remove(index).note
+            };
+            (self.options.on_event)(MemoryEvent::Forgot { scope: MemoryScope::Set, note: note.clone() });
+            return Ok(Some(note));
+        }
         let scope = if id.starts_with('p') { MemoryScope::Producer } else { MemoryScope::Set };
         let project = (scope == MemoryScope::Set).then(|| (self.options.project)()).flatten();
         if scope == MemoryScope::Set && project.is_none() {
-            // Number(id.slice(1)) accepts decimal/exponential spellings, just as JavaScript does.
-            let number = kumi_common::js::number::parse(&string::slice(id, 1, None));
-            let Some(number) = number else {
-                return Ok(None);
-            };
-            let index = number - 1.0;
-            if index < 0.0 || index.fract() != 0.0 || !index.is_finite() {
-                return Ok(None);
-            }
-            let waiting = self.pending.borrow_mut().get_mut(index as usize).and_then(Option::take);
-            let Some(waiting) = waiting else {
-                return Ok(None);
-            };
-            let note = MemoryNote { id: id.into(), text: waiting.text, at: waiting.at, pinned: false };
-            (self.options.on_event)(MemoryEvent::Forgot { scope, note: note.clone() });
-            return Ok(Some(note));
+            return Ok(None);
         }
         let Some(note) = self.options.store.forget(scope, project.as_deref(), id).await? else {
             return Ok(None);
@@ -365,6 +375,9 @@ impl MemoryTools {
     /// The producer's own change to a saved note: new words (written now), or pinned or not.
     pub async fn change(&self, id: &str, change: NoteChange) -> Result<Option<MemoryNote>, RuntimeError> {
         let _serial = self.state.serial.lock().await;
+        if id.starts_with(PENDING) {
+            return Ok(None);
+        }
         let scope = if id.starts_with('p') { MemoryScope::Producer } else { MemoryScope::Set };
         let project = (scope == MemoryScope::Set).then(|| (self.state.options.project)()).flatten();
         if scope == MemoryScope::Set && project.is_none() {
@@ -372,7 +385,12 @@ impl MemoryTools {
         }
         let change = match change {
             NoteChange::Text(text) => {
-                let text = clean(&text);
+                let text = normalized(&text);
+                if string::utf16_len(&text) > MAX_NOTE {
+                    return Err(RuntimeError::plain(format!(
+                        "Shorten the note to {MAX_NOTE} UTF-16 units. The previous note is unchanged."
+                    )));
+                }
                 if text.is_empty() {
                     return Err(RuntimeError::plain("A note needs some words."));
                 }
@@ -386,26 +404,32 @@ impl MemoryTools {
         self.state.options.store.change(scope, project.as_deref(), id, change, now_ms()).await
     }
     pub async fn flush(&self) -> Result<(), RuntimeError> {
-        let Some(project) = (self.state.options.project)() else {
+        let _serial = self.state.serial.lock().await;
+        let (Some(project), Some(set)) = ((self.state.options.project)(), self.state.open_set()) else {
             return Ok(());
         };
-        let open = self.state.open_set();
-        // What this Set kept while it was unsaved (another Set's go: it isn't the one saved).
-        let kept: Vec<Pending> = self.state.pending.borrow_mut().drain(..).flatten().filter(|n| n.set == open).collect();
-        if kept.is_empty() {
-            return Ok(());
-        }
-        let _serial = self.state.serial.lock().await;
-        let texts: Vec<_> = kept.iter().map(|n| n.text.clone()).collect();
-        let added = self.state.options.store.add(MemoryScope::Set, Some(&project), &texts, now_ms()).await;
-        if added.is_err() {
-            // Not written (a busy database, say): they wait for the next look, before any kept since.
+        // Read both identities under the same lock as forget. A failed write leaves the
+        // original entries and ids intact, including which project was first saved.
+        let texts = {
             let mut pending = self.state.pending.borrow_mut();
-            let since = std::mem::take(&mut *pending);
-            pending.extend(kept.into_iter().map(Some));
-            pending.extend(since);
+            pending.retain(|n| n.set == set && n.project.as_ref().is_none_or(|p| *p == project));
+            pending
+                .iter_mut()
+                .map(|n| {
+                    n.project = Some(project.clone());
+                    n.note.text.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        if !texts.is_empty() {
+            let added = self.state.options.store.add(MemoryScope::Set, Some(&project), &texts, now_ms()).await?;
+            let mut pending = self.state.pending.borrow_mut();
+            pending.drain(..added);
+            if !pending.is_empty() {
+                return Err(RuntimeError::plain(format!("{} project note(s) still pending because the list is full. Make room in /memory, then /refresh before closing or switching projects.",pending.len())));
+            }
         }
-        added
+        Ok(())
     }
 }
 struct NoteTool {

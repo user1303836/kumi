@@ -136,6 +136,10 @@ pub type KernelEmit = Rc<dyn Fn(KernelEvent) -> Result<(), RuntimeError>>;
 /// `(text: string) => void`: words as they stream.
 pub type OnText = Rc<dyn Fn(&str)>;
 
+/// Per-attempt context for one producer request. The input is the remaining byte budget and
+/// the destination model. An empty result sends no extra context.
+pub type DecisionSource = Rc<dyn Fn(usize, String) -> LocalBoxFuture<'static, String>>;
+
 fn absent() -> RuntimeError {
     RuntimeError::plain("Not available")
 }
@@ -149,6 +153,17 @@ pub trait Kernel {
     async fn run_with(&self, input: &str, pictures: Vec<Picture>, signal: Signal, emit: KernelEmit) -> Result<TurnResult, RuntimeError> {
         let _ = pictures;
         self.run(input, signal, emit).await
+    }
+    /// Only kernels that can keep this out of checkpoints and logs should consume the source.
+    async fn run_with_decisions(
+        &self,
+        input: &str,
+        pictures: Vec<Picture>,
+        signal: Signal,
+        emit: KernelEmit,
+        _decisions: DecisionSource,
+    ) -> Result<TurnResult, RuntimeError> {
+        self.run_with(input, pictures, signal, emit).await
     }
     async fn close(&self);
     fn has_checkpoint(&self) -> bool {
@@ -1488,12 +1503,15 @@ pub trait MemoryStore {
         self.save(scope, project, &notes).await?;
         Ok(Some(note))
     }
-    /// Notes kept while a Set was unsaved, added now that it's saved, while there's room.
-    async fn add(&self, scope: MemoryScope, project: Option<&str>, texts: &[String], at: i64) -> Result<(), RuntimeError> {
+    /// Append as many unsaved notes as fit and return the length of the committed prefix.
+    async fn add(&self, scope: MemoryScope, project: Option<&str>, texts: &[String], at: i64) -> Result<usize, RuntimeError> {
         let memory = self.load(project).await?;
         let mut notes = if scope == MemoryScope::Set { memory.set } else { memory.producer };
-        crate::core::memory::add_in(&mut notes, scope, texts, at);
-        self.save(scope, project, &notes).await
+        let count = crate::core::memory::add_in(&mut notes, scope, texts, at).len();
+        if count > 0 {
+            self.save(scope, project, &notes).await?;
+        }
+        Ok(count)
     }
     /// Forget a note the producer no longer wants: the note, if there was one.
     async fn forget(&self, scope: MemoryScope, project: Option<&str>, id: &str) -> Result<Option<MemoryNote>, RuntimeError> {
@@ -1631,6 +1649,9 @@ pub enum WatchEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryView {
+    /// Absent on older hosts. The visible reference includes the revision to protect stale edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<DecisionView>,
     /// Titles of project reports, stored separately from short notes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub studies: Vec<MemoryNote>,
@@ -1639,6 +1660,16 @@ pub struct MemoryView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_name: Option<String>,
     pub saved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionView {
+    pub key: String,
+    pub topic: String,
+    pub detail: String,
+    pub edit: String,
+    pub stopped: bool,
+    pub global: bool,
 }
 
 /// Something Kumi learned, as one line with an id to forget it by.

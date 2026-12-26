@@ -291,6 +291,8 @@ requests! {
     ConversationToExport {} -> Option<ConversationToExport>;
     /// What Kumi remembers now: about the producer, and about the open project once it's saved.
     Memory {} -> Option<MemoryView>;
+    /// Producer-authored decisions. Only an explicit front-end action can write them.
+    Decisions { words: String } -> String;
     /// Save the current project's discussion as a study, or read one locally.
     KeepStudy {} -> ();
     ReadStudy { #[serde(default, skip_serializing_if = "Option::is_none")] id: Option<String> } -> String;
@@ -865,6 +867,7 @@ impl Session {
                 answered(request, |op::ConversationToExport {}| async move { Ok(session.conversation_to_export().await) }).await
             }
             Op::Memory(request) => answered(request, |op::Memory {}| async move { session.memory().await }).await,
+            Op::Decisions(request) => answered(request, |op::Decisions { words }| async move { session.decisions(&words).await }).await,
             Op::KeepStudy(request) => answered(request, |op::KeepStudy {}| async move { session.keep_conversation_study().await }).await,
             Op::ReadStudy(request) => {
                 answered(request, |op::ReadStudy { id }| async move { session.read_study(id.as_deref()).await }).await

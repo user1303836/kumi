@@ -152,6 +152,11 @@ async fn observation_context_dispatches_and_authority_match_source() {
         let(named_turns,whole_turns)=(std::cell::Cell::new(0),std::cell::Cell::new(0));
         for original in fixture["cases"].as_array().unwrap(){
             let mut case=original.clone();case["responses"]=json!(case["responses"].as_array().unwrap().iter().map(|id|fixture["values"][id.as_u64().unwrap() as usize].clone()).collect::<Vec<_>>());
+            // The old recording reused an unsaved Set's key when Live returned with a
+            // different Set and no file on either side. Require the new identity and host lease.
+            if case["label"] == "reconnect" {
+                case["results"][2]["value"]["key"] = json!(stringify(&json!(["connection", 8, "[\"8:set:0\",\"restarted\"]", 3])));
+            }
             // The look also asks for the identities of the tracks and devices it names (#1351).
             for call in case["calls"].as_array_mut().unwrap() {
                 if call["name"] == "live_discover" && matches!(call["args"]["kind"].as_str(), Some("track" | "device")) {

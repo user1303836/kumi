@@ -616,6 +616,13 @@ impl Library {
         self.counts.set((sounds, reader.entries.len(), sets));
         Ok(reader)
     }
+    async fn sets_now(&self) -> Result<MutexGuard<'_, LogReader<SetEntry>>, RuntimeError> {
+        let mut reader = self.sets.lock().await;
+        reader.refresh().await.map_err(io_error)?;
+        let (sounds, presets, _) = self.counts.get();
+        self.counts.set((sounds, presets, reader.entries.len()));
+        Ok(reader)
+    }
     async fn read_taste(&self) -> (Option<Taste>, HashSet<String>) {
         let taste = read_json::<Taste>(&Path::new(&self.dir).join("taste.json")).await;
         let forgotten = read_json::<Vec<serde_json::Value>>(&Path::new(&self.dir).join("forgotten.json"))
@@ -634,11 +641,11 @@ impl Library {
         let (taste, forgotten) = self.read_taste().await;
         Ok(taste.map(|taste| taste::taste_instructions_for(profile, &taste, &forgotten)).unwrap_or_default())
     }
-    /// How many of the producer's Sets (those the library learned) use each sample, by its path: a sound's taste.
+    /// Sample paths in the newest Live Set per project folder. Each project counts once.
     pub async fn samples_in_sets(&self) -> HashMap<String, usize> {
-        let sets = LibraryAccess::sets(self).await.unwrap_or_default();
         let mut used: HashMap<String, usize> = HashMap::new();
-        for set in sets.iter().filter_map(|entry| entry.set.as_ref()) {
+        let Ok(reader) = self.sets_now().await else { return used };
+        for set in learn::live_songs(reader.entries.values()) {
             let samples: HashSet<&String> =
                 set.tracks.iter().chain(&set.returns).chain(set.main.iter()).flat_map(|track| &track.samples).collect();
             for sample in samples {
@@ -733,11 +740,7 @@ impl LibraryAccess for Library {
         Ok(self.presets_now().await?.entries.values().cloned().collect())
     }
     async fn sets(&self) -> Result<Vec<SetEntry>, RuntimeError> {
-        let mut reader = self.sets.lock().await;
-        reader.refresh().await.map_err(io_error)?;
-        let (sounds, presets, _) = self.counts.get();
-        self.counts.set((sounds, presets, reader.entries.len()));
-        Ok(reader.entries.values().cloned().collect())
+        Ok(self.sets_now().await?.entries.values().cloned().collect())
     }
     fn learning(&self) -> LearningState {
         let now = self.status();
@@ -816,6 +819,44 @@ pub fn library_dir(kumi_dir: &str, env: Option<&HashMap<String, String>>) -> Str
 mod tests {
     use super::*;
     use store::Entry;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_live_palette_counts_one_saved_version_per_project_and_ignores_other_daws() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let library = create_library(LibraryOptions {
+                    dir: dir.path().join("library").to_string_lossy().into(),
+                    sources: Some(SourceOptions { home: Some(dir.path().to_string_lossy().into()), ..Default::default() }),
+                    delay_ms: Some(3_600_000),
+                    fork: Some(false),
+                    ..Default::default()
+                });
+                let saved = |path: &str, mtime, daw, samples: &[&str]| SetEntry {
+                    file: Entry { path: path.into(), mtime, size: 1, gone: None },
+                    set: Some(sets::SetSummary {
+                        daw,
+                        tracks: vec![sets::SetTrack { samples: samples.iter().map(|s| s.to_string()).collect(), ..Default::default() }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                library_logs(&library.dir)
+                    .sets
+                    .append(&[
+                        saved("/songs/A/first.als", 1, None, &["kick", "obsolete"]),
+                        saved("/songs/A/second.als", 2, None, &["kick", "kick", "new"]),
+                        saved("/songs/A/stems.rpp", 3, Some(DawId::Reaper), &["other"]),
+                        saved("/songs/B/only.als", 1, None, &["kick"]),
+                        saved("/songs/C/song.rpp", 1, Some(DawId::Reaper), &["kick", "other"]),
+                    ])
+                    .await
+                    .unwrap();
+                assert_eq!(library.samples_in_sets().await, HashMap::from([("kick".into(), 2), ("new".into(), 1)]));
+                library.close().await;
+            })
+            .await;
+    }
 
     /// While a learn goes on, the sounds it learns show in the index at most every 3 s; once it's done (its logs
     /// written), at once.

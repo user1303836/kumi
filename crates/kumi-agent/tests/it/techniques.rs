@@ -309,7 +309,7 @@ async fn goal_work_and_answers_that_built_nothing_offer_nothing_and_offers_stay_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn refinement_updates_or_merges_and_old_unused_techniques_make_room() {
+async fn a_read_refinement_updates_and_old_unused_techniques_make_room() {
     local(async {
         let j = judge();
         j.built("a neuro bass").await.unwrap();
@@ -318,9 +318,11 @@ async fn refinement_updates_or_merges_and_old_unused_techniques_make_room() {
         j.quiet();
         j.quiet();
         j.learned.drafts.turn_started("a brighter one", true);
+        j.call(json!({"action":"read","id":"t1"})).await;
         j.learned.drafts.change(change("c3", "applied", "Neuro Bass"));
         let mut raw = neuro();
         raw["action"] = json!("draft");
+        raw["replaces"] = json!("t1");
         raw["settings"] = json!("Filters at 500 Hz and 1.5 kHz");
         j.call(raw).await;
         assert!(j.learned.drafts.turn_ended(true).is_some());
@@ -329,6 +331,7 @@ async fn refinement_updates_or_merges_and_old_unused_techniques_make_room() {
         assert_eq!(j.store.saved.borrow()[0].body.settings.as_deref(), Some("Filters at 500 Hz and 1.5 kHz"));
         assert_eq!(j.store.saved.borrow()[0].request.as_deref(), Some("a neuro bass"), "a refinement keeps the request it came from");
         assert_eq!(j.events.borrow().last().unwrap().action, TechniqueAction::Updated);
+        j.call(json!({"action":"read","id":"t1"})).await;
         let mut raw = neuro();
         raw["action"] = json!("keep");
         raw["name"] = json!("Neuro, darker");
@@ -432,19 +435,114 @@ async fn a_read_counts_once_its_build_goes_in_and_an_undo_of_that_build_takes_it
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_yes_and_an_immediate_refinement_are_kept_in_order() {
+async fn only_a_build_after_the_read_can_count_and_old_undos_do_not_follow_reused_labels() {
+    local(async {
+        let j = judge();
+        let drafts = &j.learned.drafts;
+        drafts.turn_started("keep the Reese technique", true);
+        j.action("keep").await;
+        drafts.turn_started("add a kick, then show me the Reese technique", true);
+        drafts.change(change("c1", "applied", "Kick"));
+        j.call(json!({"action":"read","id":"t1"})).await;
+        drafts.turn_ended(true);
+        drafts.flush().await;
+        assert_eq!(j.store.saved.borrow()[0].used, 0.0);
+        drafts.turn_started("make a Reese", true);
+        drafts.change(change("c2", "applied", "Kick"));
+        j.call(json!({"action":"read","id":"t1"})).await;
+        drafts.change(change("c3", "applied", "Bass"));
+        drafts.turn_ended(true);
+        drafts.change(change("c2", "undone", "Kick"));
+        drafts.flush().await;
+        assert_eq!(j.store.saved.borrow()[0].used, 1.0, "the kick preceded the read");
+        j.learned.forget("t1").await.unwrap().unwrap();
+        drafts.turn_started("keep the pad technique", true);
+        j.call(json!({"action":"keep","name":"Shimmer","fits":"pads","idea":"A slow filter"})).await;
+        drafts.change(change("c3", "undone", "Bass"));
+        drafts.flush().await;
+        let list = j.store.saved.borrow();
+        assert_eq!(list[0].id, "t1");
+        assert_eq!((list[0].used, list[0].undone), (0.0, 0.0));
+    })
+    .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_offered_refinement_cannot_replace_a_different_technique_with_its_old_label() {
+    local(async {
+        let j = judge();
+        let drafts = &j.learned.drafts;
+        drafts.turn_started("keep the Reese technique", true);
+        j.action("keep").await;
+        drafts.turn_started("make it wider", true);
+        j.call(json!({"action":"read","id":"t1"})).await;
+        drafts.change(change("c1", "applied", "Bass"));
+        let mut proposal = neuro();
+        proposal["replaces"] = json!("t1");
+        proposal["name"] = json!("Wider Reese");
+        j.learned.draft_from(&proposal);
+        assert_eq!(drafts.turn_ended(true).unwrap().id, "t1");
+        drafts.flush().await;
+        // Another window replaces t1 while the offer is still visible.
+        j.store.forget("t1").await.unwrap().unwrap();
+        let body = check_technique(&json!({"name":"Shimmer","fits":"pads","idea":"A slow filter"})).unwrap();
+        let (replacement, _) = j.store.keep(TechniqueDraft { body, replaces: None }, None, 10.0).await.unwrap();
+        assert_eq!(replacement.id, "t1");
+        assert!(drafts.answer(true).await.is_err());
+        assert_eq!(j.learned.list().await.unwrap(), [replacement]);
+
+        // A new offer must also stay new. Another window claims the proposed
+        // name after the offer was shown, with different capitalization.
+        let j = judge();
+        j.built("a new neuro bass").await.unwrap();
+        let body = check_technique(&json!({"name":"NEURO FROM A REESE","fits":"pads","idea":"A slow filter"})).unwrap();
+        let (other, _) = j.store.keep(TechniqueDraft { body, replaces: None }, None, 10.0).await.unwrap();
+        assert!(j.learned.drafts.answer(true).await.is_err());
+        assert!(j.action("keep").await.is_error);
+        assert_eq!(j.learned.list().await.unwrap(), [other]);
+    })
+    .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_withdrawn_build_has_no_offer_and_a_new_project_has_no_prior_build() {
+    local(async {
+        let j = judge();
+        let drafts = &j.learned.drafts;
+        drafts.turn_started("make a Reese", true);
+        drafts.change(change("c1", "applied", "Bass"));
+        j.action("draft").await;
+        drafts.change(change("c1", "undone", "Bass"));
+        assert!(drafts.turn_ended(true).is_none());
+        assert!(j.built("a private bass").await.is_some());
+        drafts.reset();
+        drafts.turn_started("save my new pad technique", true);
+        assert!(drafts.waiting().is_none() && drafts.build_request().is_none());
+    })
+    .await
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_yes_cannot_authorize_an_unread_refinement() {
     local(async {
         let j = judge();
         j.built("a neuro bass").await.unwrap();
         let answered = tokio::task::spawn_local(j.learned.drafts.answer(true));
         let raw = json!({"action":"keep","name":"Refined","fits":"bass","idea":"A quieter filter","replaces":"t1"});
-        j.call(raw).await;
+        assert!(j.call(raw.clone()).await.is_error);
         assert!(answered.await.unwrap().unwrap());
+        assert!(j.call(raw.clone()).await.is_error);
+        assert_eq!(j.store.saved.borrow()[0].body.name, "Neuro from a Reese");
+        j.call(json!({"action":"read","id":"t1"})).await;
+        assert!(!j.call(raw).await.is_error);
         let saved = j.store.saved.borrow();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].body.name, "Refined");
         assert!(saved[0].body.settings.is_some());
-        assert_eq!(j.events.borrow().iter().map(|e| e.action).collect::<Vec<_>>(), [TechniqueAction::Kept, TechniqueAction::Updated]);
+        assert_eq!(
+            j.events.borrow().iter().map(|e| e.action).collect::<Vec<_>>(),
+            [TechniqueAction::Kept, TechniqueAction::Used, TechniqueAction::Updated]
+        );
     })
     .await
 }

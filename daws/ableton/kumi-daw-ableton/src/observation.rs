@@ -110,6 +110,32 @@ struct Previous {
     path: Option<String>,
     project: Option<ProjectRef>,
 }
+/// A live identity follows an uninterrupted first save. Across a dropped link, a
+/// restarted Live can reuse both its epoch and its object references. Only a fresh
+/// confirmation of the same known file lets the old key follow it across that gap.
+fn observation_key(
+    previous: Option<&Previous>,
+    generation: &str,
+    epoch: f64,
+    identity: &str,
+    path: Option<&str>,
+    reconnect: Option<u64>,
+) -> String {
+    if let Some(last) = previous {
+        if let Some(lease) = reconnect {
+            if last.path.as_deref().zip(path).is_some_and(|(a, b)| a == b) {
+                return last.key.clone();
+            }
+            // Even if all the bridge's counters repeat, this look has a fresh host lease.
+            return stringify(&json!([generation, epoch, identity, lease]));
+        }
+        if last.identity == identity {
+            return last.key.clone();
+        }
+    }
+    stringify(&json!([generation, epoch, identity]))
+}
+
 pub struct Observer {
     pub connection: Rc<LiveConnection>,
     pub remember: Rc<Remember>,
@@ -677,7 +703,8 @@ impl Observer {
             let mut unsaved = !new_set && project.as_ref().is_some_and(|p| p.unsaved);
 
             // Save As can keep the same name and open identity in another directory.
-            if row.contains_key("filePath") || new_set || project.as_ref().is_some_and(|p| p.name != name) {
+            let after_reconnect = connection.reconnected.get();
+            if row.contains_key("filePath") || new_set || after_reconnect || project.as_ref().is_some_and(|p| p.name != name) {
                 if row.contains_key("filePath") {
                     let file = row.get("filePath").and_then(Value::as_str).filter(|s| !s.is_empty());
                     unsaved = file.is_none();
@@ -688,11 +715,9 @@ impl Observer {
                 }
             }
             let previous = self.previous.borrow().clone();
-            let other_file = previous.as_ref().and_then(|p| p.path.as_ref()).zip(path.as_ref()).is_some_and(|(a, b)| a != b);
-            let continues = previous.as_ref().is_some_and(|p| p.identity == identity || (connection.reconnected.get() && !other_file));
-
-            let key = if continues { previous.as_ref().unwrap().key.clone() } else { stringify(&json!([connection.generation, epoch, identity])) };
-            let after_reconnect = connection.reconnected.replace(false);
+            let key = observation_key(
+                previous.as_ref(), &connection.generation, epoch, &identity, path.as_deref(), after_reconnect.then_some(lease),
+            );
 
             let pinned = if let Some(pin) = hints.as_ref().and_then(|h| h.pinned.as_ref()) {
                 let tree = if pin.live == Some(true) {
@@ -772,6 +797,8 @@ impl Observer {
             let project_ref = project_id.map(|id| ProjectRef { id, name: name.clone() });
             *self.previous.borrow_mut() =
                 Some(Previous { read_only, key: key.clone(), identity: identity.clone(), path: path.clone(), project: project_ref.clone() });
+            // A failed or superseded read mustn't spend the reconnect before the new key is established.
+            connection.reconnected.set(false);
 
             let saved_at = path
                 .as_ref()
@@ -1432,6 +1459,28 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_reconnect_needs_a_confirmed_file_before_reusing_the_open_sets_key() {
+        let unsaved = Previous {
+            read_only: false,
+            key: observation_key(None, "live", 7., "a", None, None),
+            identity: "a".into(),
+            path: None,
+            project: None,
+        };
+        let saved = Previous { path: Some("song.als".into()), ..unsaved.clone() };
+        let look = |last, identity, path, reconnect| observation_key(Some(last), "live", 7., identity, path, reconnect);
+        // A first save under the same uninterrupted identity can flush pending notes.
+        assert_eq!(look(&unsaved, "a", Some("song.als"), None), unsaved.key);
+        assert_eq!(look(&saved, "b", Some("song.als"), Some(3)), saved.key);
+        assert_ne!(look(&saved, "a", Some("different.als"), Some(3)), saved.key);
+        assert_ne!(look(&saved, "a", None, Some(3)), saved.key);
+        assert_ne!(look(&unsaved, "b", Some("different.als"), Some(3)), unsaved.key);
+        let recovered = look(&unsaved, "a", None, Some(3));
+        assert_ne!(recovered, unsaved.key);
+        assert_ne!(recovered, look(&unsaved, "a", None, Some(4)));
+    }
 
     #[test]
     fn the_sets_scale_is_named_when_it_says_something() {

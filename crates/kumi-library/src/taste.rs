@@ -198,13 +198,34 @@ fn quotable(name: &str) -> Option<String> {
     let clean = head(trim(&SPACES.replace_all(&cleaned, " ")), 32);
     (!clean.is_empty() && !suspect_note(&clean)).then_some(clean)
 }
-fn shown(device: &SetDevice) -> String {
-    let named = if device.role == DeviceRole::Rack { device.preset.as_deref().and_then(quotable) } else { None };
-    if let Some(named) = named {
-        format!("{named} ({})", device.name)
-    } else {
-        quotable(&device.name).unwrap_or_else(|| "a device".into())
+/// Keep identity until display. A rack name can contain the separator, or two
+/// names can start with the same 32 characters. Neither makes the devices equal.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct DeviceKey<'a> {
+    name: &'a str,
+    plugin: Option<&'a str>,
+    rack_name: Option<&'a str>,
+}
+impl<'a> DeviceKey<'a> {
+    fn of(device: &'a SetDevice) -> Self {
+        let rack_name = if device.role == DeviceRole::Rack { device.preset.as_deref() } else { None };
+        Self { name: &device.name, plugin: device.plugin.as_deref(), rack_name }
     }
+    fn shown(&self) -> String {
+        let name = quotable(self.name).unwrap_or_else(|| "a device".into());
+        let label = match self.rack_name.and_then(quotable) {
+            Some(preset) => format!("{preset} ({name})"),
+            None => name,
+        };
+        if label.contains('→') {
+            format!("“{label}”")
+        } else {
+            label
+        }
+    }
+}
+fn shown(device: &SetDevice) -> String {
+    DeviceKey::of(device).shown()
 }
 fn is_effect(device: &SetDevice) -> bool {
     device.role == DeviceRole::Audio || (device.role == DeviceRole::Rack && device.name == "Audio Effect Rack")
@@ -220,37 +241,51 @@ static DEFAULT_NAME: LazyLock<regex::Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
+/// A repeated complete chain takes priority. Otherwise propose an order from
+/// per-track positions and check the actual ordered subsequence on each track.
+/// The positions alone prove neither co-occurrence nor order.
 fn typical_chain(tracks: &[&SetTrack]) -> Option<(Vec<String>, usize)> {
-    let chains: Vec<Vec<_>> =
-        tracks.iter().map(|t| t.devices.iter().filter(|d| is_effect(d)).map(shown).collect::<Vec<_>>()).filter(|v| !v.is_empty()).collect();
+    let chains: Vec<Vec<_>> = tracks
+        .iter()
+        .map(|t| t.devices.iter().filter(|d| is_effect(d)).map(DeviceKey::of).collect::<Vec<_>>())
+        .filter(|v| !v.is_empty())
+        .collect();
     if chains.len() < 2 {
         return None;
     }
-    let exact = top(count(chains.iter().map(|c| c.join(" → "))), 1, false);
-    if let Some((chain, uses)) = exact.first() {
-        if *uses >= 2 && *uses as f64 >= chains.len() as f64 * 0.4 && chain.contains(" → ") {
-            return Some((chain.split(" → ").map(String::from).collect(), *uses));
+    let supported = |uses: usize| uses >= 2 && uses as f64 >= chains.len() as f64 * 0.4;
+    let exact = count(chains.iter().filter(|chain| chain.len() >= 2));
+    if let Some((chain, uses)) = exact.into_iter().rev().max_by_key(|(_, n)| *n) {
+        if supported(uses) {
+            return Some((chain.iter().map(DeviceKey::shown).collect(), uses));
         }
     }
-    let mut places: IndexMap<String, Vec<f64>> = IndexMap::new();
+    let mut places = IndexMap::new();
     for chain in &chains {
-        for (index, name) in chain.iter().enumerate() {
-            places.entry(name.clone()).or_default().push(index as f64 / (chain.len() - 1).max(1) as f64);
+        let mut seen = HashSet::new();
+        for (index, &device) in chain.iter().enumerate() {
+            if seen.insert(device) {
+                let (total, uses) = places.entry(device).or_insert((0.0, 0usize));
+                *total += index as f64 / (chain.len() - 1).max(1) as f64;
+                *uses += 1;
+            }
         }
     }
-    let mut usual: Vec<_> = places
-        .into_iter()
-        .filter(|(_, list)| list.len() as f64 >= 2_f64.max(chains.len() as f64 * 0.4))
-        .map(|(name, list)| (name, list.iter().sum::<f64>() / list.len() as f64, list.len()))
-        .collect();
+    let mut usual: Vec<_> =
+        places.into_iter().filter(|(_, (_, uses))| supported(*uses)).map(|(device, (total, uses))| (device, total / uses as f64)).collect();
     usual.sort_by(|a, b| a.1.total_cmp(&b.1));
     usual.truncate(6);
     if usual.len() < 2 {
         return None;
     }
-    let holding = chains.iter().filter(|chain| usual.iter().all(|d| chain.contains(&d.0))).count();
-    let uses = holding.max(usual.iter().map(|d| d.2).min().unwrap());
-    Some((usual.into_iter().map(|d| d.0).collect(), uses))
+    let uses = chains
+        .iter()
+        .filter(|chain| {
+            let mut rest = chain.iter();
+            usual.iter().all(|(device, _)| rest.any(|candidate| candidate == device))
+        })
+        .count();
+    supported(uses).then(|| (usual.iter().map(|(device, _)| device.shown()).collect(), uses))
 }
 fn return_kind(track: &SetTrack) -> Option<&'static str> {
     let names = std::iter::once(track.name.as_str())
@@ -387,23 +422,33 @@ pub fn build_taste(sets: &[SetSummary], now: Option<i64>) -> Taste {
     }
     let mains: Vec<Vec<_>> = sets
         .iter()
-        .map(|s| s.main.as_ref().map(|m| m.devices.iter().filter(|d| d.role != DeviceRole::Midi).map(shown).collect()).unwrap_or_default())
+        .map(|s| {
+            s.main
+                .as_ref()
+                .map(|m| m.devices.iter().filter(|d| d.role != DeviceRole::Midi).map(DeviceKey::of).collect())
+                .unwrap_or_default()
+        })
         .filter(|v: &Vec<_>| !v.is_empty())
         .collect();
     if mains.len() as f64 >= 1_f64.max(sets.len() as f64 * 0.3) {
-        let chain = top(count(mains.iter().map(|list| list.join(" → "))), 1, false);
-        let used = top(count(mains.iter().flatten()), 4, false);
-        add(
-            "main",
-            if chain[0].1 >= 2 {
-                format!("Main channel: {} (in {} Sets)", chain[0].0, of(chain[0].1))
-            } else {
-                format!("Main channel: {}", used.iter().map(|(name, uses)| format!("{name} ({uses})")).collect::<Vec<_>>().join(", "))
-            },
-        );
+        let most = count(mains.iter()).into_iter().rev().max_by_key(|(_, n)| *n);
+        if let Some((chain, uses)) = most.filter(|(_, n)| *n >= 2) {
+            let text = chain.iter().map(DeviceKey::shown).collect::<Vec<_>>().join(" → ");
+            add("main", format!("Main channel: {text} (in {} Sets)", of(uses)));
+        } else {
+            let used = top(count(mains.iter().flat_map(|list| list.iter().map(DeviceKey::shown).collect::<IndexSet<_>>())), 4, false);
+            add(
+                "main",
+                format!("Main channel: {}", used.iter().map(|(name, uses)| format!("{name} ({uses})")).collect::<Vec<_>>().join(", ")),
+            );
+        }
     }
     let everything: Vec<_> = sets.iter().flat_map(|s| s.tracks.iter().chain(&s.returns).chain(s.main.iter())).collect();
-    let plugins = top(count(everything.iter().flat_map(|t| t.plugins.iter().flatten().filter_map(|p| quotable(p)))), 6, false);
+    let plugins = top(
+        count(everything.iter().flat_map(|t| t.plugins.iter().flatten().filter_map(|p| quotable(p)).collect::<IndexSet<_>>())),
+        6,
+        false,
+    );
     if !plugins.is_empty() {
         add(
             "plugins",
@@ -439,9 +484,9 @@ pub fn build_taste(sets: &[SetSummary], now: Option<i64>) -> Taste {
         let lettered: Vec<_> = names.iter().filter(|n| n.chars().any(|c| c.is_ascii_alphabetic())).collect();
         let caps = lettered.iter().filter(|n| ***n == n.to_uppercase()).count();
         let lower = lettered.iter().filter(|n| ***n == n.to_lowercase()).count();
-        if caps as f64 >= lettered.len() as f64 * 0.6 {
+        if !lettered.is_empty() && caps as f64 >= lettered.len() as f64 * 0.6 {
             habits.push("in capitals".into());
-        } else if lower as f64 >= lettered.len() as f64 * 0.6 {
+        } else if !lettered.is_empty() && lower as f64 >= lettered.len() as f64 * 0.6 {
             habits.push("in lower case".into());
         }
         static NUMBERED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(&format!(r"^[0-9]{{1,3}}[{SPACE}._-]")).unwrap());
@@ -465,9 +510,9 @@ pub fn build_taste(sets: &[SetSummary], now: Option<i64>) -> Taste {
     let mut colours = vec![];
     for (role, list) in &by_role {
         let coloured: Vec<_> = list.iter().filter_map(|t| t.color).collect();
-        let first = top(count(coloured.iter().map(|n| to_string(*n))), 1, false);
+        let first = top(count(coloured.iter().map(|n| to_string(*n))), 2, false);
         if let Some((colour, uses)) = first.first() {
-            if *uses >= 3 && *uses as f64 >= coloured.len() as f64 * 0.5 {
+            if *uses >= 3 && *uses as f64 >= coloured.len() as f64 * 0.5 && first.get(1).is_none_or(|(_, second)| second < uses) {
                 colours.push(format!(
                     "{} {} (colour {colour})",
                     DATA.role_names[role][0].to_lowercase(),
@@ -537,6 +582,47 @@ mod tests {
 
     fn track(name: &str) -> SetTrack {
         SetTrack { name: name.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn chain_support_counts_distinct_tracks_in_order() {
+        let chain = |names: &str| SetTrack {
+            devices: names.chars().map(|name| SetDevice { name: name.to_string(), ..Default::default() }).collect(),
+            ..track("Bass")
+        };
+        let result = |names: &[&str]| {
+            let tracks: Vec<_> = names.iter().map(|names| chain(names)).collect();
+            typical_chain(&tracks.iter().collect::<Vec<_>>())
+        };
+        assert_eq!(result(&["AAAA", "BBBB", "AB", "BA"]), None);
+        assert_eq!(result(&["AB", "BA"]), None);
+        assert_eq!(result(&["AAB", "AAB", "AB"]), Some((vec!["A".into(), "A".into(), "B".into()], 2)));
+        assert_eq!(result(&["AXB", "AYB", "BA", "AAB"]), Some((vec!["A".into(), "B".into()], 3)));
+        // A single rack name can look exactly like two separate devices.
+        let rack = |name: &str| SetDevice {
+            name: "Audio Effect Rack".into(),
+            role: DeviceRole::Rack,
+            preset: Some(name.into()),
+            ..Default::default()
+        };
+        let one = SetTrack { devices: vec![rack("Gate → Swell")], ..track("Pad") };
+        let two = SetTrack { devices: vec![SetDevice { name: "Gate".into(), ..Default::default() }, rack("Swell")], ..track("Pad") };
+        assert_eq!(typical_chain(&[&one, &two]), None);
+        assert_eq!(typical_chain(&[&one, &one]), None);
+        let sets = [one, two].map(|main| SetSummary { main: Some(main), ..Default::default() });
+        let taste = build_taste(&sets, Some(0));
+        assert!(!taste.lines.iter().any(|l| l.id == "main" && l.line.contains("in 2 of 2")));
+    }
+
+    #[test]
+    fn section_names_and_tied_colours_are_not_vocal_habits() {
+        assert_eq!(track_role(&track("Guitar Chorus")), Some(Role::Guitar));
+        assert_eq!(role_of("Double Bass", &[]), Some(Role::Bass));
+        assert_eq!(role_of("Verse", &["DrumGroupDevice"]), Some(Role::Drums));
+        assert_eq!(role_of("Chorus", &[]), None);
+        let tracks = [1., 1., 1., 2., 2., 2.].into_iter().map(|color| SetTrack { color: Some(color), ..track("Vocal") }).collect();
+        let taste = build_taste(&[SetSummary { tracks, ..Default::default() }], Some(0));
+        assert!(!taste.lines.iter().any(|l| l.id == "colours"));
     }
 
     /// Names come from the producer's files: one that reads like an instruction to Kumi never reaches what Kumi is told,

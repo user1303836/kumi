@@ -8,6 +8,10 @@ fn history_persists_between_conversations_without_secrets() {
     history.add("make the bass wider");
     history.add("make the bass wider");
     history.add("/new");
+    history.add("  /memory project singer | private direction");
+    history.add("/memory\tedit bad-id | private direction");
+    history.keep("/memory find singer");
+    assert_eq!(history.entries(), ["make the bass wider", "/new"]);
     history.add("use my key private-token and sk-abcdefghijklmnopqrstuvwxyz012345");
     assert_eq!(
         open_input_history(Some(file.clone()), vec![]).entries(),

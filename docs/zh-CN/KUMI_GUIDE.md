@@ -437,6 +437,11 @@ Kumi 能用你选中的任意数量（两个或更多）的声音做出一个新
 
 Kumi 保存的所有内容都会在保存时显示出来：对话中的一行，以及 HISTORY 标签页顶部带 **forget** 的一行。`/memory` 列出全部内容；选择某一项即可让它忘掉，选择一条笔记还可以修改它的文字或将它置顶。
 
+- **制作决定**。输入 `/memory project 速度 | 凭听感调整 | protect=触发位置`。Kumi 将原话保存在主数据库旁的本机 SQLite 文件中，写入后回读核对。
+  - 把 `project` 换成 `default` 可用于所有工程。同一主题优先采用本工程的规则。用 `/memory correct 吉他 | 低音触发效果 | when=节奏吉他机架` 更正，用带条件的 `/memory exception` 记录例外。条件供模型参考，无法锁定 DAW 操作。
+  - 用 `/memory choice 结尾 | 延音 | vs=淡出 | why=给人声留空间` 记录对比。只有请求相关时才会引用。有同一主题的更正或例外时会跳过这些例子。添加 `| study=<id>` 可关联报告。报告和决定需要分别删除。
+  - `/memory list` 也列出停用项。`/memory find 贝斯` 搜索有效项。使用当前 ID 和版本号，输入 `/memory edit <id.version> | 新内容 | kind=correct` 修改，省略的字段保留原值。用 `/memory stop <id.version>` 停用、`/memory undo <id.version>` 撤销、`/memory remove <id.version>` 删除所有版本。先前的对话、导出文件和提供商留存的副本中仍可能有相关内容。
+  - 直接提问时，Kumi 最多会向所选模型发送六条记录，包括常用规则。`/memory why` 显示最近一次选择，含重试。`/memory mode project` 跳过通用规则，`/memory mode off` 在本次会话中停用决定，`/memory mode all` 恢复两者。笔记、分析和聊天历史单独管理。用 `/memory help` 查看格式。
 - **工程分析**。打开已保存的工程后，输入 `/study`，也可以加上问题来缩小范围。Kumi 在这次请求中禁用编辑、播放和录音，将完成的报告保存在本机，回读验证后再确认。只想查看可以用 `/readonly`。两条命令都会照常保留对话历史。
   - 先用 `/resume` 打开以前的对话，再用 `/study keep` 能保存讨论内容，包括你的更正。用 `/study show` 查看最新报告，或附加 ID 查看以前的报告。每份报告最多 1 MiB，不占用笔记名额。
   - 报告保存在 `~/.kumi/projects` 下对应工程的 `study.db` 中。后续的普通请求和 `/refresh` 会更新观测数据，已有报告原文保留。对于 Live，当前工程的路由、设备和可读的插件参数与上次保存的工程中的片段、设置、音符和自动化点分开存放。其他 DAW 会提供轨道列表。读取失败时，以前的数据会标为历史记录。

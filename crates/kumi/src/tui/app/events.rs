@@ -465,7 +465,11 @@ impl TuiApp {
                 };
                 self.memory_line(MemoryKind::Note, &line);
                 let key = format!("note:{}:{}{}", scope_key(scope), if pending { "pending:" } else { "" }, note.id);
-                self.keep(key, MemoryKind::Note, &note.text, Forget::Note(note.id));
+                // Older logs used s1 for both temporary and saved notes. A historical
+                // temporary button must never remove a current saved note.
+                if !pending || note.id.starts_with("pending-") {
+                    self.keep(key, MemoryKind::Note, &note.text, Forget::Note(note.id));
+                }
             }
             SessionEvent::Memory(MemoryEvent::Forgot { scope, note }) => {
                 self.memory_line(MemoryKind::Note, &format!("Forgot: {}", note.text));

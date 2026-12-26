@@ -81,6 +81,49 @@ pub struct TechniqueDraft {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaces: Option<String>,
 }
+/// The technique actually consulted. Short labels such as t1 are reusable.
+/// Database stores also bind the read to the immutable row, kept out of prompts.
+#[derive(Clone)]
+pub struct TechniqueRead {
+    pub(crate) technique: Technique,
+    pub(crate) row_id: Option<String>,
+}
+impl TechniqueRead {
+    pub(crate) fn same_version(&self, other: &Self) -> bool {
+        let (a, b) = (&self.technique, &other.technique);
+        self.row_id == other.row_id && a.id == b.id && a.at == b.at && a.updated == b.updated && a.body == b.body && a.request == b.request
+    }
+}
+/// Trusted store clients can merge by name. Model saves and answers to offers
+/// can only insert a new name or refine the exact version that was read.
+pub(crate) enum TechniqueTarget {
+    Trusted,
+    New,
+    Read(Box<TechniqueRead>),
+}
+impl TechniqueTarget {
+    pub(crate) fn checked(expected: Option<TechniqueRead>) -> Self {
+        match expected {
+            Some(read) => Self::Read(Box::new(read)),
+            None => Self::New,
+        }
+    }
+    pub(crate) fn accepts(&self, draft: &TechniqueDraft, list: &[Technique], current: Option<&TechniqueRead>) -> bool {
+        let id = draft.replaces.as_deref();
+        if matches!(self, Self::Trusted) {
+            return id.is_none() || current.is_some();
+        }
+        let name = draft.body.name.to_lowercase();
+        if list.iter().any(|t| Some(t.id.as_str()) != id && t.body.name.to_lowercase() == name) {
+            return false;
+        }
+        match self {
+            Self::New => id.is_none(),
+            Self::Read(read) => id == Some(read.technique.id.as_str()) && current.is_some_and(|t| t.same_version(read)),
+            Self::Trusted => unreachable!(),
+        }
+    }
+}
 #[async_trait(?Send)]
 pub trait TechniqueStore {
     async fn list(&self) -> Result<Vec<Technique>, RuntimeError>;
@@ -90,9 +133,44 @@ pub trait TechniqueStore {
     /// whether it refined one.
     async fn keep(&self, draft: TechniqueDraft, request: Option<String>, at: f64) -> Result<(Technique, bool), RuntimeError> {
         let mut list = self.list().await?;
+        if draft.replaces.as_ref().is_some_and(|id| !list.iter().any(|t| &t.id == id)) {
+            return Err(RuntimeError::plain(STALE_TECHNIQUE));
+        }
         let (kept, refined, _) = keep_in(&mut list, draft, request, at);
         self.save(&list).await?;
         Ok((kept, refined))
+    }
+    /// For an offered refinement, check the version used to prepare the draft
+    /// before writing. An explicit replacement can never fall back to an insert.
+    async fn keep_checked(
+        &self,
+        draft: TechniqueDraft,
+        request: Option<String>,
+        at: f64,
+        expected: Option<TechniqueRead>,
+    ) -> Result<(Technique, bool), RuntimeError> {
+        let mut list = self.list().await?;
+        let current = draft
+            .replaces
+            .as_ref()
+            .and_then(|id| list.iter().find(|t| &t.id == id))
+            .cloned()
+            .map(|technique| TechniqueRead { technique, row_id: None });
+        if !TechniqueTarget::checked(expected).accepts(&draft, &list, current.as_ref()) {
+            return Err(RuntimeError::plain(STALE_TECHNIQUE));
+        }
+        let (kept, refined, _) = keep_in(&mut list, draft, request, at);
+        self.save(&list).await?;
+        Ok((kept, refined))
+    }
+    async fn read_version(&self, id: &str) -> Result<Option<TechniqueRead>, RuntimeError> {
+        Ok(self.list().await?.into_iter().find(|t| t.id == id).map(|technique| TechniqueRead { technique, row_id: None }))
+    }
+    async fn record_version(&self, read: &TechniqueRead, undone: bool, at: f64) -> Result<(), RuntimeError> {
+        if self.read_version(&read.technique.id).await?.is_some_and(|t| t.same_version(read)) {
+            self.record(&read.technique.id, undone, at).await?;
+        }
+        Ok(())
     }
     /// A build that used it went in (`undone` false), or the producer undid one.
     async fn record(&self, id: &str, undone: bool, at: f64) -> Result<(), RuntimeError> {
@@ -116,6 +194,7 @@ pub trait TechniqueStore {
         Ok(Some(found))
     }
 }
+pub(crate) const STALE_TECHNIQUE: &str = "Choose a new technique name or read the current technique and specify its ID in replaces.";
 pub const MAX_TECHNIQUES: usize = 40;
 /// The most of the producer's request a technique keeps.
 const MAX_REQUEST: usize = 200;
@@ -390,6 +469,8 @@ pub static NEGATIVE: LazyLock<Regex> = LazyLock::new(|| {
 /// A draft of what made a build work, with the build itself.
 struct Draft {
     draft: TechniqueDraft,
+    /// Bound at draft time. Reopening another t1 before answering cannot redirect it.
+    target: Option<TechniqueRead>,
     request: String,
     build: Vec<ChangeRecord>,
     tracks: HashSet<String>,
@@ -409,7 +490,7 @@ impl Draft {
 }
 /// A build that used a technique, watched for an undo.
 struct Use {
-    id: String,
+    read: TechniqueRead,
     build: Vec<ChangeRecord>,
 }
 #[derive(Default)]
@@ -423,7 +504,8 @@ struct DraftState {
     attended: bool,
     /// The producer's request of the last answer that built something for them.
     built: Option<String>,
-    read: Vec<String>,
+    /// The technique and the first change it could have influenced.
+    read: Vec<(TechniqueRead, usize)>,
     uses: Vec<Use>,
     turns: u32,
     offered_at: Option<u32>,
@@ -497,35 +579,49 @@ impl TechniqueDrafts {
     }
     /// A fresh or resumed conversation: what was drafted or offered belongs to the one left behind.
     pub fn reset(&self) {
-        let mut s = self.0.state.borrow_mut();
-        s.draft = None;
-        s.offer = None;
-        s.read.clear();
-        s.recent.clear();
-        s.built = None;
+        *self.0.state.borrow_mut() = DraftState::default();
     }
     /// The name of the offer the producer moved on from without an answer, if any.
     pub fn waiting(&self) -> Option<String> {
         self.0.state.borrow().offer.as_ref().filter(|o| o.carried).map(|o| o.draft.body.name.clone())
     }
-    /// The model's draft of what made this turn's build work. False when it isn't taken: work toward a
-    /// goal, with nobody to ask.
+    fn target(&self, draft: &TechniqueDraft) -> Option<TechniqueRead> {
+        let id = draft.replaces.as_ref()?;
+        let state = self.0.state.borrow();
+        state.read.iter().rev().find(|(r, _)| &r.technique.id == id).map(|(r, _)| r.clone())
+    }
+    /// A refinement must point at the technique actually read for this build.
     pub fn draft(&self, draft: TechniqueDraft) -> bool {
+        let target = self.target(&draft);
         let mut s = self.0.state.borrow_mut();
-        if !s.attended {
+        if !s.attended || (draft.replaces.is_some() && target.is_none()) {
             return false;
         }
         let build = unique(&s.recent);
         let tracks = build.iter().filter_map(|r| r.track.as_ref()).map(|t| &t.name).filter(|n| !n.is_empty()).cloned().collect();
         let request = s.request.clone();
-        s.draft = Some(Draft { draft, request, build, tracks, carried: false });
+        s.draft = Some(Draft { draft, target, request, build, tracks, carried: false });
         true
     }
-    pub fn read(&self, id: &str) {
+    fn read(&self, read: TechniqueRead) {
         let mut s = self.0.state.borrow_mut();
-        if !s.read.iter().any(|r| r == id) {
-            s.read.push(id.into());
+        let start = s.recent.len();
+        if !s.read.iter().any(|(r, _)| r.same_version(&read)) {
+            s.read.push((read, start));
         }
+    }
+    async fn forget(&self, id: &str) -> Result<Option<Technique>, RuntimeError> {
+        let gone = self.0.service.forget(id.into()).await?;
+        let mut s = self.0.state.borrow_mut();
+        s.read.retain(|(read, _)| read.technique.id != id);
+        s.uses.retain(|used| used.read.technique.id != id);
+        if s.draft.as_ref().is_some_and(|d| d.draft.replaces.as_deref() == Some(id)) {
+            s.draft = None;
+        }
+        if s.offer.as_ref().is_some_and(|d| d.draft.replaces.as_deref() == Some(id)) {
+            s.offer = None;
+        }
+        Ok(gone)
     }
     pub fn change(&self, record: ChangeRecord) {
         let undone = {
@@ -537,8 +633,8 @@ impl TechniqueDrafts {
             } else if applied && s.recent.len() < 500 {
                 s.recent.push(record.clone());
             }
-            if let Some(draft) = s.draft.as_mut().filter(|_| applied) {
-                if !update(&mut draft.build, &record) {
+            if let Some(draft) = s.draft.as_mut() {
+                if !update(&mut draft.build, &record) && applied {
                     draft.build.push(record.clone());
                 }
                 if let Some(track) = record.track.as_ref().filter(|t| !t.name.is_empty()) {
@@ -552,14 +648,14 @@ impl TechniqueDrafts {
             s.uses.retain_mut(|used| {
                 let gone = update(&mut used.build, &record) && mostly_undone(&used.build);
                 if gone {
-                    undone.push(used.id.clone());
+                    undone.push(used.read.clone());
                 }
                 !gone
             });
             undone
         };
-        for id in undone {
-            tokio::task::spawn_local(self.0.service.undone(id));
+        for read in undone {
+            tokio::task::spawn_local(self.0.service.record(read, true));
         }
     }
     /// The Set's tracks: an offer whose tracks are all gone is withdrawn.
@@ -588,10 +684,16 @@ impl TechniqueDrafts {
             if built && s.attended {
                 s.built = request_of(&s.request);
             }
-            let used = if built { std::mem::take(&mut s.read) } else { vec![] };
-            s.read.clear();
-            for id in &used {
-                s.uses.push(Use { id: id.clone(), build: build.clone() });
+            // A reference read after the edit cannot have informed it. A comparison
+            // between several techniques doesn't tell us which one was applied.
+            let reads = std::mem::take(&mut s.read);
+            let mut used = None;
+            if let [(read, start)] = reads.as_slice() {
+                let changes: Vec<_> = build[*start..].iter().filter(|r| r.state == ChangeState::Applied).cloned().collect();
+                if completed && !changes.is_empty() {
+                    s.uses.push(Use { read: read.clone(), build: changes });
+                    used = Some(read.clone());
+                }
             }
             let excess = s.uses.len().saturating_sub(WATCHED);
             s.uses.drain(..excess);
@@ -600,7 +702,7 @@ impl TechniqueDrafts {
             }
             let due = s.offered_at.is_none_or(|at| s.turns >= at + OFFER_GAP);
             let offer = match s.draft.take() {
-                Some(draft) if completed && s.attended && due && !draft.build.is_empty() => {
+                Some(draft) if completed && s.attended && due && built && !mostly_undone(&draft.build) => {
                     let summary = draft.summary();
                     s.offered_at = Some(s.turns);
                     s.offer = Some(draft);
@@ -610,8 +712,8 @@ impl TechniqueDrafts {
             };
             (used, offer)
         };
-        for id in used {
-            tokio::task::spawn_local(self.0.service.used(id));
+        if let Some(read) = used {
+            tokio::task::spawn_local(self.0.service.record(read, false));
         }
         offer
     }
@@ -621,7 +723,7 @@ impl TechniqueDrafts {
         if !keep {
             return async { Ok(true) }.boxed_local();
         }
-        let kept = self.0.service.keep(offer.draft, request_of(&offer.request));
+        let kept = self.0.service.keep(offer.draft, request_of(&offer.request), offer.target);
         async move { kept.await.map(|()| true) }.boxed_local()
     }
     /// Waits for what's being written to the store.
@@ -678,11 +780,16 @@ fn summary(t: &Technique) -> TechniqueSummary {
     }
 }
 impl TechniqueService {
-    fn keep(self: &Rc<Self>, draft: TechniqueDraft, request: Option<String>) -> LocalBoxFuture<'static, Result<(), RuntimeError>> {
+    fn keep(
+        self: &Rc<Self>,
+        draft: TechniqueDraft,
+        request: Option<String>,
+        target: Option<TechniqueRead>,
+    ) -> LocalBoxFuture<'static, Result<(), RuntimeError>> {
         let this = self.clone();
         self.queue.run(
             async move {
-                let (kept, refined) = this.store.keep(draft, request, now_ms() as f64).await?;
+                let (kept, refined) = this.store.keep_checked(draft, request, now_ms() as f64, target).await?;
                 (this.on_event)(TechniqueEvent {
                     action: if refined { TechniqueAction::Updated } else { TechniqueAction::Kept },
                     technique: summary(&kept),
@@ -692,20 +799,11 @@ impl TechniqueService {
             .boxed_local(),
         )
     }
-    /// A build that used it went in: it counts, and it's the latest one used.
-    fn used(self: &Rc<Self>, id: String) -> LocalBoxFuture<'static, ()> {
-        self.record(id, false)
-    }
-    /// The producer undid a build that used it: the use is taken back and counts against it when the list
-    /// is full and something has to make room.
-    fn undone(self: &Rc<Self>, id: String) -> LocalBoxFuture<'static, ()> {
-        self.record(id, true)
-    }
-    fn record(self: &Rc<Self>, id: String, undone: bool) -> LocalBoxFuture<'static, ()> {
+    fn record(self: &Rc<Self>, read: TechniqueRead, undone: bool) -> LocalBoxFuture<'static, ()> {
         let this = self.clone();
         self.queue.run(
             async move {
-                let _ = this.store.record(&id, undone, now_ms() as f64).await;
+                let _ = this.store.record_version(&read, undone, now_ms() as f64).await;
             }
             .boxed_local(),
         )
@@ -749,7 +847,7 @@ impl TechniqueTools {
         }
     }
     pub async fn forget(&self, id: &str) -> Result<Option<Technique>, RuntimeError> {
-        self.service.forget(id.into()).await
+        self.drafts.forget(id).await
     }
     pub async fn list(&self) -> Result<Vec<Technique>, RuntimeError> {
         self.service.store.list().await
@@ -804,10 +902,19 @@ impl KernelTool for TechniqueTool {
                 if !self.drafts.attended() {
                     return Ok(ToolResult::error("Work toward a goal keeps no techniques: nobody is there to ask for one."));
                 }
-                self.service.keep(draft, self.drafts.build_request()).await?;
+                let target = self.drafts.target(&draft);
+                if draft.replaces.is_some() && target.is_none() {
+                    return Ok(ToolResult::error(STALE_TECHNIQUE));
+                }
+                match self.service.keep(draft, self.drafts.build_request(), target).await {
+                    Err(RuntimeError::Plain(reason)) if reason == STALE_TECHNIQUE => return Ok(ToolResult::error(reason)),
+                    result => result?,
+                }
                 json!({"kept":name})
             } else if self.drafts.draft(draft) {
                 json!({"drafted":name})
+            } else if self.drafts.attended() {
+                return Ok(ToolResult::error("Read the technique to be refined before drafting a replacement."));
             } else {
                 json!({"drafted":name,"offered":false,"why":"Work toward a goal makes no techniques: nobody is there to ask."})
             };
@@ -815,17 +922,18 @@ impl KernelTool for TechniqueTool {
         }
         let id = input["id"].as_str().unwrap_or("");
         if action == "forget" {
-            return Ok(if self.service.forget(id.into()).await?.is_some() {
+            return Ok(if self.drafts.forget(id).await?.is_some() {
                 quiet(json!({"forgot":id}))
             } else {
                 ToolResult::error(format!("There's no technique {}.", cut(id, 8)))
             });
         }
         if action == "read" {
-            let Some(read) = self.service.store.list().await?.into_iter().find(|t| t.id == id) else {
+            let Some(version) = self.service.store.read_version(id).await? else {
                 return Ok(ToolResult::error(format!("There's no technique {}; the instructions list the ones kept.", cut(id, 8))));
             };
-            self.drafts.read(&read.id);
+            self.drafts.read(version.clone());
+            let read = version.technique;
             (self.service.on_event)(TechniqueEvent { action: TechniqueAction::Used, technique: summary(&read) });
             let mut whole = serde_json::to_value(&read.body).unwrap();
             whole["id"] = json!(read.id);

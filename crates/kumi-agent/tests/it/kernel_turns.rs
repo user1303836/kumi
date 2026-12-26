@@ -57,9 +57,10 @@ fn wire(request: &CallOptions) -> Value {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_step_asked_again_sends_what_it_first_sent_and_each_turn_carries_the_ones_before() {
     let asked = Rc::new(RefCell::new(vec![]));
+    let provider = Rc::new(BusyOnce { asked: asked.clone(), calls: Cell::new(0) });
     let binding = ModelBinding {
         id: "test/busy".into(),
-        model: Rc::new(BusyOnce { asked: asked.clone(), calls: Cell::new(0) }),
+        model: provider.clone(),
         prepare: Box::new(|request| CallOptions {
             prompt: [vec![Message::System { content: request.instructions, provider_options: None }], request.messages].concat(),
             tools: Some(request.tools),
@@ -98,6 +99,32 @@ async fn a_step_asked_again_sends_what_it_first_sent_and_each_turn_carries_the_o
         assert_eq!(settled[settled.len() - 2], *prompt.last().unwrap());
         assert_eq!(settled[settled.len() - 1]["content"][0]["text"], format!("answer {}", turn + 1));
     }
+    // The same retry must drop any decision withdrawn between attempts. Check
+    // this on a later turn so earlier conversation history is also present.
+    use futures::FutureExt;
+    use kumi_agent::core::contracts::{DecisionSource, Kernel};
+    provider.calls.set(0);
+    asked.borrow_mut().clear();
+    let once = Cell::new(true);
+    let source: DecisionSource = Rc::new(move |room, model| {
+        assert!(room > 100);
+        assert_eq!(model, "test/busy");
+        let first = once.replace(false);
+        async move {
+            if first {
+                " ephemeral".to_string()
+            } else {
+                String::new()
+            }
+        }
+        .boxed_local()
+    });
+    kernel.run_with_decisions("bass", vec![], signal(), Rc::new(|_| Ok(())), source).await.unwrap();
+    let last = |i: usize| wire(&asked.borrow()[i])["prompt"].as_array().unwrap().last().unwrap()["content"].clone();
+    assert_eq!(last(0).as_array().unwrap().len(), 1);
+    assert_eq!(last(0)[0]["text"], "bass ephemeral");
+    assert_eq!(last(1)[0]["text"], "bass");
+    assert!(!serde_json::to_string(&kernel.checkpoint().unwrap().messages).unwrap().contains("ephemeral"));
     kernel.close().await;
 }
 

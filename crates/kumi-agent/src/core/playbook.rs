@@ -24,6 +24,20 @@ pub enum Reaction {
     Liked,
     Disliked,
 }
+/// Only an unqualified reply to the result can judge it. A keyword in a request
+/// ("make a perfect fifth", "undo that other edit") is no verdict on the match.
+pub fn lesson_reaction(reply: &str) -> Option<Reaction> {
+    let reply = reply.trim().trim_end_matches(['!', '.', '。', '！']).trim_end().to_lowercase().replace('’', "'");
+    let reply = reply.strip_suffix(", thanks").or_else(|| reply.strip_suffix(", thank you")).unwrap_or(&reply);
+    match reply.trim_end_matches(['!', '.']) {
+        "i love it" | "love it" | "i love that" | "love that" | "i like it" | "sounds great" | "sounds good" | "that sounds great"
+        | "that sounds good" | "that's perfect" | "perfect" | "exactly right" | "👍" | "🔥" | "気に入った" | "いい音" | "我喜欢这个"
+        | "听起来很好" => Some(Reaction::Liked),
+        "don't like it" | "i don't like it" | "i hate it" | "hate it" | "not like that" | "that sounds wrong" | "sounds wrong"
+        | "that's wrong" | "👎" | "気に入らない" | "我不喜欢这个" => Some(Reaction::Disliked),
+        _ => None,
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lesson {
     pub id: String,
@@ -68,6 +82,16 @@ pub trait PlaybookStore {
         lessons.push(lesson.clone());
         self.save(&lessons).await?;
         Ok(existed)
+    }
+    /// A continuation can update an existing lesson, but it cannot recreate
+    /// one forgotten or set aside while the match was under way.
+    async fn update_if_present(&self, lesson: &Lesson) -> Result<bool, RuntimeError> {
+        let mut lessons = self.list().await?;
+        let Some(at) = lessons.iter().position(|l| l.id == lesson.id) else { return Ok(false) };
+        lessons.remove(at);
+        lessons.push(lesson.clone());
+        self.save(&lessons).await?;
+        Ok(true)
     }
     /// Forget a lesson: the lesson, if there was one.
     async fn forget(&self, id: &str) -> Result<Option<Lesson>, RuntimeError> {

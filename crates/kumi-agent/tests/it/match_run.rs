@@ -182,10 +182,11 @@ fn lessons_keep_improvements_and_goal_scores_round_like_javascript() {
     assert_eq!(lesson.moves.iter().map(|m| m.score).collect::<Vec<_>>(), vec![50.0, 55.0, 62.0]);
     assert_eq!(lesson.from, 50.0);
     assert_eq!(lesson.to, 62.0);
+    let label = format!("{}🎹", "a".repeat(59));
     let goal = lesson_from_goal(
         "recreate this pad",
         Some("bright"),
-        Some(GoalLeader { label: "A", chain: "Drift", score: 70.5 }),
+        Some(GoalLeader { label: &label, chain: "Drift", score: 70.5 }),
         Some(40.5),
         &[40.5, 40.0, 55.5, 70.5],
         1.0,
@@ -193,13 +194,25 @@ fn lessons_keep_improvements_and_goal_scores_round_like_javascript() {
     .unwrap();
     assert_eq!((goal.from, goal.to), (41.0, 71.0));
     assert_eq!(goal.moves.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(), vec!["generation 1", "generation 3", "generation 4"]);
-}
-
-/// A lesson's winner is cut between characters, never through one (#675).
-#[test]
-fn a_lessons_winner_is_cut_between_characters() {
-    let label = format!("{}🎹", "a".repeat(59));
-    let leader = GoalLeader { label: &label, chain: "EQ Eight", score: 0.9 };
-    let lesson = lesson_from_goal("make the bass wider", None, Some(leader), Some(0.1), &[0.2, 0.5, 0.9], 1.0).unwrap();
-    assert_eq!(lesson.winner, "a".repeat(59));
+    // A lesson's winner is cut between characters, never through one (#675).
+    assert_eq!(goal.winner, "a".repeat(59));
+    for reply in ["love it, thanks", "That sounds great!", "👍", "気に入った"] {
+        assert_eq!(lesson_reaction(reply), Some(Reaction::Liked), "{reply}");
+    }
+    for reply in ["I don’t like it.", "👎", "我不喜欢这个。"] {
+        assert_eq!(lesson_reaction(reply), Some(Reaction::Disliked), "{reply}");
+    }
+    for reply in [
+        "make a perfect fifth",
+        "great, now turn down the kick",
+        "keep that bass dry",
+        "undo c2",
+        "no reverb on the snare",
+        "not perfect",
+        "sounds good?",
+        "love it but not the timing",
+        "cool the lead down",
+    ] {
+        assert_eq!(lesson_reaction(reply), None, "{reply}");
+    }
 }
