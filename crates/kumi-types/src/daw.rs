@@ -841,7 +841,7 @@ impl DawProfile {
             listen_method: crate::live_word!(listen_method),
             write_notes_tool: crate::live_word!(write_notes_tool),
             eq: crate::live_word!(eq),
-            read_answer: "each live_ read answers {live: {…}, observation: {…}}: a list's rows are live.items, and live.nextCursor is its next page's cursor (the last page has none). A read Live refuses ends the script, since Live then drops the refs read so far: leave out what a read can't take (a MIDI clip has no warp markers) rather than catch its failure",
+            read_answer: "each live_ read returns {live: {…}, observation: {…}}. Lists use live.items. For fast discovery use limit:100 and only the fields you need (fields:['ref'] for counts). Choose a budget covering the list. Follow live.nextCursor until absent, changing only cursor. A refused read drops refs and stops the script even if caught. Skip invalid reads such as warp markers on MIDI clips",
             middle_c_octave: 3,
             tracker_notes: false,
             structure_moves: STRUCTURE_MOVES,

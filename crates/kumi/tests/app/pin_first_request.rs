@@ -602,7 +602,9 @@ local_test!(a_script_naming_a_track_as_the_model_read_it_reaches_live_with_the_t
 // A read that fails in Live drops the refs the turn has read, the script's own among them: a script that skips the
 // failure ends there and says so, where it would otherwise answer with what it had as if that were all.
 local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_answer_goes_back, {
-    let code = "const [tracks, selection] = live_discover([{kind:'track'}, {kind:'selection'}]);\n\
+    let code = "const query = {kind:'track', limit:1024, budget:1000000, fields:['mediaKind']};\n\
+                const pages = live_discover([...Array(9).fill(query), {kind:'selection'}]);\n\
+                const [tracks, selection] = pages.slice(8);\n\
                 return [tracks.live.items.filter(track => track.mediaKind === 'midi').map(track => track.ref), selection.live.kind];";
     // (The fixture's Live has no answer for its Browser's roots: that read fails.)
     let skipping = "const tracks = live_discover({kind: \"track\"}).live.items;\n\
@@ -612,7 +614,8 @@ local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_
     // The track read would succeed on its own. The fixture has no scene reply, so the script must
     // stop even if it catches the error. The failed group must not return a partial track list.
     let missing = "try { return live_discover([{kind:'scene'}, {kind:'track'}]); } catch (error) {} return 'partial';";
-    let moved = "const [first, second] = live_discover([{kind:'track'}, {kind:'track'}]); return first.live.items[0].ref;";
+    // A very large read runs alone. A change across the two groups must still fail the whole script.
+    let moved = "const [first, second] = live_discover([{kind:'track', limit:100000}, {kind:'track'}]); return first.live.items[0].ref;";
     let script: Script = Rc::new(move |n| match n {
         1 => call("read_with_code", json!({"code": code})),
         2 => call("read_with_code", json!({"code": skipping})),
@@ -634,20 +637,37 @@ local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_
     assert_eq!(result["toolName"], "read_with_code", "{sent}");
     assert_eq!(
         result["output"],
-        json!({"type": "text", "value": "{\"result\":[[\"track:1\",\"track:3\"],\"selection\"],\"calls\":2}"}),
+        json!({"type": "text", "value": "{\"result\":[[\"track:1\",\"track:3\"],\"selection\"],\"calls\":10}"}),
         "{sent}"
     );
     CALLED.with(|calls| {
         let calls = calls.borrow();
         assert!(
+            calls.windows(12).any(|window| {
+                let track = |(name, args): &(String, Value)| {
+                    name == "live_discover"
+                        && args["kind"] == "track"
+                        && args["limit"].as_f64() == Some(1024.0)
+                        && args["budget"].as_f64() == Some(1000000.0)
+                };
+                window[..8].iter().all(track)
+                    && window[8].0 == "live_status"
+                    && track(&window[9])
+                    && window[10].0 == "live_discover"
+                    && window[10].1["kind"] == "selection"
+                    && window[11].0 == "live_status"
+            }),
+            "eight 1024-row reads can share one check, then the remaining reads need their own"
+        );
+        assert!(
             calls.windows(3).any(|window| {
                 window[0].0 == "live_discover"
-                    && window[0].1["kind"] == "track"
-                    && window[1].0 == "live_discover"
-                    && window[1].1["kind"] == "selection"
-                    && window[2].0 == "live_status"
+                    && window[0].1["limit"].as_f64() == Some(100000.0)
+                    && window[1].0 == "live_status"
+                    && window[2].0 == "live_discover"
+                    && window[2].1["kind"] == "track"
             }),
-            "the independent reads should share one final epoch check"
+            "the huge track read must run alone"
         );
     });
     let sent = serde_json::to_value(&requests[2].messages).unwrap();
