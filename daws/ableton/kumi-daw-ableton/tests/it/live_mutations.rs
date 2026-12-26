@@ -717,6 +717,8 @@ impl McpEndpoint for PictureFixture {
             .map(|name| {
                 let schema = if *name == "live_drum_pad_preview" {
                     json!({"type":"object","properties":{"action":{"enum":["load-sample","load-samples"]}}})
+                } else if *name == "live_device_parameter_preview" {
+                    json!({"type":"object","properties":{"values":{"type":"array"}}})
                 } else {
                     json!({"type":"object"})
                 };
@@ -1180,6 +1182,53 @@ async fn pad_loads_keep_standalone_undo_and_are_kept_only_for_a_plugin() {
                         assert!(begin.is_some() && begin < undo && undo < end, "{tool}: {calls:?}");
                     }
                 }
+            }
+        })
+        .await;
+}
+
+/// Explicit groups keep their own undo, with the single settings between them still applied together.
+#[tokio::test(flavor = "current_thread")]
+async fn parameter_batches_keep_the_values_the_plan_already_grouped() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let device = "7:device:0:0";
+            let (drive, mix) = ("7:parameter:7:device:0:0:1", "7:parameter:7:device:0:0:2");
+            let group =
+                |a: f64, b: f64| json!({"deviceRef":device,"values":[{"parameterRef":drive,"value":a},{"parameterRef":mix,"value":b}]});
+            for streamed in [false, true] {
+                let previews = Rc::new(RefCell::new(Vec::new()));
+                let seen = previews.clone();
+                let integration = pictured(
+                    vec!["live_status", "live_device_parameter_preview", "live_device_parameter_apply"],
+                    move |name, args| match name {
+                        "live_device_parameter_preview" => {
+                            let mut seen = seen.borrow_mut();
+                            seen.push(Value::Object(args.clone()));
+                            json!({"transactionId":format!("tx{}",seen.len()),"epoch":7,"confirmation":"apply"})
+                        }
+                        "live_device_parameter_apply" => json!({"transactionId":args["transactionId"],"state":"applied"}),
+                        _ => unreachable!(),
+                    },
+                    &[(device, "device"), (drive, "parameter"), (mix, "parameter")],
+                    Rc::default(),
+                )
+                .await;
+                let input = plan(json!([
+                    {"tool":"set_device_parameter","input":group(0.1,0.2)},
+                    {"tool":"set_device_parameter","input":{"deviceRef":device},"each":{"parameterRef":[drive,mix],"value":[0.3,0.4]}},
+                    {"tool":"set_device_parameter","input":group(0.5,0.6)}
+                ]));
+                let result = if streamed {
+                    let stream = integration.mutations.stream_changes(Signal::new(), Rc::new(|| {}));
+                    stream.push(&serde_json::to_string(&input).unwrap());
+                    stream.finish(Some(input)).await.unwrap()
+                } else {
+                    integration.mutations.make_changes(input, Signal::new()).await.unwrap()
+                };
+                assert!(!result.is_error, "{}", result.text);
+                assert_eq!(*previews.borrow(), [group(0.1, 0.2), group(0.3, 0.4), group(0.5, 0.6)]);
+                assert_eq!(integration.history.entries.borrow().len(), 3);
             }
         })
         .await;

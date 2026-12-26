@@ -22,8 +22,15 @@ use std::{cell::RefCell, rc::Rc};
 const TRANSPORT: [&str; 5] = ["play", "fire_scene", "launch_clip", "record", "jump_to_locator"];
 /// A drum rack's pads loaded together, and a device's parameters set together.
 const BATCHES: [Batch; 2] = [
-    Batch { tool: "load_sample_to_pad", kind: "load_samples_to_pads", key: "deviceRef", most: 16, what: "pads" },
-    Batch { tool: "set_device_parameter", kind: "set_device_parameters", key: "deviceRef", most: 64, what: "parameters" },
+    Batch { tool: "load_sample_to_pad", kind: "load_samples_to_pads", key: "deviceRef", already_grouped: None, most: 16, what: "pads" },
+    Batch {
+        tool: "set_device_parameter",
+        kind: "set_device_parameters",
+        key: "deviceRef",
+        already_grouped: Some("values"),
+        most: 64,
+        what: "parameters",
+    },
 ];
 fn row(value: &Value) -> JsonObject {
     value.as_object().cloned().unwrap_or_default()

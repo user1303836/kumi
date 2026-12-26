@@ -110,6 +110,8 @@ pub struct Batch {
     pub tool: &'static str,
     pub kind: &'static str,
     pub key: &'static str,
+    /// An input with this field already describes a whole change and must run on its own.
+    pub already_grouped: Option<&'static str>,
     pub most: usize,
     pub what: &'static str,
 }
@@ -968,6 +970,7 @@ impl Batch {
         let input = item.get("input").map(row).unwrap_or_default();
         item.get("tool").and_then(Value::as_str) == Some(self.tool)
             && !item.contains_key("as")
+            && self.already_grouped.is_none_or(|field| !input.contains_key(field))
             && input.get(self.key).is_some_and(|v| v.is_string() && key.is_none_or(|key| v == key))
     }
 }

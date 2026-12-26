@@ -319,28 +319,6 @@ fn shared(options: &LaunchOptions, path: &Path) -> LaunchOutcome {
     }
     LaunchOutcome::Shared
 }
-/// The bridge's stdin, stdout and stderr made non-inheritable. Kumi made them inheritable pipes, and Windows hands
-/// every inheritable handle to a child: the long-lived Extension Host would keep Kumi's pipes open after the bridge
-/// exits, so Kumi would never see it close. A child given one of them explicitly still gets its own copy.
-#[cfg(windows)]
-fn keep_std_handles_from_children() {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
-        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
-    }
-    const HANDLE_FLAG_INHERIT: u32 = 1;
-    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
-    for which in [-10i32 as u32, -11i32 as u32, -12i32 as u32] {
-        // SAFETY: plain handle queries and flag changes on this process's own standard handles.
-        unsafe {
-            let handle = GetStdHandle(which);
-            if !handle.is_null() && handle as isize != -1 {
-                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
-            }
-        }
-    }
-}
 /// Start only one Extension Host across bridge instances and wait for this process's endpoint.
 pub async fn launch_extension(options: LaunchOptions) -> Result<LaunchOutcome, LiveError> {
     let io = |error: std::io::Error| LiveError::error(error.to_string());
@@ -412,7 +390,8 @@ pub async fn launch_extension(options: LaunchOptions) -> Result<LaunchOutcome, L
     #[cfg(windows)]
     {
         command.creation_flags(0x00000008 | 0x00000200 | 0x08000000);
-        keep_std_handles_from_children();
+        // The Extension Host can outlive the bridge. Let Kumi see its request pipe close.
+        kumi_common::process::keep_std_handles_from_children();
     }
     let mut child = command.spawn().map_err(io)?;
     let pid = child.id();
