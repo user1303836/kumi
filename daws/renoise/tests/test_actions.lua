@@ -167,18 +167,6 @@ test("actions: project_save writes the song's own file, or saves it as a new .xr
   H.no_dialogs()
 end)
 
-test("actions: the bridge says it has the actions", function()
-  local env = H.setup({ song = K.song_options() })
-  local peer = H.connect(env)
-  local frames = H.frames(peer)
-  ok(frames ~= nil)
-  local status = H.request(peer, "status", {})
-  ok(status.ok)
-  local methods = table.concat(T.load_payload_module("status").METHODS, ",")
-  ok(methods:find("audition_note,select,project_save", 1, true), methods)
-  H.no_dialogs()
-end)
-
 test("actions: status advertises every method the bridge answers (#361 N-N14)", function()
   local methods = {}
   for _, name in ipairs(T.load_payload_module("status").METHODS) do methods[name] = true end

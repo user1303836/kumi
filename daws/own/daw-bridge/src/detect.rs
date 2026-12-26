@@ -1480,35 +1480,6 @@ mod tests {
         assert_eq!(kernel_order, ps_order, "in ps's order");
     }
 
-    /// What a listing costs, the kernel's against `ps`'s, for a PR's numbers: `--run-ignored only --no-capture`, built
-    /// optimized.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    #[ignore = "a timing, not a check"]
-    fn a_listing_from_the_kernel_takes_a_moment() {
-        let time = |f: &dyn Fn() -> usize| {
-            let mut runs: Vec<f64> = (0..21)
-                .map(|_| {
-                    let start = std::time::Instant::now();
-                    assert!(f() > 0);
-                    start.elapsed().as_secs_f64() * 1000.0
-                })
-                .collect();
-            let first = runs[0];
-            runs.sort_by(f64::total_cmp);
-            format!("first {first:.2} ms, median {:.2} ms", runs[10])
-        };
-        let ps = || {
-            parse_processes(
-                &String::from_utf8_lossy(&std::process::Command::new("ps").args(["-axo", "pid=,comm="]).output().unwrap().stdout),
-                false,
-            )
-            .len()
-        };
-        println!("kernel: {}", time(&|| kernel_listing().len()));
-        println!("ps:     {}", time(&ps));
-    }
-
     /// This computer's listing has this test's own process in it, and where Kumi asks the system for a program's path
     /// (Linux's /proc, Windows' image name) it names this test's.
     #[test]

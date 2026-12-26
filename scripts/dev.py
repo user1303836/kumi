@@ -394,8 +394,7 @@ def check_steps(result: Affected, base: str, windows: bool = sys.platform == "wi
         steps.append(Step("the Renoise tool's tests", ["sh", "daws/renoise/tests/run.sh"], needs=("luajit",)))
     if "hermes-plugin" in result.areas:
         # Main's CI also runs Hermes's own `plugins validate` and `doctor` on it, against a pinned Hermes (the Hermes plugin job).
-        steps.append(Step("the Hermes plugin's tests", [python, "-m", "unittest", "discover", "-s", "hermes-plugin/tests",
-                                                         "-p", "test_*.py"], {"PYTHONDONTWRITEBYTECODE": "1"}))
+        steps.append(Step("the Hermes plugin's tests", [python, "scripts/test-hermes.py"], {"PYTHONDONTWRITEBYTECODE": "1"}))
     return steps
 
 

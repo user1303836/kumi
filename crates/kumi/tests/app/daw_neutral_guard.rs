@@ -1,8 +1,7 @@
 //! The app reaches each DAW only through its provider in the DAW table: outside src/daw/, nothing names a DAW's crates
 //! (kumi-daw-ableton, whose `app` module is Live's provider; kumi-daw-own, with REAPER's and Renoise's; kumi-daw-reaper;
 //! kumi-daw-renoise; kumi-daw-soundcraft; Live's bridge) or Live's modules (live_app, live_extension, bridge_setup,
-//! willington). Allowed:
-//! imports only unit tests use (`#[cfg(test)] use …`), and the uses listed below, each with why.
+//! willington). Imports confined to unit tests are allowed.
 
 use std::path::{Path, PathBuf};
 
@@ -20,9 +19,6 @@ const DAW_PARTS: [&str; 11] = [
     "bridge_setup",
     "willington",
 ];
-
-/// Uses allowed by file and phrase, with why.
-const ALLOWED: &[(&str, &str, &str)] = &[];
 
 fn sources(folder: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).unwrap() {
@@ -94,8 +90,7 @@ fn nothing_outside_the_daw_providers_names_lives_own_parts() {
                 test_only = trimmed.starts_with("#[cfg(test)]");
             }
             let named = words(code).into_iter().any(|(word, path)| DAW_PARTS.contains(&word.as_str()) && (path || using.is_some()));
-            let allowed = using == Some(true) || ALLOWED.iter().any(|(file, phrase, _)| name == *file && code.contains(phrase));
-            if named && !allowed {
+            if named && using != Some(true) {
                 found.push(format!("{name}:{}: {}", n + 1, line.trim()));
             }
             if code.contains(';') {
@@ -104,13 +99,4 @@ fn nothing_outside_the_daw_providers_names_lives_own_parts() {
         }
     }
     assert!(found.is_empty(), "these reach a DAW's own parts outside src/daw/; go through the DAW's provider:\n{}", found.join("\n"));
-}
-
-#[test]
-fn each_allowed_use_is_still_there() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for (file, phrase, why) in ALLOWED {
-        let text = std::fs::read_to_string(root.join(file)).unwrap();
-        assert!(text.contains(phrase), "{file} no longer has {phrase} ({why}): take it off the list");
-    }
 }

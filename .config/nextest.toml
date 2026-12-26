@@ -11,7 +11,9 @@ filter = '''
   | (binary_id(kumi-agent::it) & test(/^conversations::(where_the_file_system_cant_lock_the_lock_file_names_the_kumi_that_has_it|two_changes_in_the_second_the_file_system_keeps_are_both_seen)$/))
   | (binary_id(soundcraft-kumi::it) & test(/^(control|launch|server)::/))
 '''
-threads-required = "num-cpus"
+# Run them together at the start. Otherwise each group has to wait for the running tests to drain.
+priority = 100
+threads-required = "num-test-threads"
 
 # CI's two sets (.github/workflows/ci.yml and extended.yml). Main runs `ci` on Linux after each merge (pull requests run
 # no tests); the Extended workflow runs `extended`, every test, on Linux, macOS and Windows, by hand. What `ci` leaves
@@ -63,6 +65,13 @@ not (
 # A blocking test that runs past 30 s fails, by name: what takes that long belongs in `extended`, or needs making faster.
 slow-timeout = { period = "15s", terminate-after = 2 }
 fail-fast = false
+
+# The drum-pad replay parses the complete recording and does CPU work throughout. Run it alongside
+# at most three other tests on the four-core bridge runner, even with extra slots for socket waits.
+[[profile.ci.overrides]]
+filter = 'binary_id(ableton-mcp-server::it) & test(/^host_drum_pad::drum_pad_workflows_preserve_source_/)'
+priority = 90
+threads-required = 5
 
 # Every test. The longest (a Windows install lifecycle, a migration from 1.7.5) take two minutes; four is a hang.
 [profile.extended]

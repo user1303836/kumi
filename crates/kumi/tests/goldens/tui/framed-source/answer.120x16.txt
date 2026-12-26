@@ -1,15 +1,15 @@
   Kumi  ·  Night Drive                                                                                          ● Live
 
                                                                                 ╭─ FOCUS ──────────────────────────────╮
-                                                                                │ Night Drive                          │
-                            Kumi can see Night Drive.                           │ Your selection will show here        │
-                                                                                │                                      │
-                                       Try                                      │                                      │
-                             “What's on this track?”                            ├─ NOW ────────────────────────────────┤
-                             “Set the tempo to 124”                             │ Ready                                │
-                       “Why might my low end sound muddy?”                      ├─ HISTORY ────────────────────────────┤
-                                                                                │ Nothing changed yet                  │
-      Kumi keeps each Set's conversations: /conversations goes back to one.     │                                      │
+                            Kumi can see Night Drive.                           │ Night Drive                          │
+                                                                                │ Your selection will show here        │
+                               Try · click to edit                              │                                      │
+                             “What's on this track?”                            │                                      │
+                             “Set the tempo to 124”                             ├─ NOW ────────────────────────────────┤
+                       “Why might my low end sound muddy?”                      │ Ready                                │
+                                                                                ├─ HISTORY ────────────────────────────┤
+      Kumi keeps each Set's conversations: /conversations goes back to one.     │ Nothing changed yet                  │
+                  f1 help   f2 settings   / commands   @ tracks                 │                                      │
                                                                                 │                                      │
 ╭───────────────────────────────────────────────────────────── enter to send ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯

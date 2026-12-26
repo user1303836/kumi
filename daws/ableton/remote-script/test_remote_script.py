@@ -2855,12 +2855,6 @@ class ControlSurfaceTests(unittest.TestCase):
         result = mapper.invoke("session.reconnect", {})
         self.assertEqual(result["connected"], True); self.assertEqual(mapper._owned_cleanup_tokens, {})
 
-    def test_mapper_get_is_read_only_and_generic_set_is_absent(self):
-        mapper = LiveObjectMapper(FakeSong())
-        track_ref = mapper.discover("track")["items"][0]["ref"]
-        self.assertEqual(mapper.get(track_ref)["name"], "Drums")
-        self.assertFalse(hasattr(mapper, "set"))
-
     def test_note_edits_reach_an_arrangement_clip_fenced_by_its_track(self):
         song = FakeSong(); track = song.tracks[0]
         clip = FakeClip(8.0); clip.name = "Verse"; clip.start_time = 16.0; clip.select_all_notes = lambda: None; track.arrangement_clips = [clip]

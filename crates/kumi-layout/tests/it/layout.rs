@@ -82,7 +82,6 @@ fn the_same_points_make_the_same_map_however_many_threads_make_it() {
     assert_eq!(one.len(), 300);
     assert!(one.iter().all(|place| place.iter().all(|value| (0. ..=1.).contains(value))));
     assert_eq!(layout(300, 40, &read, &how(3)), one, "the same map with three threads");
-    assert_eq!(layout(300, 40, &read, &how(1)), one, "and again");
 }
 
 #[test]

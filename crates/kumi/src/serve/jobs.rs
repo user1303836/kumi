@@ -462,7 +462,7 @@ mod tests {
 
     /// Job `id`'s file once every write so far is done.
     fn file(ctx: &Ctx, id: &str) -> Value {
-        ctx.snapshots().flush();
+        ctx.snapshots().wait_for_writes();
         serde_json::from_slice(&std::fs::read(ctx.paths().state_dir.join("jobs").join(format!("{id}.json"))).unwrap()).unwrap()
     }
 

@@ -11,6 +11,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      cache_branch:
+        description: Save compiled Rust crates for repeated CI runs on this branch
+        type: boolean
+        default: false
   # GitHub drops a cache nobody has read for 7 days, and main has gone that long without a merge: then every run after is
   # cold. Each Monday (CodeQL's day) the jobs whose caches the next merge reads (Required CI's rust-lint, the Rust parts'
   # kumi-rust-linux and bridges-rust-linux, and sccache's entries for the workspace's crates) read them again.
@@ -38,7 +43,7 @@ jobs:
   required:
     # The check a pull request waits on, with Willington files, and the only job it runs: the change's whitespace; every
     # file belongs to a package or an area and the crates keep their layers; dev.py's, the release scripts' and the
-    # models catalog's tests; the installers' syntax. Then, for a change that builds Rust (dev.py's rust_lint: not docs,
+    # models catalog's tests; the installers' syntax. In parallel, for a change that builds Rust (dev.py's rust_lint: not docs,
     # the Renoise tool's Lua or the Hermes plugin alone), `cargo fmt --check` and the build with the one Clippy lint that
     # gates. On main it builds every time, which keeps the caches pull requests restore.
     name: Required CI
@@ -62,16 +67,6 @@ jobs:
       - name: The change's whitespace
         run: |
           if [ -n "$KUMI_BASE" ]; then git diff --check "$KUMI_BASE" HEAD; else git diff-tree --check --no-commit-id -r HEAD; fi
-      - name: Every tracked file belongs to a package or an area, the crates keep their layers, and the scripts' tests
-        run: |
-          python3 scripts/dev.py affected --check
-          python3 scripts/dev.py deps --check
-          python3 -m unittest discover -s scripts/tests -p test_dev.py
-          python3 -m unittest discover -s scripts/tests -p test_native_release.py
-          python3 -m unittest discover -s scripts/tests -p test_release.py
-          python3 -m unittest discover -s scripts/tests -p test_models_catalog.py
-      - name: The installers are POSIX sh, and PowerShell that parses and is ASCII
-        run: sh scripts/check-installers.sh .
       # The Rust rust-toolchain.toml pins, which releases build with too (.github/actions/rust-toolchain).
       - if: steps.affected.outputs.rust_lint == 'true'
         uses: ./.github/actions/rust-toolchain
@@ -87,39 +82,54 @@ jobs:
         with:
           shared-key: rust-lint
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: steps.affected.outputs.rust_lint == 'true'
-        run: cargo fmt --all --check
       # Everything runs on one thread with Rc<RefCell<…>>: a borrow held across an await panics when another task borrows
       # the same cell meanwhile. That one lint gates; the rest of Clippy is the author's to run.
-      - name: It builds, and no RefCell borrow is held across an await
-        if: steps.affected.outputs.rust_lint == 'true'
+      - name: Check areas and layers, scripts, installers and the affected Rust build
         env:
-          RUSTC_WRAPPER: sccache
-        run: cargo clippy --workspace --lib --bins --examples --locked -- -A clippy::all -D clippy::await_holding_refcell_ref
+          CHECK_RUST: ${{ steps.affected.outputs.rust_lint }}
+        run: |
+          set -euo pipefail
+          python3 scripts/dev.py affected --check
+          python3 scripts/dev.py deps --check
+          checks=()
+          if [ "$CHECK_RUST" = true ]; then
+            RUSTC_WRAPPER=sccache cargo clippy --workspace --lib --bins --examples --locked -- -A clippy::all -D clippy::await_holding_refcell_ref &
+            checks+=("$!")
+            cargo fmt --all --check &
+            checks+=("$!")
+          fi
+          sh scripts/check-installers.sh . &
+          checks+=("$!")
+          for suite in test_dev test_native_release test_release test_models_catalog; do
+            python3 -m unittest discover -s scripts/tests -p "$suite.py" &
+            checks+=("$!")
+          done
+          status=0
+          for pid in "${checks[@]}"; do wait "$pid" || status=1; done
+          exit "$status"
 
   rust-linux:
     # The `ci` tests (.config/nextest.toml) of every package, after a merge and by hand, never on a pull request: in four
-    # parts at once, so no part builds every test binary and each stays under four minutes on a slow runner. The app and
-    # Live's crate (kumi and kumi-daw-ableton, whose tests take the most time) in two halves by test binary, so each half
-    # builds only its own: their unit tests (--lib, --bins) with the app's terminal tests (tui), then their `it` tests
-    # with the app's commands (app), about the same test time each. Kumi's other crates (every package the others don't
-    # name, so a new crate is tested there); the bridges. A release waits for every part (scripts/release.py).
+    # parts at once. Split the app, Live, the library and the own bridge's host by target. One part builds the
+    # libraries, binaries and terminal tests, the other builds their integration and command tests. The other crates
+    # part picks up new packages. Keep a separate build for the remaining bridges and their different dependencies.
     name: Rust / ${{ matrix.label }}
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      # The workspace's crates from sccache (see Required CI; the step that compiles sets RUSTC_WRAPPER).
+      # By default only main saves the workspace's crates. For repeated manual runs, the first can
+      # populate this branch's own cache. PRs never write and main cannot restore a branch's entries.
       SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+      SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.cache_branch)) && 'READ_WRITE' || 'READ_ONLY' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { part: app-1, label: "Linux (the app and Live's crate, 1 of 2)", cache: kumi, targets: "--lib --bins --test tui", crates: "-p kumi -p kumi-daw-ableton" }
-          - { part: app-2, label: "Linux (the app and Live's crate, 2 of 2)", cache: kumi, targets: "--test it --test app", crates: "-p kumi -p kumi-daw-ableton" }
-          - { part: crates, label: "Linux (Kumi's other crates)", cache: kumi, targets: "--tests", crates: "--exclude kumi --exclude kumi-daw-ableton --exclude ableton-mcp-server --exclude daw-bridge --exclude daw-mcp-server --exclude reaper-kumi --exclude soundcraft-kumi" }
-          - { part: bridges, label: "Linux (bridges)", cache: bridges, targets: "--tests", crates: "-p ableton-mcp-server -p daw-bridge -p daw-mcp-server -p reaper-kumi -p soundcraft-kumi" }
+          - { part: app-1, label: "Linux (app, Live, library and bridge host, 1 of 2)", cache: kumi, targets: "--lib --bins --test tui", crates: "-p kumi -p kumi-daw-ableton -p kumi-library -p daw-mcp-server" }
+          - { part: app-2, label: "Linux (app, Live, library and bridge host, 2 of 2)", cache: kumi, targets: "--test it --test app", crates: "-p kumi -p kumi-daw-ableton -p kumi-library -p daw-mcp-server" }
+          - { part: crates, label: "Linux (Kumi's other crates)", cache: kumi, targets: "--tests", crates: "--exclude kumi --exclude kumi-daw-ableton --exclude kumi-library --exclude ableton-mcp-server --exclude daw-bridge --exclude daw-mcp-server --exclude reaper-kumi --exclude soundcraft-kumi" }
+          - { part: bridges, label: "Linux (bridges)", cache: bridges, targets: "--tests", crates: "-p ableton-mcp-server -p daw-bridge -p reaper-kumi -p soundcraft-kumi" }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/rust-toolchain
@@ -151,7 +161,11 @@ jobs:
         # (word splitting on purpose: the target and -p/--exclude options.) `--tests` builds what has tests (libraries,
         # programs, the tests' own binaries) and leaves the examples out: none has a test, and Required CI's build checks
         # them. The app's halves name their targets instead: a test binary a package lacks is skipped for it, not an error.
-        run: sh scripts/test-isolated.sh --profile ci ${{ matrix.targets }} ${{ matrix.crates }}
+        run: |
+          # The bridges spend much of their time waiting on local sockets. Tests that need the runner to
+          # themselves still reserve every slot in nextest.toml.
+          if [ "${{ matrix.part }}" = bridges ]; then export NEXTEST_TEST_THREADS=8; fi
+          sh scripts/test-isolated.sh --profile ci ${{ matrix.targets }} ${{ matrix.crates }}
       # The tests this part selected (`cargo nextest list`), to compare one run's tests with another's.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
@@ -178,24 +192,25 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0 (Node 24)
         with:
           python-version: "3.11"
-      - name: The Remote Script's tests, on Live's Python
-        working-directory: daws/ableton/remote-script
-        run: |
-          python3.11 -m unittest discover -s . -p 'test_*.py'
-          python3.11 -m compileall -q AbletonMcpBridge
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0 (Node 24)
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: daws/ableton/live-extension/package-lock.json
-      - name: The Live extension's tests
-        working-directory: daws/ableton/live-extension
-        run: |
-          npm ci --ignore-scripts
-          npm test
-      - name: The Renoise tool's LuaJIT, built from a pinned commit
+      - name: The Ableton tests and the Renoise tool's pinned LuaJIT build
         run: |
           set -euo pipefail
+          (
+            cd daws/ableton/remote-script
+            python3.11 -m unittest discover -s . -p 'test_*.py' &&
+              python3.11 -m compileall -q AbletonMcpBridge
+          ) &
+          remote=$!
+          (
+            cd daws/ableton/live-extension
+            npm ci --ignore-scripts && npm test
+          ) &
+          extension=$!
           prefix="$RUNNER_TEMP/luajit"
           mkdir "$RUNNER_TEMP/luajit-src"
           cd "$RUNNER_TEMP/luajit-src"
@@ -205,6 +220,10 @@ jobs:
           make -j"$(nproc)" PREFIX="$prefix" > /dev/null
           make install PREFIX="$prefix" > /dev/null
           echo "$prefix/bin" >> "$GITHUB_PATH"
+          status=0
+          wait "$remote" || status=1
+          wait "$extension" || status=1
+          exit "$status"
       - name: lua-language-server 3.19.2, and Renoise's API 6.2 definitions
         run: |
           set -euo pipefail
@@ -220,13 +239,22 @@ jobs:
           git checkout -q FETCH_HEAD
           echo "$RUNNER_TEMP/luals/bin" >> "$GITHUB_PATH"
           echo "RENOISE_DEFINITIONS=$RUNNER_TEMP/definitions/library" >> "$GITHUB_ENV"
-      # run.sh runs the type check beside the tests, which run on one core.
+      # Each invocation owns its mock and temporary files. The first also runs the required type check.
       - name: The Renoise tool's tests and the type check, at once (a missing lua-language-server fails)
         env:
           KUMI_REQUIRE_LUALS: "1"
           # The tests' temporary folders in memory, as the Rust tests' are.
           TMPDIR: /dev/shm
-        run: sh daws/renoise/tests/run.sh
+        run: |
+          parts=()
+          for part in 1 2 3 4; do
+            if [ "$part" != 1 ]; then export KUMI_SKIP_LUALS=1; fi
+            KUMI_RENOISE_PART="$part/4" sh daws/renoise/tests/run.sh &
+            parts+=("$!")
+          done
+          status=0
+          for pid in "${parts[@]}"; do wait "$pid" || status=1; done
+          exit "$status"
 
   hermes-plugin:
     # Kumi's Hermes Agent plugin (hermes-plugin/), after a merge and by hand: its tests on Hermes's own Python, and the
@@ -285,9 +313,9 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           "$PYTHON" --version
-          python3.11 -m unittest discover -s hermes-plugin/tests -p 'test_*.py' > "$RUNNER_TEMP/tests-3.11.log" 2>&1 &
+          python3.11 scripts/test-hermes.py > "$RUNNER_TEMP/tests-3.11.log" 2>&1 &
           floor=$!
-          "$PYTHON" -m unittest discover -s hermes-plugin/tests -p 'test_*.py' > "$RUNNER_TEMP/tests-hermes.log" 2>&1 &
+          "$PYTHON" scripts/test-hermes.py > "$RUNNER_TEMP/tests-hermes.log" 2>&1 &
           hermes=$!
           floor_status=0; wait "$floor" || floor_status=$?
           hermes_status=0; wait "$hermes" || hermes_status=$?
@@ -327,9 +355,15 @@ jobs:
         working-directory: hermes-plugin/ui
         run: |
           npm ci --ignore-scripts
-          npm run typecheck
-          npm test
-          npm run check
+          npm run typecheck &
+          types=$!
+          npm test &
+          tests=$!
+          status=0
+          npm run check || status=1
+          wait "$types" || status=1
+          wait "$tests" || status=1
+          exit "$status"
 
   main-failed:
     # Pull requests run no tests, so main's run is the first to test a change, and a release waits for it: a red run

@@ -275,8 +275,9 @@ impl Fixture {
         CALL_PRIVATE.scope(private, run(&self.ctx, call)).await
     }
     async fn done(&self, id: &str) -> Value {
-        tokio::time::timeout(Duration::from_secs(10), self.ctx.jobs().all_settled()).await.unwrap();
-        self.ctx.snapshots().flush();
+        // Wait for both the job and its file. Nextest bounds a hang in either.
+        self.ctx.jobs().all_settled().await;
+        self.ctx.snapshots().wait_for_writes();
         self.ctx.jobs().get(id, &self.ctx.paths().state_dir).unwrap()
     }
     fn assert_private(&self) {

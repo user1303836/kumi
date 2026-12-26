@@ -1,15 +1,15 @@
   Kumi  ·  Night Drive                                                                                          ● Live
 
                                                                                 ╭─ FOCUS ──────────────────────────────╮
-                                                                                │ Night Drive                          │
-                            Kumi can see Night Drive.                           │ Your selection will show here        │
-                                                                                │                                      │
-                                       Try                                      │                                      │
-                             “What's on this track?”                            ├─ NOW ────────────────────────────────┤
-                             “Set the tempo to 124”                             │ ✓ Changed the bass                   │
-                       “Why might my low end sound muddy?”                      ├─ HISTORY 1 ──────────────────────────┤
-                                                                                │ ✓ Changed the bass              undo │
-      Kumi keeps each Set's conversations: /conversations goes back to one.     │                                      │
+                            Kumi can see Night Drive.                           │ Night Drive                          │
+                                                                                │ Your selection will show here        │
+                               Try · click to edit                              │                                      │
+                             “What's on this track?”                            │                                      │
+                             “Set the tempo to 124”                             ├─ NOW ────────────────────────────────┤
+                       “Why might my low end sound muddy?”                      │ ✓ Changed the bass                   │
+                                                                                ├─ HISTORY 1 ──────────────────────────┤
+      Kumi keeps each Set's conversations: /conversations goes back to one.     │ ✓ Changed the bass              undo │
+                  f1 help   f2 settings   / commands   @ tracks                 │                                      │
                                                                                 │                                      │
 ╭───────────────────────────────────────────────────────────── enter to send ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯

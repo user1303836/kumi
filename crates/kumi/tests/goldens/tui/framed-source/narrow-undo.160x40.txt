@@ -19,7 +19,7 @@
                                                                                                                   │                                            │
                                              Kumi can see Night Drive.                                            │                                            │
                                                                                                                   │                                            │
-                                                        Try                                                       ├─ HISTORY 2 ────────────────────────────────┤
+                                                Try · click to edit                                               ├─ HISTORY 2 ────────────────────────────────┤
                                               “What's on this track?”                                             │ ○ Previous change                  no undo │
                                               “Set the tempo to 124”                                              │ ✓ Changed the bass                    kept │
                                         “Why might my low end sound muddy?”                                       │                                            │
@@ -33,7 +33,7 @@
                                                                                                                   │                                            │
                                                                                                                   │                                            │
                                                                                                                   │                                            │
-                                                                                                                  │                                            │
+                                   f1 help   f2 settings   / commands   @ tracks                                  │                                            │
                                                                                                                   │                                            │
 ╭─────────────────────────────────────────────────────────────────────────────────────────────── enter to send ─╮ │                                            │
 ╰─ Ask Kumi about your Set                                                                                     ─╯ ╰────────────────────────────────────────────╯

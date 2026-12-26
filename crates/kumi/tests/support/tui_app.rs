@@ -972,8 +972,14 @@ impl Harness {
         self.emit(serde_json::json!({"type":"observation","label":"Current open Set: Night Drive — Remote Script · real-live"}));
     }
     pub async fn type_text(&self, s: &str) {
+        if s == "\x1b" {
+            return self.escape().await;
+        }
         self.input.write(s);
-        delay(45).await;
+        // The next key can act on rows from the last draw. Publish this frame before typing again.
+        // Tests that need an asynchronous result wait for its call or screen.
+        tokio::task::yield_now().await;
+        self.app.flush();
     }
     /// Esc alone, read as Esc before anything typed after it: the input waits its delay for more of a key, and a key
     /// typed meanwhile is read with it, as that key with alt. On a runner that stalls past both timers, a fixed wait
@@ -987,7 +993,8 @@ impl Harness {
         })
         .await
         .expect("Esc read as a key");
-        delay(45).await;
+        tokio::task::yield_now().await;
+        self.app.flush();
     }
     pub fn resize(&self, w: i32, h: i32) {
         self.output.width.set(w);
