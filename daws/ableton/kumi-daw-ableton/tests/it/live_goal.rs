@@ -443,7 +443,8 @@ impl Set {
                 for device in &mut copy.devices {
                     device.identity = next_identity();
                 }
-                answer["result"] = json!({"ref":format!("7:track:{}",at+1),"objectIdentity":copy.id.to_string(),"name":copy.name});
+                answer["result"] = json!({"ref":format!("7:track:{}",at+1),"objectIdentity":copy.id.to_string(),
+                    "name":copy.name,"index":at+1,"createdFingerprint":"a".repeat(64)});
                 self.undos.borrow_mut().insert(transaction, Undo::Remove(vec![copy.id]));
                 tracks.insert(at + 1, copy);
             }
@@ -547,6 +548,8 @@ impl McpEndpoint for Set {
         Ok(reply(match name {
             "live_discover" => self.discover(&args),
             "live_song_state" if self.bounded.borrow().is_some() => self.bounded.borrow().as_ref().unwrap().song_state(),
+            "live_undo_step_begin" if self.bounded.borrow().is_none() => json!({"open":true,"stepId":"plan-step"}),
+            "live_undo_step_end" if self.bounded.borrow().is_none() => json!({"closed":true,"stepId":"plan-step"}),
             "live_undo_step_begin" | "live_undo_step_end" => self.bounded.borrow().as_ref().unwrap().undo_step(self, name, &args)?,
             "live_undo" => self.undo(&args),
             "live_run_python" => self.python(&args),
@@ -1072,6 +1075,32 @@ fn kumis_own_limiter_goes_back_to_unity_even_after_a_leap_opened_a_new_rig() {
         let at = trial(&slot, &[("Synth", "Tone", 0.7)]);
         assert_eq!(goal.settle("Candidate", &at.knobs, &at.values, Signal::new()).await.unwrap(), None);
         assert_eq!(live.set.knob("Candidate", "Limiter", "Gain"), 0.5);
+    });
+}
+
+#[test]
+fn a_plan_can_rename_and_duplicate_its_copy_even_after_an_insertion_moves_it() {
+    on_a_paused_clock(async {
+        let live = Live::new(&[("Existing", &["Synth"])]).await;
+        let existing = live.set.tracks.borrow()[0].id;
+        let plan = json!({"steps":[
+            {"tool":"add_tracks_and_scenes","as":"source","input":{"tracks":[{"name":"Lead","kind":"midi","index":0}],"scenes":[]}},
+            {"tool":"change_structure","as":"copy","input":{"action":"duplicate-track","ref":"@source"}},
+            {"tool":"rename","input":{"kind":"track","ref":"@copy","name":"Echo"}},
+            {"tool":"change_structure","as":"second","input":{"action":"duplicate-track","ref":"@copy"}},
+            {"tool":"change_structure","input":{"action":"duplicate-track","ref":"@source"}},
+            {"tool":"rename","input":{"kind":"track","ref":"@second","name":"Late echo"}}
+        ]});
+        let done = live.mutations.make_changes(plan.as_object().unwrap().clone(), Signal::new()).await.unwrap();
+        assert!(!done.is_error, "{}", done.text);
+        // The last insertion pushed both named copies down one. The last rename must follow the second.
+        let tracks = live.set.tracks.borrow();
+        assert_eq!(
+            tracks.iter().map(|track| track.name.as_str()).collect::<Vec<_>>(),
+            ["Lead", "Lead copy", "Echo", "Late echo", "Existing"]
+        );
+        assert_eq!(tracks[4].id, existing);
+        assert_eq!(live.history.entries.borrow().len(), 6);
     });
 }
 

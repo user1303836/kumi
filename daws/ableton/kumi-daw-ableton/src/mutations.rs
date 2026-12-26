@@ -8,17 +8,13 @@ use super::{
     observation::Observer,
     options::AbletonOptions,
     parameters::{ChangeOutcome, Parameters},
-    references::{retired_by_shift, Shift},
+    references::{retired_by_shift, LiveRefs, Shift},
     views::ViewHost,
 };
 use indexmap::{IndexMap, IndexSet};
 use kumi_common::{
     abort::{self, Signal, SignalExt},
-    js::{
-        json::stringify,
-        number,
-        string::{head, utf16_len},
-    },
+    js::{json::stringify, number, string::utf16_len},
 };
 use kumi_types::contracts::*;
 use kumi_types::errors::RuntimeError;
@@ -381,6 +377,13 @@ impl Mutations {
             return Ok(ChangeOutcome::error("The bridge's preview was malformed; nothing was changed"));
         };
         let (transaction, confirmation) = (transaction.to_owned(), confirmation.to_owned());
+        if kind.family == ChangeFamily::Rename {
+            if let (Some(reference), Some(target)) = (args.get("ref").and_then(Value::as_str), preview.get("target")) {
+                if !LiveRefs::rename_matches(&mut connection.references.borrow_mut(), reference, target) {
+                    return Ok(ChangeOutcome::error("The rename target changed in Live. Read it again before renaming it."));
+                }
+            }
+        }
         let known = |reference: &Value| reference.as_str().and_then(|r| connection.references.borrow().known.get(r).cloned());
         // A new Arrangement clip is laid over the clips it lands on, as Live does: they're read first, to say which (an
         // audio clip's own length shows once it's made). A clip in a take lane lands on none: the bridge refuses a span
@@ -595,6 +598,11 @@ impl Mutations {
             }
         }
         if let Some(reference) = args.get("ref").and_then(Value::as_str) {
+            if applied && kind.family == ChangeFamily::Rename {
+                if let Some(name) = result.get("name").or_else(|| preview.get("proposedName")).and_then(Value::as_str) {
+                    LiveRefs::renamed(&mut connection.references.borrow_mut(), reference, name);
+                }
+            }
             if let Some(track) = connection.references.borrow_mut().known.get_mut(reference) {
                 if kind.family == ChangeFamily::Rename {
                     if let Some(renamed) = summary.track {
@@ -612,14 +620,25 @@ impl Mutations {
         // track's sends were renumbered with the returns.
         let mut followed = false;
         let mut sends = false;
+        let mut structure_ref = None;
         if kind.restructures == Some(true) {
-            let created: Vec<_> = result
-                .get("created")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|v| v.as_object().cloned().unwrap_or_default())
-                .collect();
+            let created: Vec<_> = if kind.tool == "change_structure" {
+                let made = if connection.lease.get() == lease && connection.epoch.get() == Some(epoch) && !connection.lost.get() {
+                    structure_creation(&args, &result, epoch)
+                } else {
+                    None
+                };
+                structure_ref = made.as_ref().and_then(|row| row.get("ref")?.as_str()).map(str::to_owned);
+                made.into_iter().collect()
+            } else {
+                result
+                    .get("created")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|v| v.as_object().cloned().unwrap_or_default())
+                    .collect()
+            };
             if kind.tool == "add_tracks_and_scenes"
                 && applied
                 && created.len() == 1
@@ -661,17 +680,12 @@ impl Mutations {
                     book.retire(reference);
                 }
             }
+            drop(book);
+            // Use the same identity evidence as discovery. A new occupant of this
+            // position must not inherit a short name the plan is still using.
             for row in &created {
-                if let Some(reference) = row.get("ref").and_then(Value::as_str).filter(|s| utf16_len(s) <= 256) {
-                    if let Some(kind) = row.get("kind").and_then(Value::as_str).filter(|s| matches!(*s, "track" | "scene")) {
-                        book.refs.insert(reference.into(), kind.into());
-                        book.registered(reference);
-                        if kind == "track" {
-                            if let Some(name) = row.get("name").and_then(Value::as_str) {
-                                book.known.insert(reference.into(), TrackChip { name: head(name, 256), color: None });
-                            }
-                        }
-                    }
+                if let Some(kind) = row.get("kind").and_then(Value::as_str).filter(|s| matches!(*s, "track" | "return-track" | "scene")) {
+                    connection.register_rows(kind, std::slice::from_ref(row), &JsonObject::new(), None)?;
                 }
             }
         }
@@ -712,8 +726,8 @@ impl Mutations {
             }
         }
         let mut reply = object(json!({"changed":record.title,"change":record.id,"state":record.state}));
-        if let Some(produced) = produced {
-            reply.insert("ref".into(), json!(connection.references.borrow_mut().short_ref(&produced.reference)));
+        if let Some(reference) = produced.map(|made| made.reference).or(structure_ref) {
+            reply.insert("ref".into(), json!(connection.references.borrow_mut().short_ref(&reference)));
         }
         // A plugin's pad-load warning is counted only after a traced route reports what ran (CC-18 18-r2).
         if self.options.policy.guards_undo && kind.tool == "load_sample_to_pad" {
@@ -975,6 +989,40 @@ impl Mutations {
     }
 }
 
+/// A track-structure apply reports its single creation in `result`, or in `created` on
+/// replay. Register it like a new track or scene after shifting earlier plan refs.
+/// Leave the actual bridge reply alone, including the identity used for undo.
+fn structure_creation(args: &JsonObject, applied: &JsonObject, epoch: f64) -> Option<JsonObject> {
+    if applied.get("state")?.as_str()? != "applied" {
+        return None;
+    }
+    let action = args.get("action")?.as_str()?;
+    let kind = match action {
+        "duplicate-track" | "create-return" => "track",
+        "duplicate-scene" => "scene",
+        _ => return None,
+    };
+    let made = applied.get("result").or_else(|| applied.get("created"))?.as_object()?;
+    let identity = made.get("objectIdentity")?.as_str()?;
+    if identity.is_empty() || utf16_len(identity) > 256 {
+        return None;
+    }
+    // A return's index in the reply counts returns only. The ref always uses Live's
+    // combined track order. Duplicates are inserted immediately after their source.
+    let prefix = format!("{}:{kind}:", number::to_string(epoch));
+    let index = |row: &JsonObject| {
+        let at = row.get("ref")?.as_str()?.strip_prefix(&prefix)?;
+        at.parse::<usize>().ok().filter(|i| i.to_string() == at)
+    };
+    let position = index(made)?;
+    if action != "create-return" && index(args)?.checked_add(1)? != position {
+        return None;
+    }
+    let mut row = made.clone();
+    row.insert("kind".into(), json!(if action == "create-return" { "return-track" } else { kind }));
+    Some(row)
+}
+
 /// What a restructure did to the Set's tracks and scenes, from what it was asked and what Live answered: None when
 /// that can't be told exactly, and every ref is retired instead.
 fn restructure_shift(tool: &str, args: &JsonObject, preview: &JsonObject, result: &JsonObject, created: &[JsonObject]) -> Option<Shift> {
@@ -1003,7 +1051,7 @@ fn restructure_shift(tool: &str, args: &JsonObject, preview: &JsonObject, result
         }
         "delete_scene" => shift.scenes_gone.push(index(args.get("sceneRef"), &SCENE)?),
         "change_structure" => {
-            let made = result.get("result").and_then(|made| made.get("ref"));
+            let made = created.first().and_then(|made| made.get("ref"));
             match args.get("action").and_then(Value::as_str)? {
                 "create-return" | "duplicate-track" => shift.tracks_made.push(index(made, &TRACK)?),
                 "duplicate-scene" => shift.scenes_made.push(index(made, &SCENE)?),
@@ -1056,6 +1104,28 @@ fn kumi_undo_words(names: &str, clips: &[super::snapshots::Captured]) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replayed_copy_names_only_the_new_slot_in_the_current_set() {
+        let args = object(json!({"action":"duplicate-track","ref":"7:track:2"}));
+        let replay = |reference: &str| {
+            object(json!({"state":"applied","idempotent":true,
+            "created":{"ref":reference,"objectIdentity":"copy","name":"Bass"}}))
+        };
+        let made = structure_creation(&args, &replay("7:track:3"), 7.).unwrap();
+        assert_eq!(made["kind"], "track");
+        assert_eq!(made["ref"], "7:track:3");
+        for wrong in ["7:track:2", "7:track:4", "8:track:3", "7:scene:3", "7:track:3:0"] {
+            assert!(structure_creation(&args, &replay(wrong), 7.).is_none());
+        }
+        let mut answer = replay("7:track:3");
+        answer["state"] = json!("uncertain");
+        assert!(structure_creation(&args, &answer, 7.).is_none());
+        answer["state"] = json!("applied");
+        answer["created"]["objectIdentity"] = Value::Null;
+        assert!(structure_creation(&args, &answer, 7.).is_none());
+        assert!(structure_creation(&object(json!({"action":"delete-return"})), &replay("7:track:3"), 7.).is_none());
+    }
 
     #[test]
     fn a_clip_cut_or_gone_since_the_read_before_is_seen() {

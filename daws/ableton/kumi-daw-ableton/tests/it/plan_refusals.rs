@@ -23,6 +23,8 @@ use std::{
 struct Bridge {
     refuse: Vec<&'static str>,
     discoveries: RefCell<Vec<Value>>,
+    /// The occupant the bridge sees when previewing a rename of a copied track.
+    rename_identity: Cell<Option<&'static str>>,
     /// What Live's Python answers, in turn.
     python: RefCell<Vec<Value>>,
     /// Refusals a preview gives once, by a text its arguments hold: the first such preview is refused with the
@@ -63,6 +65,8 @@ impl McpEndpoint for Bridge {
             "live_track_delete_apply",
             "live_session_structure_preview",
             "live_session_structure_apply",
+            "live_track_structure_preview",
+            "live_track_structure_apply",
             "live_browser_load_preview",
             "live_browser_load_apply",
             "live_run_python",
@@ -115,6 +119,9 @@ impl McpEndpoint for Bridge {
             return Ok(reply(self.python.borrow_mut().remove(0)));
         }
         if name == "live_undo" {
+            if self.rename_identity.get().is_some() && args["transactionId"] == "tx1" {
+                return Ok(reply(json!({"state":"undone","ref":"7:track:1","name":"Lead copy"})));
+            }
             return Ok(reply(json!({"state":self.undo.borrow_mut().pop().unwrap_or("undone")})));
         }
         if name.ends_with("_preview") {
@@ -136,6 +143,13 @@ impl McpEndpoint for Bridge {
             if name == "live_track_delete_preview" {
                 preview["track"] = json!({"ref":args["trackRef"],"name":"T","kind":"regular"});
             }
+            if name == "live_track_structure_preview" {
+                preview["action"] = args["action"].clone();
+            }
+            if let ("live_object_rename_preview", Some(identity)) = (name, self.rename_identity.get()) {
+                preview["target"] = json!({"kind":args["kind"],"ref":args["ref"],"objectIdentity":identity,"currentName":"Lead copy"});
+                preview["proposedName"] = args["name"].clone();
+            }
             return Ok(reply(preview));
         }
         let transaction: usize = args["transactionId"].as_str().unwrap()[2..].parse().unwrap();
@@ -147,6 +161,20 @@ impl McpEndpoint for Bridge {
             }
             "live_track_delete_apply" => {
                 json!({"state":"applied","deleted":previewed["trackRef"],"kept":"Kumi can't bring this back; Live's undo can."})
+            }
+            "live_object_rename_apply" if self.rename_identity.get().is_some() => {
+                json!({"state":"applied","ref":previewed["ref"],"name":previewed["name"]})
+            }
+            "live_track_structure_apply" => {
+                // Live numbers a return among the returns, but puts its ref after the regular tracks.
+                let (reference, index, name) = match previewed["action"].as_str().unwrap() {
+                    "duplicate-track" if previewed["ref"] == "7:track:0" => ("7:track:1", 1, "Lead copy"),
+                    "duplicate-scene" if previewed["ref"] == "7:scene:0" => ("7:scene:1", 1, "Verse"),
+                    "create-return" => ("7:track:8", 0, "A Delay"),
+                    _ => panic!("unexpected structure change {previewed:?}"),
+                };
+                json!({"state":"applied","result":{"ref":reference,"index":index,"name":name,
+                    "objectIdentity":format!("live:tx{transaction}"),"createdFingerprint":"a".repeat(64)}})
             }
             "live_session_structure_apply" => {
                 let made: Vec<Value> = previewed["tracks"]
@@ -186,6 +214,7 @@ async fn kumi(refuse: Vec<&'static str>) -> (Rc<Ableton>, Rc<Bridge>, Vec<String
     let bridge = Rc::new(Bridge {
         refuse,
         discoveries: RefCell::default(),
+        rename_identity: Cell::new(None),
         python: RefCell::new(vec![]),
         once: RefCell::new(vec![]),
         calls: RefCell::new(vec![]),
@@ -221,6 +250,74 @@ async fn plan(integration: &Ableton, steps: Value) -> (ToolResult, Value) {
     let result = integration.mutations.make_changes(json!({"steps":steps}).as_object().unwrap().clone(), Signal::new()).await.unwrap();
     let reply = serde_json::from_str(&result.text).unwrap_or(Value::Null);
     (result, reply)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_copy_keeps_its_alias_after_rename_but_a_same_named_replacement_cannot_inherit_it() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (integration, bridge, names) = kumi(vec![]).await;
+            let connection = &integration.connection;
+            *connection.set.borrow_mut() = Some(stringify(&json!(["7:set:song", "live:song"])));
+            bridge.rename_identity.set(Some("live:tx0"));
+            let (result, reply) = plan(
+                &integration,
+                json!([
+                    {"tool":"change_structure","as":"copy","input":{"action":"duplicate-track","ref":names[0]}},
+                    {"tool":"rename","input":{"kind":"track","ref":"@copy","name":"Echo"}}
+                ]),
+            )
+            .await;
+            assert!(!result.is_error, "{}", result.text);
+            let copy = connection.references.borrow_mut().short_ref("7:track:1");
+            let discover = |identity: &str| {
+                let row = json!({"ref":"7:track:1","name":"Echo","objectIdentity":identity});
+                connection.register_rows("track", &[row.as_object().unwrap().clone()], &JsonObject::new(), None).unwrap();
+                connection.references.borrow_mut().short_ref("7:track:1")
+            };
+            assert_eq!(discover("live:tx0"), copy);
+            let rename = reply["done"][1]["change"].as_str().unwrap();
+            integration.history.undo(rename, Signal::new(), false).await.unwrap();
+            let (renamed, _) = plan(&integration, json!([{"tool":"rename","input":{"kind":"track","ref":"@copy","name":"Echo"}}])).await;
+            assert!(!renamed.is_error, "{}", renamed.text);
+            assert_eq!(bridge.previewed("live_object_rename_apply").len(), 2);
+            let mixer = json!([{"tool":"set_mixer","input":{"trackRef":"@copy","volume":0.4}}]);
+            let (result, _) = plan(&integration, mixer.clone()).await;
+            assert!(!result.is_error, "{}", result.text);
+            assert_eq!(bridge.previewed("live_mixer_preview")[0]["trackRef"], "7:track:1");
+            assert!(bridge.previewed("live_discover").is_empty());
+
+            assert_ne!(discover("live:replacement"), copy);
+            bridge.discoveries.borrow_mut().push(json!([]));
+            let (result, _) = plan(&integration, mixer).await;
+            assert!(result.is_error, "{}", result.text);
+            assert_eq!(bridge.previewed("live_discover").last().unwrap()["filter"], json!({"objectIdentity":"live:tx0"}));
+            assert_eq!(bridge.previewed("live_mixer_preview").len(), 1);
+            assert_eq!(bridge.previewed("live_mixer_apply").len(), 1);
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_copy_replaced_before_its_rename_preview_is_never_renamed() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (integration, bridge, names) = kumi(vec![]).await;
+            *integration.connection.set.borrow_mut() = Some(stringify(&json!(["7:set:song", "live:song"])));
+            bridge.rename_identity.set(Some("live:replacement"));
+            let (result, _) = plan(
+                &integration,
+                json!([
+                    {"tool":"change_structure","as":"copy","input":{"action":"duplicate-track","ref":names[0]}},
+                    {"tool":"rename","input":{"kind":"track","ref":"@copy","name":"Echo"}}
+                ]),
+            )
+            .await;
+            assert!(result.is_error, "{}", result.text);
+            assert_eq!(bridge.previewed("live_object_rename_preview")[0]["ref"], "7:track:1");
+            assert!(bridge.previewed("live_object_rename_apply").is_empty());
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -370,6 +467,39 @@ async fn a_refused_browser_path_offers_exact_loadable_ids_and_never_picks_one() 
             }
             assert_eq!(bridge.previewed("live_browser_load_preview").len(), 2);
             assert!(bridge.previewed("live_browser_load_apply").is_empty());
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_copied_scene_and_a_new_return_have_names_distinct_from_the_refs_they_shifted() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (integration, bridge, tracks) = kumi(vec![]).await;
+            let following = {
+                let mut book = integration.connection.references.borrow_mut();
+                for reference in ["7:scene:0", "7:scene:1"] {
+                    book.refs.insert(reference.into(), "scene".into());
+                }
+                book.short_ref("7:scene:1")
+            };
+            let (result, _) = plan(
+                &integration,
+                json!([
+                    {"tool":"change_structure","as":"copy","input":{"action":"duplicate-scene","ref":"7:scene:0"}},
+                    {"tool":"rename","input":{"kind":"scene","ref":"@copy","name":"Verse 2"}},
+                    {"tool":"rename","input":{"kind":"scene","ref":following,"name":"Chorus"}},
+                    {"tool":"change_structure","as":"bus","input":{"action":"create-return","name":"Delay"}},
+                    {"tool":"rename","input":{"kind":"track","ref":"@bus","name":"Dub"}}
+                ]),
+            )
+            .await;
+            assert!(!result.is_error, "{}", result.text);
+            let renamed = bridge.previewed("live_object_rename_preview");
+            let refs: Vec<_> = renamed.iter().map(|args| args["ref"].as_str().unwrap()).collect();
+            assert_eq!(refs, ["7:scene:1", "7:scene:2", "7:track:8"]);
+            let book = integration.connection.references.borrow();
+            assert_eq!(book.lengthen(&json!({"trackRef":tracks[8]}))["trackRef"], "7:track:9");
         })
         .await;
 }

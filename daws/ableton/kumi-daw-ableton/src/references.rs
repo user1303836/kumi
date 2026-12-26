@@ -72,7 +72,7 @@ impl LiveRefs {
             }
             book.scheme.scope = Some(scope);
         }
-        if !matches!(kind, "track" | "return-track" | "main-track" | "device" | "session-clip" | "arrangement-clip") {
+        if !matches!(kind, "track" | "return-track" | "main-track" | "scene" | "device" | "session-clip" | "arrangement-clip") {
             return;
         }
         for row in rows {
@@ -87,8 +87,14 @@ impl LiveRefs {
                 previous => previous,
             };
             let field = |key: &str| row.get(key).and_then(Value::as_str).filter(|text| utf16_len(text) <= 256);
-            // A proxy address can be reused once the bridge drops the proxy.
-            let Some(identity) = field("objectIdentity").filter(|id| id.starts_with("live:") && id.len() > 5) else { continue };
+            // A changed proxy can retire a current name, but a proxy address can
+            // never recover a retired name (see rediscover).
+            let Some(identity) = field("objectIdentity").filter(|id| {
+                (id.starts_with("live:") && id.len() > 5)
+                    || ((kind.ends_with("track") || kind == "scene") && id.starts_with("proxy:") && id.len() > 6)
+            }) else {
+                continue;
+            };
             let parent = if kind.ends_with("-clip") {
                 let Some(parent) = field("parentRef").filter(|p| !p.is_empty()) else { continue };
                 Some(parent.to_owned())
@@ -122,8 +128,36 @@ impl LiveRefs {
         }
     }
 
+    /// The rename preview identifies the current occupant even when there was no
+    /// intervening discovery. Do not authorize a replacement at the same position.
+    pub(crate) fn rename_matches(book: &mut References, reference: &str, target: &Value) -> bool {
+        let Some(seen) = book.short.get(reference).and_then(|name| book.scheme.remembered.get(name)) else { return true };
+        if !seen.kind.ends_with("track") && seen.kind != "scene" {
+            return true;
+        }
+        let changed = target.get("ref").is_some_and(|r| r != reference)
+            || target.get("objectIdentity").is_some_and(|id| id.as_str() != Some(&seen.identity))
+            || (seen.track_id.is_none()
+                && seen.name.as_ref().is_some_and(|name| target.get("currentName").is_some_and(|n| n.as_str() != Some(name))));
+        if changed {
+            book.scheme.replacements += 1;
+            book.retire(reference);
+        }
+        !changed
+    }
+
+    pub(crate) fn renamed(book: &mut References, reference: &str, name: &str) {
+        if let Some(short) = book.short.get(reference) {
+            if let Some(seen) = book.scheme.remembered.get_mut(short) {
+                if seen.kind.ends_with("track") || seen.kind == "scene" {
+                    seen.name = Some(name.to_owned());
+                }
+            }
+        }
+    }
+
     pub(crate) fn rediscover(&self, scope: &(u64, f64, String), name: &str) -> Option<Discovery> {
-        self.remembered.get(name).filter(|_| self.scope.as_ref() == Some(scope)).cloned()
+        self.remembered.get(name).filter(|seen| self.scope.as_ref() == Some(scope) && seen.identity.starts_with("live:")).cloned()
     }
 }
 
