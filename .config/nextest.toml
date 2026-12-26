@@ -66,6 +66,13 @@ not (
 slow-timeout = { period = "15s", terminate-after = 2 }
 fail-fast = false
 
+# The drum-pad replay parses the complete recording and does CPU work throughout. Run it alongside
+# at most three other tests on the four-core bridge runner, even with extra slots for socket waits.
+[[profile.ci.overrides]]
+filter = 'binary_id(ableton-mcp-server::it) & test(/^host_drum_pad::drum_pad_workflows_preserve_source_/)'
+priority = 90
+threads-required = 5
+
 # Every test. The longest (a Windows install lifecycle, a migration from 1.7.5) take two minutes; four is a hang.
 [profile.extended]
 default-filter = 'all()'
