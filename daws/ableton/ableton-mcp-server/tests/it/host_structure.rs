@@ -52,6 +52,7 @@ struct Adapter {
     fault: RefCell<String>,
     fault_step: Cell<usize>,
     count: Cell<usize>,
+    snapshots: Cell<usize>,
     fired: Cell<bool>,
     read_fail: Cell<bool>,
     compensate_fail: Cell<bool>,
@@ -72,6 +73,7 @@ impl Adapter {
             fault: Default::default(),
             fault_step: Cell::new(0),
             count: Cell::new(0),
+            snapshots: Cell::new(0),
             fired: Cell::new(false),
             read_fail: Cell::new(false),
             compensate_fail: Cell::new(false),
@@ -225,6 +227,7 @@ impl LiveAdapter for Adapter {
 #[async_trait::async_trait(?Send)]
 impl AsyncLiveAdapter for Adapter {
     async fn snapshot_async(&self, c: Option<&LiveOperationContext>, r: Option<&LiveSnapshotRequest>) -> Result<LiveSnapshot, LiveError> {
+        self.snapshots.set(self.snapshots.get() + 1);
         self.read()?;
         {
             let mut state = self.sim.state.borrow_mut();
@@ -258,7 +261,12 @@ impl AsyncLiveAdapter for Adapter {
                 }
             }
         }
-        self.sim.snapshot_async(c, r).await
+        let snapshot = self.sim.snapshot_async(c, r).await?;
+        if self.fault.borrow().as_str() == "rename-after-read" && self.fired.replace(false) {
+            // The producer renames an existing track immediately after Live reads the newly inserted one.
+            self.sim.state.borrow_mut()["tracks"][1]["name"] = json!("External");
+        }
+        Ok(snapshot)
     }
     async fn discover_async(&self, r: &LiveDiscoveryRequest, c: Option<&LiveOperationContext>) -> Result<LiveDiscoveryResult, LiveError> {
         self.sim.discover_async(r, c).await
@@ -427,12 +435,13 @@ async fn a_track_live_goes_on_setting_up_after_making_it_is_kept_and_its_undo_st
     // #203: Live sets a new track up after making it (its routing, a default track's devices with their
     // saved values), so the Remote Script's fingerprint from the moment it made the track was gone by the
     // bridge's first read: the apply failed, and its cleanup refused too, leaving stray tracks.
-    for reads in [1, 2, 4] {
+    for reads in [0, 1, 2, 4] {
         let adapter = Rc::new(Adapter::new());
         adapter.settle_reads.set(reads);
         let host = McpHost::new(adapter.clone(), McpHostOptions::default()).unwrap();
         let tracks = track_count(&adapter);
         let txid = preview(&host, json!([{"name":"CAP A","kind":"audio"},{"name":"CAP B","kind":"audio"}])).await;
+        adapter.snapshots.set(0);
         let applied = host
             .live_session_structure_apply_async(
                 &json!(2),
@@ -442,6 +451,8 @@ async fn a_track_live_goes_on_setting_up_after_making_it_is_kept_and_its_undo_st
             .await;
         assert_eq!(body(&applied)["state"], "applied", "{reads} reads: {applied}");
         assert_eq!(track_count(&adapter), tracks + 2);
+        // One preview check, a read per track plus its settling retries, and a final check of both tracks.
+        assert_eq!(adapter.snapshots.get(), 1 + 2 * (1 + reads) + 1);
         let undone = host
             .undo_structure_async(&json!(3), &json!({"transactionId":txid,"confirmation":"undo","idempotencyKey":"undo-key"}), None)
             .await
@@ -449,6 +460,26 @@ async fn a_track_live_goes_on_setting_up_after_making_it_is_kept_and_its_undo_st
         assert_eq!(body(&undone)["state"], "undone", "{reads} reads: {undone}");
         assert_eq!(track_count(&adapter), tracks, "{reads} reads: both tracks are gone again");
     }
+}
+
+#[tokio::test]
+async fn the_next_creation_refuses_a_structure_change_after_the_preceding_track_was_verified() {
+    let adapter = Rc::new(Adapter::new());
+    adapter.reset("rename-after-read");
+    adapter.fault_step.set(1);
+    let host = McpHost::new(adapter.clone(), McpHostOptions::default()).unwrap();
+    let tracks = track_count(&adapter);
+    let txid = preview(&host, json!([{"name":"Keys","kind":"midi"},{"name":"Bass","kind":"midi"}])).await;
+    let applied = host
+        .live_session_structure_apply_async(
+            &json!(2),
+            &json!({"transactionId":txid,"confirmation":"apply","idempotencyKey":"apply-key"}),
+            None,
+        )
+        .await;
+    assert_eq!(body(&applied)["reason"], "Session structure changed since preview", "{applied}");
+    assert_eq!(track_count(&adapter), tracks + 1);
+    assert_eq!(adapter.sim.state.borrow()["tracks"][1]["name"], "External");
 }
 
 #[tokio::test]

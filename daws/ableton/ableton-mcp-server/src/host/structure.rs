@@ -130,6 +130,12 @@ const CHANGED_BEFORE_COMPENSATION: &str = "transaction-owned Session structure c
 const SETTLE_READS: usize = 8;
 const SETTLE_MS: u64 = 100;
 
+struct SettledStructure {
+    fingerprint: String,
+    shape: Option<String>,
+    revision: String,
+}
+
 /// A track's devices as a shape: each device's class, in order, with its chains' devices (racks, a Drum
 /// Rack's pads), and nothing of their values or names. Live's late setup of a new track (a default track's
 /// saved values, its routing) leaves it as it was; a device added, removed or swapped doesn't.
@@ -266,15 +272,11 @@ impl McpHost {
     /// reads in a row agree, still the one made, with the name asked for (#203); a track still changing
     /// after that keeps the latest read.
     /// A scene isn't set up late, so its first read must match as it was made, as before.
-    async fn settled_structure(
-        &self,
-        context: &LiveOperationContext,
-        owned: &Value,
-        name: &Value,
-    ) -> Result<(String, Option<String>), LiveError> {
+    async fn settled_structure(&self, context: &LiveOperationContext, owned: &Value, name: &Value) -> Result<SettledStructure, LiveError> {
         let kind = owned["kind"].as_str().unwrap();
         let mut previous: Option<(String, Option<String>)> = None;
-        for attempt in 0..=SETTLE_READS {
+        let mut attempt = 0;
+        loop {
             if attempt > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(SETTLE_MS)).await;
             }
@@ -284,19 +286,18 @@ impl McpHost {
                 return Err(LiveError::error("created Session structure changed after atomic creation"));
             };
             let fingerprint = self.session_structure_created_fingerprint(&observed, kind, &owned["ref"])?;
-            if kind != "track" {
-                if json!(fingerprint) != owned["fingerprint"] {
-                    return Err(LiveError::error("created Session structure changed after atomic creation"));
-                }
-                return Ok((fingerprint, None));
+            let unchanged = attempt == 0 && json!(fingerprint) == owned["fingerprint"];
+            if kind != "track" && !unchanged {
+                return Err(LiveError::error("created Session structure changed after atomic creation"));
             }
-            let settled = (fingerprint, Some(device_shape(&row)?));
-            if (attempt == 0 && json!(settled.0) == owned["fingerprint"]) || previous.as_ref() == Some(&settled) {
-                return Ok(settled);
+            let shape = if kind == "track" { Some(device_shape(&row)?) } else { None };
+            let settled = (fingerprint, shape);
+            if unchanged || previous.as_ref() == Some(&settled) || attempt == SETTLE_READS {
+                return Ok(SettledStructure { fingerprint: settled.0, shape: settled.1, revision: self.structure_revision(&observed) });
             }
             previous = Some(settled);
+            attempt += 1;
         }
-        Ok(previous.unwrap())
     }
     pub(super) fn session_structure_owned_row(&self, snapshot: &LiveSnapshot, item: &Value) -> Result<Option<Value>, LiveError> {
         let matches: Vec<_> = Structure::of(snapshot, item["kind"].as_str().unwrap())
@@ -566,11 +567,139 @@ impl McpHost {
             Err(v) => return v,
         };
         let t = record.borrow().clone();
-        let result=async{if reconciliation{self.fresh_status(Some(&LiveOperationContext::with_deadline(self.deadline(reads::AUDITION_DEADLINE_MS)))).await?;}let status=self.require_connected(Some("session.structure"))?;if json!(status.epoch)!=t["epoch"]{return Ok(transaction_error(id,"Live connection epoch changed; preview again"));}let adapter=self.async_adapter();let context=||self.transaction_context(params,signal,STRUCTURE_STEP_DEADLINE_MS);if reconciliation&&t["recoveryMode"]=="compensate"{return Ok(match self.compensate_structure_async(&record,&*adapter,&context()).await{Ok(())=>{record.borrow_mut()["state"]=json!("undone");success_text(id,&json!({"transactionId":t["id"],"state":"compensated","residuals":[],"idempotent":false}))},Err(e)=>{record.borrow_mut()["state"]=json!("uncertain");adapter_tool_error(id,&e,"Session-structure compensation remains uncertain; inspect authoritative structure.")}});}let current=self.structure_view(Some(&context())).await?;if !reconciliation&&self.structure_revision(&current)!=t["revision"]{return Ok(transaction_error(id,"Session structure changed since preview"));}let mut created=t["created"].as_array().cloned().unwrap_or_default();let mut dispatch_ambiguous=false;{let mut r=record.borrow_mut();if r["recoverySteps"].is_null(){r["recoverySteps"]=json!([]);}r["recoveryMode"]=json!("apply");r["state"]=json!("applying");r["applyKey"]=params["idempotencyKey"].clone();}
- let dispatched=async{for(index,item)in t["proposed"].as_array().unwrap().iter().enumerate(){let mut step=record.borrow()["recoverySteps"].get(index).cloned().unwrap_or(Value::Null);if step.is_null(){step=json!({"operation":create_operation(item),"args":create_args(item,self.structure_revision(&self.structure_view(Some(&context())).await?))});let mut r=record.borrow_mut();let steps=r["recoverySteps"].as_array_mut().unwrap();if steps.len()<=index{steps.resize(index+1,Value::Null);}steps[index]=step.clone();}let mut result=step["result"].clone();if !arrangement::truthy(&result){dispatch_ambiguous=true;result=adapter.invoke_async(&LiveInvocation::new(step["operation"].as_str().unwrap(),step["args"].clone()),Some(&context())).await?;dispatch_ambiguous=false;}if !arrangement::truthy(&result["ref"])||!result["objectIdentity"].is_string()||!is_non_empty_string(&result["createdFingerprint"],64){return Err(LiveError::error(format!("Live did not return atomic created {} ownership evidence",item["kind"].as_str().unwrap())));}let mut held=json!({"ref":result["ref"],"objectIdentity":result["objectIdentity"]});if let Some(name)=result.get("name"){held["name"]=name.clone();}held["index"]=result.get("index").filter(|v|!v.is_null()).unwrap_or(&item["index"]).clone();held["createdFingerprint"]=result["createdFingerprint"].clone();record.borrow_mut()["recoverySteps"][index]["result"]=held;if !created.iter().any(|i|i["ref"]==result["ref"]){created.push(created_item(item,&result));}record.borrow_mut()["created"]=json!(created);let at=created.iter().position(|i|i["ref"]==result["ref"]).unwrap();let(settled,shape)=self.settled_structure(&context(),&created[at],&item["name"]).await?;if json!(settled)!=created[at]["fingerprint"]{created[at]["fingerprint"]=json!(settled);record.borrow_mut()["recoverySteps"][index]["result"]["createdFingerprint"]=json!(settled);}if let Some(shape)=shape{created[at]["shape"]=json!(shape);}record.borrow_mut()["created"]=json!(created);if result["name"]!=item["name"]{return Err(LiveError::error(format!("Live did not confirm created {}",item["kind"].as_str().unwrap())));}}
- if !self.confirm_structure_created(&self.structure_owned_view(Some(&context()),&created).await?,&created)?{return Err(LiveError::error("Live did not confirm unchanged atomically owned Session structure"));}Ok(())}.await;
- if let Err(cause)=dispatched{record.borrow_mut()["created"]=json!(created);if dispatch_ambiguous{record.borrow_mut()["recoveryMode"]=json!("apply");return Err(cause);}match self.compensate_structure_async(&record,&*adapter,&context()).await{Ok(())=>record.borrow_mut()["state"]=json!("undone"),Err(failure)=>{{let mut r=record.borrow_mut();r["state"]=json!("uncertain");r["recoveryMode"]=json!("compensate");}let left=match self.structure_view(Some(&context())).await{Ok(view)=>left_in_live(&view,&created),Err(_)=>"read Live to see".into()};return Err(LiveError::error(if failure.message()==CHANGED_BEFORE_COMPENSATION{format!("Session-structure apply failed ({}). Something it made was changed in Live since (a new name, a clip or a device), so Kumi stopped cleaning up. Left in Live: {left}. A retry won't remove them; ask the producer before deleting any of them.",cause.message())}else{format!("Session-structure apply compensation failed; retry the exact key to reconcile cleanup. The apply failed ({}), then its cleanup ({}); left in Live: {left}",cause.message(),failure.message())}));}}return Err(cause);}{let mut r=record.borrow_mut();r["created"]=json!(created);r["applyKey"]=params["idempotencyKey"].clone();r["state"]=json!("applied");}Ok(success_text(id,&json!({"transactionId":t["id"],"state":"applied","created":reported(&json!(created)),"epoch":t["epoch"],"idempotent":false})))
- }.await;
+        let result = async {
+            if reconciliation {
+                self.fresh_status(Some(&LiveOperationContext::with_deadline(self.deadline(reads::AUDITION_DEADLINE_MS)))).await?;
+            }
+            let status = self.require_connected(Some("session.structure"))?;
+            if json!(status.epoch) != t["epoch"] {
+                return Ok(transaction_error(id, "Live connection epoch changed; preview again"));
+            }
+            let adapter = self.async_adapter();
+            let context = || self.transaction_context(params, signal, STRUCTURE_STEP_DEADLINE_MS);
+            if reconciliation && t["recoveryMode"] == "compensate" {
+                return Ok(match self.compensate_structure_async(&record, &*adapter, &context()).await {
+                    Ok(()) => {
+                        record.borrow_mut()["state"] = json!("undone");
+                        success_text(id, &json!({"transactionId":t["id"],"state":"compensated","residuals":[],"idempotent":false}))
+                    }
+                    Err(e) => {
+                        record.borrow_mut()["state"] = json!("uncertain");
+                        adapter_tool_error(id, &e, "Session-structure compensation remains uncertain; inspect authoritative structure.")
+                    }
+                });
+            }
+            let mut revision = self.structure_revision(&self.structure_view(Some(&context())).await?);
+            if !reconciliation && revision != t["revision"] {
+                return Ok(transaction_error(id, "Session structure changed since preview"));
+            }
+            let mut created = t["created"].as_array().cloned().unwrap_or_default();
+            let mut dispatch_ambiguous = false;
+            {
+                let mut r = record.borrow_mut();
+                if r["recoverySteps"].is_null() {
+                    r["recoverySteps"] = json!([]);
+                }
+                r["recoveryMode"] = json!("apply");
+                r["state"] = json!("applying");
+                r["applyKey"] = params["idempotencyKey"].clone();
+            }
+            let dispatched = async {
+                for (index, item) in t["proposed"].as_array().unwrap().iter().enumerate() {
+                    let mut step = record.borrow()["recoverySteps"].get(index).cloned().unwrap_or(Value::Null);
+                    if step.is_null() {
+                        // Live checks the revision at the write. Use the snapshot that verified the preview
+                        // or the preceding creation. Replays always keep their exact original arguments.
+                        step = json!({"operation":create_operation(item),"args":create_args(item,revision)});
+                        let mut r = record.borrow_mut();
+                        let steps = r["recoverySteps"].as_array_mut().unwrap();
+                        if steps.len() <= index {
+                            steps.resize(index + 1, Value::Null);
+                        }
+                        steps[index] = step.clone();
+                    }
+                    let mut result = step["result"].clone();
+                    if !arrangement::truthy(&result) {
+                        dispatch_ambiguous = true;
+                        result = adapter
+                            .invoke_async(&LiveInvocation::new(step["operation"].as_str().unwrap(), step["args"].clone()), Some(&context()))
+                            .await?;
+                        dispatch_ambiguous = false;
+                    }
+                    if !arrangement::truthy(&result["ref"])
+                        || !result["objectIdentity"].is_string()
+                        || !is_non_empty_string(&result["createdFingerprint"], 64)
+                    {
+                        return Err(LiveError::error(format!("Live did not return atomic created {} ownership evidence", item["kind"].as_str().unwrap())));
+                    }
+                    let mut held = json!({"ref":result["ref"],"objectIdentity":result["objectIdentity"]});
+                    if let Some(name) = result.get("name") {
+                        held["name"] = name.clone();
+                    }
+                    held["index"] = result.get("index").filter(|v| !v.is_null()).unwrap_or(&item["index"]).clone();
+                    held["createdFingerprint"] = result["createdFingerprint"].clone();
+                    record.borrow_mut()["recoverySteps"][index]["result"] = held;
+                    if !created.iter().any(|i| i["ref"] == result["ref"]) {
+                        created.push(created_item(item, &result));
+                    }
+                    record.borrow_mut()["created"] = json!(created);
+                    let at = created.iter().position(|i| i["ref"] == result["ref"]).unwrap();
+                    let settled = self.settled_structure(&context(), &created[at], &item["name"]).await?;
+                    revision = settled.revision;
+                    if json!(settled.fingerprint) != created[at]["fingerprint"] {
+                        created[at]["fingerprint"] = json!(settled.fingerprint);
+                        record.borrow_mut()["recoverySteps"][index]["result"]["createdFingerprint"] = json!(settled.fingerprint);
+                    }
+                    if let Some(shape) = settled.shape {
+                        created[at]["shape"] = json!(shape);
+                    }
+                    record.borrow_mut()["created"] = json!(created);
+                    if result["name"] != item["name"] {
+                        return Err(LiveError::error(format!("Live did not confirm created {}", item["kind"].as_str().unwrap())));
+                    }
+                }
+                if !self.confirm_structure_created(&self.structure_owned_view(Some(&context()), &created).await?, &created)? {
+                    return Err(LiveError::error("Live did not confirm unchanged atomically owned Session structure"));
+                }
+                Ok(())
+            }
+            .await;
+            if let Err(cause) = dispatched {
+                record.borrow_mut()["created"] = json!(created);
+                if dispatch_ambiguous {
+                    record.borrow_mut()["recoveryMode"] = json!("apply");
+                    return Err(cause);
+                }
+                match self.compensate_structure_async(&record, &*adapter, &context()).await {
+                    Ok(()) => record.borrow_mut()["state"] = json!("undone"),
+                    Err(failure) => {
+                        {
+                            let mut r = record.borrow_mut();
+                            r["state"] = json!("uncertain");
+                            r["recoveryMode"] = json!("compensate");
+                        }
+                        let left = match self.structure_view(Some(&context())).await {
+                            Ok(view) => left_in_live(&view, &created),
+                            Err(_) => "read Live to see".into(),
+                        };
+                        return Err(LiveError::error(if failure.message() == CHANGED_BEFORE_COMPENSATION {
+                            format!("Session-structure apply failed ({}). Something it made was changed in Live since (a new name, a clip or a device), so Kumi stopped cleaning up. Left in Live: {left}. A retry won't remove them; ask the producer before deleting any of them.", cause.message())
+                        } else {
+                            format!("Session-structure apply compensation failed; retry the exact key to reconcile cleanup. The apply failed ({}), then its cleanup ({}); left in Live: {left}", cause.message(), failure.message())
+                        }));
+                    }
+                }
+                return Err(cause);
+            }
+            {
+                let mut r = record.borrow_mut();
+                r["created"] = json!(created);
+                r["applyKey"] = params["idempotencyKey"].clone();
+                r["state"] = json!("applied");
+            }
+            Ok(success_text(id, &json!({"transactionId":t["id"],"state":"applied","created":reported(&json!(created)),"epoch":t["epoch"],"idempotent":false})))
+        }
+        .await;
         result.unwrap_or_else(|e| {
             self.apply_failed(
                 id,

@@ -2,6 +2,9 @@
 //! another agent's host starts, and `kumi design`, one headless sound-design render: they branch off here, before the
 //! app reads its settings, keys or sign-in.
 fn main() {
+    // A bridge can start a helper that outlives this command. Don't pass it the CLI's pipes.
+    #[cfg(windows)]
+    kumi_common::process::keep_std_handles_from_children();
     // Kumi's release for the crates below (user agents, the bridges' handshake), before any of them is asked.
     kumi_types::version::set(kumi::KUMI_VERSION);
     let mut args = std::env::args_os().skip(1);

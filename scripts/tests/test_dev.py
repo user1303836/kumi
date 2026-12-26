@@ -565,7 +565,8 @@ class RenoiseTestScripts(unittest.TestCase):
     STOPPING = "#!/bin/sh\necho $$ > \"$STARTED\"\nexec sleep 60\n"
     # (as lua-language-server: its check runs in a process of its own)
     WITH_A_WORKER = "#!/bin/sh\nsleep 60 &\necho $$ $! > \"$STARTED\"\nwait\n"
-    KILLS = (signal.SIGTERM, signal.SIGALRM, signal.SIGINT, signal.SIGQUIT, signal.SIGHUP)
+    # Windows imports this class before unittest can skip the POSIX tests.
+    KILLS = () if os.name == "nt" else (signal.SIGTERM, signal.SIGALRM, signal.SIGINT, signal.SIGQUIT, signal.SIGHUP)
 
     def run_sh(self, directory: str, programs: dict[str, str], skip_check: bool) -> subprocess.Popen:
         folder = Path(directory, "bin")

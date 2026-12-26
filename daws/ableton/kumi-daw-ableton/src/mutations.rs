@@ -34,6 +34,25 @@ use std::{
 /// The longest a load waits for Live's Browser to list a device Kumi just wrote.
 const BROWSER_WAIT_MS: u64 = 20_000;
 
+/// A parameter by name is resolved on this device. A ref goes straight to the
+/// fast setter, so only use it when the ref itself proves the same owner. Pass
+/// any other shape through the bridge's checked preview for the whole change.
+fn fast_targets_on_device(input: &JsonObject) -> bool {
+    let Some(device) = input.get("deviceRef").and_then(Value::as_str) else { return false };
+    let on_device = |row: &JsonObject| {
+        let Some(reference) = row.get("parameterRef").and_then(Value::as_str) else { return true };
+        let Some((epoch, path)) = reference.split_once(":parameter:") else { return false };
+        let Some((owner, position)) = path.rsplit_once(':') else { return false };
+        device.split_once(':').is_some_and(|(prefix, _)| prefix == epoch)
+            && owner.strip_suffix(":macro").unwrap_or(owner) == device
+            && position.parse::<usize>().is_ok()
+    };
+    match input.get("values").and_then(Value::as_array) {
+        Some(rows) => rows.iter().all(|row| row.as_object().is_some_and(on_device)),
+        None => on_device(input),
+    }
+}
+
 pub struct Mutations {
     pub parameters: Rc<Parameters>,
     pub observer: Rc<Observer>,
@@ -308,7 +327,7 @@ impl Mutations {
         if kind.tool == super::modulation::MAP_MODULATOR {
             return self.map_modulator(kind, &input, signal).await;
         }
-        if kind.family == ChangeFamily::Parameter && self.parameters.fast_on() {
+        if kind.family == ChangeFamily::Parameter && self.parameters.fast_on() && fast_targets_on_device(&input) {
             return Ok(self.parameters.fast_parameters(kind, &input, signal).await?);
         }
         // A parameter's value as it was asked ("2 dB"): preparing turns it into Live's number.

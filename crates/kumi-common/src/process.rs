@@ -1,5 +1,28 @@
 //! Other processes, as the system records them.
 
+/// Keep standard handles out of unrelated children on Windows. A caller that redirected our
+/// output would otherwise wait for every descendant holding a copy to exit before seeing EOF.
+/// An explicit inheritance or redirection through Command still supplies the child's own handles.
+#[cfg(windows)]
+pub fn keep_std_handles_from_children() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE.
+    for which in [-10i32 as u32, -11i32 as u32, -12i32 as u32] {
+        // SAFETY: plain handle queries and flag changes on this process's own standard handles.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle as isize != -1 {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
 /// When process `pid` started, in milliseconds since the Unix epoch; None when it isn't running (on Windows, also one
 /// that has exited while something still holds it open), can't be read, or the platform keeps no such record. A pid is reused once its process is gone, so a lock naming a pid whose process
 /// started after the lock was taken was left by a process that's gone.

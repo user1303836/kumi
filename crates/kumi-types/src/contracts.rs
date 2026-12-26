@@ -137,6 +137,13 @@ pub trait AudioTranscriber {
     async fn transcribe(&self, input: JsonObject, signal: Signal) -> Result<Option<Value>, RuntimeError>;
 }
 
+/// A read tool that can answer several independent inputs together. A successful result's text is a
+/// JSON array of the individual results, one per input, in input order. A failure is the tool's usual error.
+#[async_trait(?Send)]
+pub trait BatchReader {
+    async fn read_batch(&self, inputs: Vec<JsonObject>, signal: Signal) -> Result<ToolResult, RuntimeError>;
+}
+
 #[async_trait(?Send)]
 pub trait KernelTool {
     fn name(&self) -> &str;
@@ -188,6 +195,10 @@ pub trait KernelTool {
     /// fetch a page it hasn't kept).
     fn only_reads(&self) -> bool {
         false
+    }
+    /// Whether a script may pass this read function an array of inputs. Only offered for `only_reads` tools.
+    fn batch_reader(&self) -> Option<&dyn BatchReader> {
+        None
     }
     /// How often the refs and cursors its reads return have been dropped (in Live, when a read fails or the Set
     /// changes). A script of reads keeps what it read in its own variables and can't go on with them once they're

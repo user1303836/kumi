@@ -8,8 +8,12 @@ use super::{
 use kumi_agent::mcp::types::CallToolResult;
 use kumi_common::{abort::Signal, js::json::stringify};
 use kumi_listening::notation::{self, Frame, Note};
-use kumi_types::contracts::{JsonObject, ToolResult};
+use kumi_types::{
+    contracts::{JsonObject, ToolResult},
+    errors::RuntimeError,
+};
 use serde_json::{json, Value};
+use std::{collections::HashMap, rc::Rc};
 
 /// The fields `read_notes` reads of each note: its id too, which edits by id (change_notes) name it by.
 const NOTE_FIELDS: [&str; 10] =
@@ -23,6 +27,53 @@ const SESSION_FLAGS: [&str; 5] = ["hasEnvelopes", "muted", "hasGroove", "isRecor
 const SESSION_LOOP: [&str; 5] = ["looping", "loopStart", "loopEnd", "startMarker", "endMarker"];
 /// The most clips one `read_notes` reads.
 const CLIPS: usize = 16;
+
+/// A single notation call can have many clips on the same track. Share complete listings of that
+/// track's Arrangement clips, devices and rack pads. Each clip's notes are always read separately.
+struct ClipReads<'a> {
+    connection: &'a LiveConnection,
+    signal: &'a Signal,
+    lease: u64,
+    structure: u64,
+    listings: HashMap<String, Rc<Vec<JsonObject>>>,
+}
+impl<'a> ClipReads<'a> {
+    fn new(connection: &'a LiveConnection, signal: &'a Signal) -> Self {
+        Self { connection, signal, lease: connection.lease.get(), structure: connection.structure_events.get(), listings: HashMap::new() }
+    }
+    async fn listing(&mut self, args: Value) -> Result<Option<Rc<Vec<JsonObject>>>, RuntimeError> {
+        let connection = self.connection;
+        let key = stringify(&args);
+        let scope = |reference: &Value| {
+            let epoch = reference.as_str()?.split_once(':')?.0.parse::<u64>().ok()? as f64;
+            (connection.lease.get() == self.lease
+                && connection.structure_events.get() == self.structure
+                && connection.epoch.get().is_none_or(|e| e == epoch)
+                && !self.signal.is_cancelled()
+                && !connection.lifetime.is_cancelled())
+            .then_some(epoch)
+        };
+        let owner = args.get("parent").unwrap_or(&args["filter"]["ref"]);
+        if scope(owner).is_some() {
+            if let Some(listing) = self.listings.get(&key) {
+                return Ok(Some(listing.clone()));
+            }
+        }
+        let read = views::pages(connection, views::object(args.clone()), self.signal.clone()).await?;
+        if read.is_error == Some(true) {
+            return Ok(None);
+        }
+        // Keep the old best-effort result for this clip on an incomplete or malformed response, but
+        // let the next clip try again rather than remembering it as an empty track.
+        let page = scope(owner).and_then(|epoch| context::discovery_payload(&read, args["kind"].as_str()?, epoch).ok());
+        if let Some(page) = page.filter(|page| page["truncated"] == false) {
+            let listing = Rc::new(page_rows(page));
+            self.listings.insert(key, listing.clone());
+            return Ok(Some(listing));
+        }
+        Ok(Some(Rc::new(rows(&read))))
+    }
+}
 
 /// A write tool's input with its notation read: the notes Live takes, and what Kumi read for itself in it.
 #[derive(Debug)]
@@ -44,10 +95,11 @@ pub async fn expand(
     signal: &Signal,
 ) -> Result<Expanded, String> {
     let (mut fixed, mut unwritten) = (vec![], vec![]);
+    let mut reads = ClipReads::new(connection, signal);
     match tool {
         "write_midi_clip" => {
             if let Some(text) = notation_of(&mut input)? {
-                let frame = frame(0., &input, tempo, connection, &text, signal).await;
+                let frame = frame(0., &input, tempo, &text, &mut reads).await;
                 let reading = notation::read(&text, &frame).map_err(|errors| notation::errors_text(&errors))?;
                 fill(&mut input, &reading.notes, &frame);
                 fixed = reading.fixed;
@@ -55,14 +107,14 @@ pub async fn expand(
         }
         "write_arrangement_clip" => {
             if let Some(text) = notation_of(&mut input)? {
-                fixed = arrangement(&mut input, &text, tempo, connection, signal).await?;
+                fixed = arrangement(&mut input, &text, tempo, &mut reads).await?;
             }
             if let Some(clips) = input.get_mut("clips").and_then(Value::as_array_mut) {
                 let mut kept = Vec::with_capacity(clips.len());
                 for (index, mut clip) in std::mem::take(clips).into_iter().enumerate() {
                     let read = match clip.as_object_mut() {
                         Some(row) => match notation_of(row) {
-                            Ok(Some(text)) => arrangement(row, &text, tempo, connection, signal).await,
+                            Ok(Some(text)) => arrangement(row, &text, tempo, &mut reads).await,
                             Ok(None) => Ok(vec![]),
                             Err(error) => Err(error),
                         },
@@ -102,11 +154,11 @@ fn notation_of(input: &mut JsonObject) -> Result<Option<String>, String> {
 }
 /// The frame a write's notation is read in: the Set's meter, tempo and scale (the key roman numerals start in), the
 /// clip's length when given, and the track's Drum Rack pads when lanes are named for drums.
-async fn frame(origin: f64, input: &JsonObject, tempo: Option<f64>, connection: &LiveConnection, text: &str, signal: &Signal) -> Frame {
+async fn frame(origin: f64, input: &JsonObject, tempo: Option<f64>, text: &str, reads: &mut ClipReads<'_>) -> Frame {
     let (numerator, denominator) = more_changes::meter();
     let track = input.get("trackRef").and_then(Value::as_str);
     let pads = match track {
-        Some(track) if notation::names_drums(text) => pads(connection, track, signal).await,
+        Some(track) if notation::names_drums(text) => rack_on_track(reads, track).await.unwrap_or_default(),
         _ => vec![],
     };
     Frame {
@@ -122,15 +174,9 @@ async fn frame(origin: f64, input: &JsonObject, tempo: Option<f64>, connection: 
 }
 /// An Arrangement clip's notation, in song time: the clip starts where `start` says, or at the bar of its first note.
 /// What Kumi read for itself comes back.
-async fn arrangement(
-    clip: &mut JsonObject,
-    text: &str,
-    tempo: Option<f64>,
-    connection: &LiveConnection,
-    signal: &Signal,
-) -> Result<Vec<String>, String> {
+async fn arrangement(clip: &mut JsonObject, text: &str, tempo: Option<f64>, reads: &mut ClipReads<'_>) -> Result<Vec<String>, String> {
     let given = clip.get("start").and_then(Value::as_f64);
-    let mut frame = frame(given.unwrap_or(0.), clip, tempo, connection, text, signal).await;
+    let mut frame = frame(given.unwrap_or(0.), clip, tempo, text, reads).await;
     if given.is_none() {
         frame.length = None;
     }
@@ -195,15 +241,16 @@ pub async fn pads(connection: &LiveConnection, track: &str, signal: &Signal) -> 
 
 /// The track's Drum Rack, if it has one: its pads that hold something (name and note).
 pub async fn drum_rack(connection: &LiveConnection, track: &str, signal: &Signal) -> Option<Vec<(String, u8)>> {
-    let read = |args: Value| views::pages(connection, args.as_object().cloned().unwrap_or_default(), signal.clone());
-    let devices = read(json!({"kind":"device","parent":track,"fields":["className","canHaveDrumPads"],"limit":connection.page_limit()}))
-        .await
-        .ok()?;
-    let rack = rows(&devices)
-        .into_iter()
+    rack_on_track(&mut ClipReads::new(connection, signal), track).await
+}
+async fn rack_on_track(reads: &mut ClipReads<'_>, track: &str) -> Option<Vec<(String, u8)>> {
+    let args = json!({"kind":"device","parent":track,"fields":["className","canHaveDrumPads"],"limit":reads.connection.page_limit()});
+    let devices = reads.listing(args).await.ok()??;
+    let rack = devices
+        .iter()
         .find(|row| row.get("canHaveDrumPads") == Some(&json!(true)))
-        .and_then(|row| row.get("ref").and_then(Value::as_str).map(str::to_owned))?;
-    let pads = drum_pads(connection, &rack, signal).await.unwrap_or_default();
+        .and_then(|row| row.get("ref").and_then(Value::as_str))?;
+    let pads = pads_in_rack(reads, rack).await.unwrap_or_default();
     Some(pads.into_iter().filter(|pad| pad.holds).map(|pad| (pad.name, pad.note)).collect())
 }
 
@@ -218,13 +265,13 @@ pub struct DrumPad {
 /// The pads a Drum Rack shows (the 16 Live gives scripts: C1 to D#2 on a new rack), by its ref (the model's short one,
 /// or long). None when the read fails; no pads when it isn't a Drum Rack.
 pub async fn drum_pads(connection: &LiveConnection, rack: &str, signal: &Signal) -> Option<Vec<DrumPad>> {
-    let rack = connection.references.borrow().lengthen(&json!({"ref": rack}))["ref"].as_str().unwrap_or(rack).to_owned();
+    pads_in_rack(&mut ClipReads::new(connection, signal), rack).await
+}
+async fn pads_in_rack(reads: &mut ClipReads<'_>, rack: &str) -> Option<Vec<DrumPad>> {
+    let rack = reads.connection.references.borrow().lengthen(&json!({"ref": rack}))["ref"].as_str().unwrap_or(rack).to_owned();
     let args = json!({"kind":"device","filter":{"ref":rack},"fields":["drumPads"],"limit":1});
-    let read = views::pages(connection, args.as_object().cloned().unwrap_or_default(), signal.clone()).await.ok()?;
-    if read.is_error == Some(true) {
-        return None;
-    }
-    let pads = rows(&read).into_iter().next().and_then(|row| row.get("drumPads").and_then(Value::as_array).cloned()).unwrap_or_default();
+    let devices = reads.listing(args).await.ok()??;
+    let pads = devices.first().and_then(|row| row.get("drumPads").and_then(Value::as_array)).map(Vec::as_slice).unwrap_or_default();
     Some(
         pads.iter()
             .filter_map(|pad| {
@@ -260,7 +307,11 @@ fn rows(read: &CallToolResult) -> Vec<JsonObject> {
         return vec![];
     }
     let Ok(page) = context::payload(read) else { return vec![] };
-    page.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(|row| row.as_object().cloned()).collect()
+    page_rows(page)
+}
+fn page_rows(mut page: JsonObject) -> Vec<JsonObject> {
+    let Some(Value::Array(items)) = page.remove("items") else { return vec![] };
+    items.into_iter().filter_map(|row| if let Value::Object(row) = row { Some(row) } else { None }).collect()
 }
 
 /// `read_notes`: each clip's notes as notation (or, with format "json", as Live's rows).
@@ -273,9 +324,10 @@ pub async fn read_notes(input: &JsonObject, connection: &LiveConnection, tempo: 
     }
     let json = input.get("format").and_then(Value::as_str) == Some("json");
     let mut clips = vec![];
+    let mut reads = ClipReads::new(connection, &signal);
     for short in named.iter().take(CLIPS) {
         let long = connection.references.borrow().lengthen(&json!({"clipRef": short}))["clipRef"].as_str().unwrap_or(short).to_owned();
-        let mut row = match read_clip(connection, &long, json, tempo, &signal).await {
+        let mut row = match read_clip(&mut reads, &long, json, tempo).await {
             Ok(row) => row,
             Err(error) => json!({"error": error}).as_object().cloned().unwrap_or_default(),
         };
@@ -290,7 +342,8 @@ pub async fn read_notes(input: &JsonObject, connection: &LiveConnection, tempo: 
 }
 /// One clip's notes, printed in its frame: song time for an Arrangement clip (what it plays, where it plays it), its
 /// own time (and meter) for a Session clip, with drums as lanes on a Drum Rack track.
-async fn read_clip(connection: &LiveConnection, clip: &str, json: bool, tempo: Option<f64>, signal: &Signal) -> Result<JsonObject, String> {
+async fn read_clip(reads: &mut ClipReads<'_>, clip: &str, json: bool, tempo: Option<f64>) -> Result<JsonObject, String> {
+    let (connection, signal) = (reads.connection, reads.signal);
     let read = |args: Value| views::pages(connection, args.as_object().cloned().unwrap_or_default(), signal.clone());
     let wrong =
         || format!("“{clip}” isn't a clip's ref from this turn: take one from the observation or a read (clip:… or arrangement_clip:…)");
@@ -307,10 +360,11 @@ async fn read_clip(connection: &LiveConnection, clip: &str, json: bool, tempo: O
         let read = read(json!({"kind":"session-clip","parent":slot,"fields":fields,"limit":1})).await.map_err(|error| error.to_string())?;
         rows(&read).into_iter().next()
     } else {
-        let read = read(json!({"kind":"arrangement-clip","parent":track,"fields":ARRANGEMENT_FIELDS,"limit":connection.page_limit()}))
+        let listing = reads
+            .listing(json!({"kind":"arrangement-clip","parent":track,"fields":ARRANGEMENT_FIELDS,"limit":connection.page_limit()}))
             .await
             .map_err(|error| error.to_string())?;
-        rows(&read).into_iter().find(|row| row.get("ref").and_then(Value::as_str) == Some(clip))
+        listing.and_then(|rows| rows.iter().find(|row| row.get("ref").and_then(Value::as_str) == Some(clip)).cloned())
     };
     let row = row.ok_or_else(wrong)?;
     if row.get("isAudio") == Some(&json!(true)) {
@@ -360,7 +414,7 @@ async fn read_clip(connection: &LiveConnection, clip: &str, json: bool, tempo: O
             (Some(numerator), Some(denominator)) if session && numerator > 0 && denominator > 0 => (numerator as u32, denominator as u32),
             _ => more_changes::meter(),
         };
-    let pads = pads(connection, &track, signal).await;
+    let pads = rack_on_track(reads, &track).await.unwrap_or_default();
     let start = row.get("start").and_then(Value::as_f64).unwrap_or(0.);
     let frame = |origin: f64, length: Option<f64>| Frame {
         origin,

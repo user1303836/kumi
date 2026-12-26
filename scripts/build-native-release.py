@@ -652,7 +652,7 @@ def stage_daws(root: Path, bundle: Path, target: str, extensions: dict[str, Path
             copy(extensions[daw_id], folder / extension_name(daw, target))
             (folder / extension_name(daw, target)).chmod(0o755)
             versions[daw_id] = crate_version(root, daw["library"]["crate"])
-            (folder / f"{crate_names(daw)[1]}.version").write_text(versions[daw_id] + "\n", encoding="ascii")
+            (folder / f"{crate_names(daw)[1]}.version").write_bytes((versions[daw_id] + "\n").encode("ascii"))
         else:
             source, versions[daw_id], files = renoise_tool(daw, root)
             for name in files:

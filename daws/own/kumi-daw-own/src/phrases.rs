@@ -6,7 +6,7 @@ use serde_json::Value;
 
 /// What a phrase is made from: the project as the look (and, for a big project, reads after it) found it.
 pub struct PhraseLook<'a> {
-    /// Every track, in the project's order, with this turn's short refs.
+    /// For a track phrase, every track in the project's order with this turn's short refs. Empty otherwise.
     pub tracks: &'a [PhraseTrack<'a>],
     /// The project's row and the transport, as the look read them.
     pub project: &'a Value,

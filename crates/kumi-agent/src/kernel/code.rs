@@ -21,7 +21,7 @@
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
@@ -49,6 +49,8 @@ pub const TOOL: &str = "read_with_code";
 const MOST_CODE: usize = 32 * 1024;
 /// The most calls one script makes: a project of 200 tracks read device by device is about a thousand.
 const MOST_CALLS: usize = 2_000;
+/// The most independent inputs a reader takes at once. Each counts toward `MOST_CALLS`.
+const MOST_BATCH: usize = 32;
 /// The most steps one script takes, counted where the engine asks whether to go on (every ten thousand or so loop
 /// turns, function calls and steps of a regular expression's match): a loop that never ends stops here, and so does a
 /// pattern that backtracks without end, with no clock read. A stopped script that's still asked this often again has
@@ -133,7 +135,16 @@ pub fn tool(profile: &DawProfile, tools: &[Rc<dyn KernelTool>]) -> Option<Rc<dyn
     // The example's read: one the model has in every request, when there is one.
     let of_the_daw = || readers.iter().filter(|tool| reads_the_daw(tool.as_ref()));
     let first = of_the_daw().find(|tool| !tool.deferred()).or_else(|| of_the_daw().next())?.name().to_string();
-    let names: Vec<&str> = readers.iter().map(|tool| tool.name()).collect();
+    // What a script calls is the tool itself, not what stands in front of it for the answer's own calls.
+    let tools: IndexMap<_, _> =
+        readers.into_iter().map(|tool| (tool.name().to_string(), tool.inner().unwrap_or_else(|| tool.clone()))).collect();
+    let names: Vec<&str> = tools.keys().map(String::as_str).collect();
+    let grouped: Vec<_> = tools.iter().filter(|(_, tool)| tool.batch_reader().is_some()).map(|(name, _)| name.as_str()).collect();
+    let batching = if grouped.is_empty() {
+        String::new()
+    } else {
+        format!(" For independent reads, pass an array of 1 to {MOST_BATCH} inputs to {} for faster results in the same order. Each input counts as one read.", grouped.join(", "))
+    };
     let app = profile.words.app;
     // Nothing else tells a script's author where a result keeps its rows before a first result does.
     let answers = match profile.vocab.read_answer {
@@ -143,15 +154,13 @@ pub fn tool(profile: &DawProfile, tools: &[Rc<dyn KernelTool>]) -> Option<Rc<dyn
     let description = format!(
         "Reads a lot and keeps only what you need: runs JavaScript in Kumi (not in {app}) where each read tool below is a \
          function. A function takes its tool's input and returns its result (an object when that's JSON), and throws \
-         the tool's error; calls are plain, with no await.{answers} Use it when an answer takes more than a few reads, or far \
+         the tool's error; calls are plain, with no await.{answers}{batching} Use it when an answer takes more than a few reads, or far \
          less than the reads return: loop over tracks or over a list's pages (follow a cursor while there is one), filter, \
          count and compare in the script, and `return` only the answer, as small as will do (the few rows, their refs, \
          a count). Refs it returns are current. print() adds a line to the result. It changes nothing. E.g. `const \
          found = []; for (const ref of refs) {{ const rows = {first}({{…}}); … }} return found;`. Functions: {}.",
         names.join(", ")
     );
-    // What a script calls is the tool itself, not what stands in front of it for the answer's own calls.
-    let tools = readers.into_iter().map(|tool| (tool.name().to_string(), tool.inner().unwrap_or_else(|| tool.clone()))).collect();
     Some(Rc::new(ReadWithCode { description, tools, app, place: profile.words.place }))
 }
 
@@ -215,7 +224,7 @@ impl KernelTool for ReadWithCode {
                 Some(Ask::Call { name, input, answer }) => {
                     // A read under way when the answer stops isn't dropped where it stands: it hears the stop itself
                     // and winds down as it does for a call of the answer's own (the kernel never drops one either).
-                    let called = self.call(&name, &input, &signal, &mut reads).await;
+                    let called = self.call(&name, &input, &signal, &mut reads, &flags).await;
                     if reads.gone.is_some() {
                         flags.stop(Why::Gone);
                     }
@@ -235,25 +244,68 @@ impl ReadWithCode {
     }
 
     /// One call of a script's: the tool run as the kernel runs a call of the model's, its input checked first.
-    async fn call(&self, name: &str, input: &str, signal: &Signal, reads: &mut Reads) -> Answer {
+    async fn call(&self, name: &str, input: &str, signal: &Signal, reads: &mut Reads, flags: &Flags) -> Answer {
         let Some(tool) = self.tools.get(name) else { return Answer::error(format!("{name} isn't one of the script's functions.")) };
-        reads.made(name, input);
-        let Ok(Value::Object(input)) = serde_json::from_str::<Value>(input) else {
-            return Answer::error(format!("{name} takes its tool's input, an object: {name}({{…}})."));
-        };
-        if let Some(problem) = schema::problem(&Value::Object(tool.input_schema()), &Value::Object(input.clone())) {
-            return Answer::error(format!("{name}: {problem}"));
+        // Count the inputs that actually crossed from JavaScript. A toJSON method can itself read
+        // tools and can turn an object into an array. Never run just the part of a batch that fits.
+        let parsed = serde_json::from_str::<Value>(input).ok();
+        let batch = parsed.as_ref().and_then(Value::as_array).and_then(|items| tool.batch_reader().map(|reader| (reader, items.len())));
+        let count = batch.map_or(1, |(_, size)| size.max(1));
+        if count > MOST_CALLS - reads.calls {
+            flags.stop(Why::Calls);
+            return Answer::error("stopped".into());
         }
-        let answer = match CALLING.scope((), tool.execute(input, signal.clone())).await {
+        let result = match (parsed, batch) {
+            (Some(Value::Array(items)), Some((reader, size))) => {
+                if !(1..=MOST_BATCH).contains(&size) {
+                    reads.calls += count;
+                    return Answer::error(format!("{name} takes an array of 1 to {MOST_BATCH} inputs."));
+                }
+                for item in &items {
+                    reads.made(name, &stringify(item));
+                }
+                let schema = Value::Object(tool.input_schema());
+                let mut inputs = Vec::with_capacity(size);
+                for (index, item) in items.into_iter().enumerate() {
+                    if let Some(problem) = schema::problem(&schema, &item) {
+                        return Answer::error(format!("{name} input {}: {problem}", index + 1));
+                    }
+                    let Value::Object(input) = item else {
+                        return Answer::error(format!("{name} input {} must be an object.", index + 1));
+                    };
+                    inputs.push(input);
+                }
+                CALLING.scope((), reader.read_batch(inputs, signal.clone())).await
+            }
+            (parsed, _) => {
+                reads.made(name, input);
+                let Some(Value::Object(input)) = parsed else {
+                    return Answer::error(format!("{name} takes its tool's input, an object: {name}({{…}})."));
+                };
+                if let Some(problem) = schema::problem(&Value::Object(tool.input_schema()), &Value::Object(input.clone())) {
+                    return Answer::error(format!("{name}: {problem}"));
+                }
+                CALLING.scope((), tool.execute(input, signal.clone())).await
+            }
+        };
+        let answer = match result {
             Ok(result) => {
                 // A name that hides text is kept here, as a call of the answer's own keeps it: the kernel sees only
                 // what the script makes of it after (a key, a part of a longer line), which it can't put back.
                 remember_text(&result.text);
                 if result.is_error {
                     Answer::error(format!("{name}: {}", cut(&result.text, CALL_ERROR)))
+                } else if batch.is_some()
+                    && !serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&result.text).is_ok_and(|rows| rows.len() == count)
+                {
+                    Answer::error(format!("{name} didn't return one result per input."))
                 } else {
                     reads.last.insert(name.to_string(), result.text.clone());
-                    Answer { json: serde_json::from_str::<serde::de::IgnoredAny>(&result.text).is_ok(), ok: true, text: result.text }
+                    Answer {
+                        json: batch.is_some() || serde_json::from_str::<serde::de::IgnoredAny>(&result.text).is_ok(),
+                        ok: true,
+                        text: result.text,
+                    }
                 }
             }
             Err(error) => Answer::error(format!("{name}: {}", cut(&error.to_string(), CALL_ERROR))),
@@ -307,6 +359,9 @@ impl ReadWithCode {
                     ),
                     _ => "read in bigger pages, or narrow what it reads.".to_string(),
                 };
+                if calls < MOST_CALLS {
+                    return ToolResult::error(format!("The script was stopped after {made}. The next batch would exceed {MOST_CALLS} calls: {why}{printed}"));
+                }
                 ToolResult::error(format!("The script was stopped at {MOST_CALLS} calls, the most one makes: {why}{printed}"))
             }
             How::Stopped(Why::Steps) => ToolResult::error(format!(
@@ -421,7 +476,6 @@ enum Why {
 #[derive(Default)]
 struct Flags {
     stopped: AtomicU8,
-    calls: AtomicUsize,
     checks: AtomicU32,
     /// How often the engine has asked since the script was stopped.
     since: AtomicU32,
@@ -751,9 +805,6 @@ fn within<'js>(
                 Some(input) => ctx.json_stringify(input)?.map(|text| text.to_string()).transpose()?.unwrap_or_default(),
                 None => "{}".to_string(),
             };
-            if flags.calls.fetch_add(1, Ordering::Relaxed) >= MOST_CALLS {
-                flags.stop(Why::Calls);
-            }
             if flags.stopped() {
                 return throw("stopped");
             }

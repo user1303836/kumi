@@ -233,7 +233,8 @@ static CHANGES: [Kind; 9] = [
 ];
 static SET_PARAMS: Kind = kind("set_params");
 static ACTIONS: [Kind; 1] = [kind("play")];
-const BATCHES: [Batch; 1] = [Batch { tool: "set_param", kind: "set_params", key: "deviceRef", most: 4, what: "parameters" }];
+const BATCHES: [Batch; 1] =
+    [Batch { tool: "set_param", kind: "set_params", key: "deviceRef", already_grouped: None, most: 4, what: "parameters" }];
 
 /// The fake DAW's change engine: what a plan asks of it.
 struct FakeDaw<const P: bool> {

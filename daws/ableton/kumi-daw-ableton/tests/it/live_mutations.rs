@@ -181,6 +181,18 @@ async fn replay() {
             .iter()
             .map(|id| fixture["values"][id.as_u64().unwrap() as usize].clone())
             .collect::<Vec<_>>());
+        // The old fake represented a stopped transport with no rows. As in live_history,
+        // supply the explicit flags the bridge now sends. An absent row can't confirm a stop.
+        for (i, call) in original["calls"].as_array().unwrap().iter().enumerate() {
+            if call["name"] == "live_discover" && call["args"]["kind"] == "session-playback" {
+                let reply = &mut case["responses"][i]["reply"];
+                assert_eq!(reply["structuredContent"], json!({"epoch":7,"items":[]}));
+                let state = json!({"epoch":7,"items":[{"transport":{"playing":false,"sessionRecord":false,"arrangementRecord":false},
+                    "firedTargets":[],"playingTargets":[]}]});
+                reply["content"][0]["text"] = json!(stringify(&state));
+                reply["structuredContent"] = state;
+            }
+        }
         let endpoint = Rc::new(Fixture {
             case: case.clone(),
             tools: fixture["toolNames"].clone(),
@@ -349,7 +361,12 @@ async fn replay() {
                 let changed = said["changes"].as_array().is_some_and(|changes| !changes.is_empty());
                 assert_eq!(said["save"].is_string(), changed, "{label}: {text}");
             }
-            eq(&value, &case["results"][index]["value"], &label);
+            // Since #1352 an explicit null list is a type error, distinct from zero steps.
+            if case["label"] == "plan-input" && operation["input"].get("steps") == Some(&Value::Null) {
+                assert_eq!(value, json!({"isError":true,"text":"`steps` must be a list."}), "{label}");
+            } else {
+                eq(&value, &case["results"][index]["value"], &label);
+            }
             eq(&state, &case["results"][index]["state"], &format!("{label} state"));
         }
         let label = format!("{} case {case_index}", case["label"]);
@@ -717,6 +734,8 @@ impl McpEndpoint for PictureFixture {
             .map(|name| {
                 let schema = if *name == "live_drum_pad_preview" {
                     json!({"type":"object","properties":{"action":{"enum":["load-sample","load-samples"]}}})
+                } else if *name == "live_device_parameter_preview" {
+                    json!({"type":"object","properties":{"values":{"type":"array"}}})
                 } else {
                     json!({"type":"object"})
                 };
@@ -1181,6 +1200,76 @@ async fn pad_loads_keep_standalone_undo_and_are_kept_only_for_a_plugin() {
                     }
                 }
             }
+        })
+        .await;
+}
+
+/// Explicit groups keep their own undo, with the single settings between them still applied together.
+#[tokio::test(flavor = "current_thread")]
+async fn parameter_batches_keep_the_values_the_plan_already_grouped() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let device = "7:device:0:0";
+            let (drive, mix) = ("7:parameter:7:device:0:0:1", "7:parameter:7:device:0:0:2");
+            let group =
+                |a: f64, b: f64| json!({"deviceRef":device,"values":[{"parameterRef":drive,"value":a},{"parameterRef":mix,"value":b}]});
+            for streamed in [false, true] {
+                let previews = Rc::new(RefCell::new(Vec::new()));
+                let seen = previews.clone();
+                let integration = pictured(
+                    vec!["live_status", "live_device_parameter_preview", "live_device_parameter_apply"],
+                    move |name, args| match name {
+                        "live_device_parameter_preview" => {
+                            let mut seen = seen.borrow_mut();
+                            seen.push(Value::Object(args.clone()));
+                            json!({"transactionId":format!("tx{}",seen.len()),"epoch":7,"confirmation":"apply"})
+                        }
+                        "live_device_parameter_apply" => json!({"transactionId":args["transactionId"],"state":"applied"}),
+                        _ => unreachable!(),
+                    },
+                    &[(device, "device"), (drive, "parameter"), (mix, "parameter")],
+                    Rc::default(),
+                )
+                .await;
+                let input = plan(json!([
+                    {"tool":"set_device_parameter","input":group(0.1,0.2)},
+                    {"tool":"set_device_parameter","input":{"deviceRef":device},"each":{"parameterRef":[drive,mix],"value":[0.3,0.4]}},
+                    {"tool":"set_device_parameter","input":group(0.5,0.6)}
+                ]));
+                let result = if streamed {
+                    let stream = integration.mutations.stream_changes(Signal::new(), Rc::new(|| {}));
+                    stream.push(&serde_json::to_string(&input).unwrap());
+                    stream.finish(Some(input)).await.unwrap()
+                } else {
+                    integration.mutations.make_changes(input, Signal::new()).await.unwrap()
+                };
+                assert!(!result.is_error, "{}", result.text);
+                assert_eq!(*previews.borrow(), [group(0.1, 0.2), group(0.3, 0.4), group(0.5, 0.6)]);
+                assert_eq!(integration.history.entries.borrow().len(), 3);
+            }
+            // Both refs are current, but the second belongs to a different device. Even with the
+            // fast setter available, check the whole group before writing either parameter.
+            let other = "7:parameter:7:device:0:1:2";
+            let calls = Rc::new(RefCell::new(Vec::new()));
+            let integration = pictured_reply(
+                HostPolicy::standalone(),
+                vec!["live_status", "live_run_python", "live_device_parameter_preview", "live_device_parameter_apply"],
+                move |name, args| {
+                    assert_eq!(name, "live_device_parameter_preview");
+                    assert_eq!(args["values"][1]["parameterRef"], other);
+                    serde_json::from_value(json!({"isError":true,"content":[{"type":"text","text":"not a child of this device"}]})).unwrap()
+                },
+                &[(device, "device"), (drive, "parameter"), (other, "parameter")],
+                calls.clone(),
+            )
+            .await;
+            let mut mixed = group(0.1, 0.2);
+            mixed["values"][1]["parameterRef"] = json!(other);
+            let input = plan(json!([{"tool":"set_device_parameter","input":mixed}]));
+            let result = integration.mutations.make_changes(input, Signal::new()).await.unwrap();
+            assert!(result.is_error, "{}", result.text);
+            assert!(calls.borrow().iter().any(|call| call == "live_device_parameter_preview"));
+            assert!(integration.history.entries.borrow().is_empty());
         })
         .await;
 }
