@@ -63,7 +63,14 @@ impl McpEndpoint for Bridge {
         signal.check()?;
         CALLED.with(|called| called.borrow_mut().push((name.to_owned(), Value::Object(args.clone()))));
         let key = format!("{name}:{}", args.get("kind").and_then(Value::as_str).unwrap_or(""));
-        let reply = self.replies.get(&key).cloned().ok_or_else(|| RuntimeError::plain(format!("no reply for {key}")))?;
+        let mut reply = self.replies.get(&key).cloned().ok_or_else(|| RuntimeError::plain(format!("no reply for {key}")))?;
+        if key == "live_discover:track" && REPLACE_NEXT_TRACK.with(|flag| flag.replace(false)) {
+            // The same position and epoch. The second listing will see the original track again.
+            let track = &mut reply["structuredContent"]["items"][0];
+            track["objectIdentity"] = json!("live:replacement");
+            track["name"] = json!("Replacement");
+            reply["content"][0]["text"] = json!(reply["structuredContent"].to_string());
+        }
         Ok(serde_json::from_value(reply).unwrap())
     }
     fn on_catalog_changed(&self, _: Rc<dyn Fn()>) -> Box<dyn Fn()> {
@@ -83,6 +90,7 @@ impl McpEndpoint for Bridge {
 thread_local! {
     /// What the bridge was asked, each tool and its arguments.
     static CALLED: RefCell<Vec<(String, Value)>> = const { RefCell::new(Vec::new()) };
+    static REPLACE_NEXT_TRACK: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Which public-tools case the bridge plays.
@@ -587,10 +595,15 @@ local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_
     // The track read would succeed on its own. The fixture has no scene reply, so the script must
     // stop even if it catches the error. The failed group must not return a partial track list.
     let missing = "try { return live_discover([{kind:'scene'}, {kind:'track'}]); } catch (error) {} return 'partial';";
+    let moved = "const [first, second] = live_discover([{kind:'track'}, {kind:'track'}]); return first.live.items[0].ref;";
     let script: Script = Rc::new(move |n| match n {
         1 => call("read_with_code", json!({"code": code})),
         2 => call("read_with_code", json!({"code": skipping})),
         3 => call("read_with_code", json!({"code": missing})),
+        4 => {
+            REPLACE_NEXT_TRACK.with(|flag| flag.set(true));
+            call("read_with_code", json!({"code": moved}))
+        }
         _ => answer("Done."),
     });
     let run = run(FULL, script).await;
@@ -626,4 +639,8 @@ local_test!(a_read_script_reads_live_through_the_models_read_tools_and_only_its_
     let result = &sent.as_array().unwrap().last().unwrap()["content"][0];
     let said = result["output"]["value"].as_str().unwrap_or_default();
     assert!(said.contains("live_discover: ") && said.contains("drops the refs"), "{said}");
+    let sent = serde_json::to_value(&requests[4].messages).unwrap();
+    let result = &sent.as_array().unwrap().last().unwrap()["content"][0];
+    let said = result["output"]["value"].as_str().unwrap_or_default();
+    assert!(said.contains("same position") && said.contains("drops the refs"), "{said}");
 });

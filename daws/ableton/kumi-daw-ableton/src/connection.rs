@@ -35,7 +35,7 @@ use kumi_types::{
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     panic::{catch_unwind, AssertUnwindSafe},
     rc::{Rc, Weak},
     time::Duration,
@@ -49,6 +49,28 @@ const HEARD_KEPT: usize = 512;
 /// through the bridge (or, with the bridge gone, a connect to the Remote Script's port that sends nothing).
 const QUICK_LOOK_MS: u64 = 250;
 const QUICK_LOOKS_MS: u64 = 60_000;
+
+/// Two concurrent reads can see different objects at the same Live position within
+/// one epoch. Check overlapping pages before stripping private fields and shortening
+/// refs, including rows for which the reference book has no rediscovery evidence.
+#[derive(Default)]
+struct BatchRows(HashMap<String, JsonObject>);
+
+impl BatchRows {
+    fn check(&mut self, items: &[Value]) -> Result<(), ReadError> {
+        for row in items {
+            let Some(reference) = row.get("ref").and_then(Value::as_str) else { continue };
+            let seen = self.0.entry(reference.to_owned()).or_default();
+            for field in ["objectIdentity", "parentRef", "name", "className", "kumiTrack", "clipRef"] {
+                let Some(value) = row.get(field) else { continue };
+                if seen.entry(field).or_insert_with(|| value.clone()) != value {
+                    return Err(observation("Live returned different objects at the same position. Refresh and read again."));
+                }
+            }
+        }
+        Ok(())
+    }
+}
 /// A dropped link is looked for at once at most this often: a link that keeps dropping gets the usual pace.
 const AT_ONCE_EVERY_MS: u64 = 60_000;
 
@@ -1026,6 +1048,9 @@ impl LiveConnection {
                 return Err(observation("That read isn't available for the open Set right now"));
             }
             let mut queries = Vec::with_capacity(inputs.len());
+            let structure = self.structure_events.get();
+            let replacements = self.references.borrow().scheme.replacements;
+            let mut seen = batch.then(BatchRows::default);
             for input in inputs {
                 let named = self.references.borrow().lengthen(&Value::Object(input));
                 let named = context::object(&named)?;
@@ -1080,7 +1105,7 @@ impl LiveConnection {
                 for ((args, private_fields), result) in group.iter().zip(results) {
                     let mut result = result?;
                     if result.is_error != Some(true) && name == "live_discover" {
-                        result = self.discovery_pages(result, args, private_fields, epoch, lease, &signal).await?;
+                        result = self.discovery_pages(result, args, private_fields, epoch, lease, &signal, seen.as_mut()).await?;
                         // A later page can invalidate the observation even when the first is still usable
                         // as a partial page. Never register the next reply against the new observation.
                         if batch {
@@ -1092,6 +1117,9 @@ impl LiveConnection {
                 // Each discovery page carries its epoch. Verify Live is still connected on that epoch
                 // after the whole group, as for a single discovery after all its pages.
                 self.guard_epoch(signal.clone(), epoch, lease).await?;
+                if batch && (self.structure_events.get() != structure || self.references.borrow().scheme.replacements != replacements) {
+                    return Err(observation("Live's structure changed during these reads. Refresh and read again."));
+                }
                 for result in pages {
                     if result.is_error != Some(true) {
                         if name == "live_snapshot" {
@@ -1148,6 +1176,7 @@ impl LiveConnection {
         epoch: f64,
         lease: u64,
         signal: &Signal,
+        seen: Option<&mut BatchRows>,
     ) -> Result<CallToolResult, ReadError> {
         self.assert_epoch(context::payload(&result)?.get("epoch"), epoch)?;
         let kind = args["kind"].as_str().unwrap();
@@ -1177,6 +1206,9 @@ impl LiveConnection {
             items.extend(views::rows(&page));
             next = next_cursor(&page);
             pages += 1;
+        }
+        if let Some(seen) = seen {
+            seen.check(&items)?;
         }
         if pages > 1 || !private_fields.is_empty() {
             let mut merged = context::payload(&result)?;

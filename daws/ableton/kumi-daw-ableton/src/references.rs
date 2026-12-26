@@ -24,6 +24,9 @@ pub type References = Book<LiveRefs>;
 #[derive(Default)]
 pub struct LiveRefs {
     scope: Option<(u64, f64, String)>,
+    /// A discovery displaced a previous occupant of a positional ref. A group of reads
+    /// authorized together can no longer rely on the parents it started with.
+    pub(crate) replacements: u64,
     /// The identity from discovery goes with the short name, even after Python retires that name.
     /// An old name is only a hint for a fresh read. A number in a long ref is never an identity.
     remembered: HashMap<String, Discovery>,
@@ -63,6 +66,7 @@ impl LiveRefs {
     pub(crate) fn remember(book: &mut References, scope: (u64, f64, String), kind: &str, rows: &[JsonObject]) {
         if book.scheme.scope.as_ref() != Some(&scope) {
             if !book.scheme.remembered.is_empty() {
+                book.scheme.replacements += 1;
                 book.clear_names();
                 book.scheme.remembered.clear();
             }
@@ -76,6 +80,7 @@ impl LiveRefs {
             let old = book.short.get(reference).and_then(|name| book.scheme.remembered.get(name));
             let previous = match old {
                 Some(old) if old.kind != kind || !old.matches(row, false) => {
+                    book.scheme.replacements += 1;
                     book.unname(reference);
                     None
                 }
