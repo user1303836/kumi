@@ -181,6 +181,18 @@ async fn replay() {
             .iter()
             .map(|id| fixture["values"][id.as_u64().unwrap() as usize].clone())
             .collect::<Vec<_>>());
+        // The old fake represented a stopped transport with no rows. As in live_history,
+        // supply the explicit flags the bridge now sends. An absent row can't confirm a stop.
+        for (i, call) in original["calls"].as_array().unwrap().iter().enumerate() {
+            if call["name"] == "live_discover" && call["args"]["kind"] == "session-playback" {
+                let reply = &mut case["responses"][i]["reply"];
+                assert_eq!(reply["structuredContent"], json!({"epoch":7,"items":[]}));
+                let state = json!({"epoch":7,"items":[{"transport":{"playing":false,"sessionRecord":false,"arrangementRecord":false},
+                    "firedTargets":[],"playingTargets":[]}]});
+                reply["content"][0]["text"] = json!(stringify(&state));
+                reply["structuredContent"] = state;
+            }
+        }
         let endpoint = Rc::new(Fixture {
             case: case.clone(),
             tools: fixture["toolNames"].clone(),
