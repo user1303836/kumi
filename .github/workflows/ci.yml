@@ -11,6 +11,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      cache_branch:
+        description: Save compiled Rust crates for repeated CI runs on this branch
+        type: boolean
+        default: false
   # GitHub drops a cache nobody has read for 7 days, and main has gone that long without a merge: then every run after is
   # cold. Each Monday (CodeQL's day) the jobs whose caches the next merge reads (Required CI's rust-lint, the Rust parts'
   # kumi-rust-linux and bridges-rust-linux, and sccache's entries for the workspace's crates) read them again.
@@ -113,9 +118,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
-      # The workspace's crates from sccache (see Required CI; the step that compiles sets RUSTC_WRAPPER).
+      # By default only main saves the workspace's crates. For repeated manual runs, the first can
+      # populate this branch's own cache. PRs never write and main cannot restore a branch's entries.
       SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+      SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.cache_branch)) && 'READ_WRITE' || 'READ_ONLY' }}
     strategy:
       fail-fast: false
       matrix:
