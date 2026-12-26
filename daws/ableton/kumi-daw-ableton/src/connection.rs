@@ -50,6 +50,36 @@ const HEARD_KEPT: usize = 512;
 const QUICK_LOOK_MS: u64 = 250;
 const QUICK_LOOKS_MS: u64 = 60_000;
 
+/// Concurrent reads share the original 32 × 256 first-page row allowance. Read
+/// larger, potentially heavy projections alone. Keep the requested page size
+/// and traversal budget intact because Live ties them to the cursor.
+fn discovery_group_len(queries: &[(JsonObject, Vec<&str>)]) -> usize {
+    const LIGHT: &[&str] =
+        &["ref", "parentRef", "objectIdentity", "name", "color", "mediaKind", "clipRef", "empty", "sceneIndex", "kind", "start", "length"];
+    // One slot covers up to 256 rows. Only known scalar fields can use four slots.
+    let mut remaining = 32;
+    for (index, (args, _)) in queries.iter().enumerate() {
+        let limit = args.get("limit").and_then(Value::as_f64).unwrap_or(f64::INFINITY);
+        let light = || {
+            args.get("fields")
+                .and_then(Value::as_array)
+                .is_some_and(|fields| fields.iter().all(|field| field.as_str().is_some_and(|name| LIGHT.contains(&name))))
+        };
+        let cost = if (1.0..=256.0).contains(&limit) {
+            1
+        } else if (257.0..=1024.0).contains(&limit) && light() {
+            4
+        } else {
+            32
+        };
+        if cost > remaining {
+            return index;
+        }
+        remaining -= cost;
+    }
+    queries.len()
+}
+
 /// Two concurrent reads can see different objects at the same Live position within
 /// one epoch. Check overlapping pages before stripping private fields and shortening
 /// refs, including rows for which the reference book has no rediscovery evidence.
@@ -1081,14 +1111,11 @@ impl LiveConnection {
             // Read the first pages together, then process in input order so short names are deterministic.
             // Only a whole, checked group gets back to the script. Never register a late reply after a failure.
             let mut answers = Vec::new();
-            // A single request can ask for a very large list, even though we refuse to show the
-            // model a result over 64 KiB. Keep such reads serial and never queue many huge replies.
-            let width = if batch && queries.iter().all(|(args, _)| args.get("limit").and_then(Value::as_f64).is_some_and(|n| n <= 256.0)) {
-                32
-            } else {
-                1
-            };
-            for group in queries.chunks(width) {
+            let mut pending = queries.as_slice();
+            while !pending.is_empty() {
+                let width = if batch { discovery_group_len(pending) } else { 1 };
+                let (group, rest) = pending.split_at(width);
+                pending = rest;
                 self.assert_lease(lease, &signal)?;
                 let results = futures::future::join_all(group.iter().map(|(args, _)| {
                     self.call(name, args.clone(), signal.clone()).map(|result| {
