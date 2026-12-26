@@ -2632,7 +2632,9 @@ impl Session {
         if snapshot.project.is_some() && self.0.notes.is_some() {
             let this = self.clone();
             tokio::task::spawn_local(async move {
-                let _ = this.0.notes.as_ref().unwrap().flush().await;
+                if let Err(why) = this.0.notes.as_ref().unwrap().flush().await {
+                    this.notice(format!("Couldn’t save all pending notes. {why}"));
+                }
             });
         }
         self.ensure_kernel(op, &snapshot).await?;

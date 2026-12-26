@@ -249,9 +249,14 @@ async fn an_unsaved_sets_notes_wait_out_a_failed_write_and_past_the_most_none_is
     // Forget the exact pending note after a failure and after another one left the queue.
     assert_eq!(f.notes.forget(&ids[1]).await.unwrap().unwrap().text, "Note 1");
     std::fs::remove_file(&folder).unwrap();
+    // A different window left room for all but the final note. Retrying must
+    // commit only that remaining note after the producer makes room.
+    assert_eq!(f.store.add(MemoryScope::Set, Some(PROJECT), &["One".into(), "Two".into()], 1).await.unwrap(), 2);
+    assert!(f.notes.flush().await.is_err());
+    assert!(f.notes.forget("s1").await.unwrap().is_some());
     f.notes.flush().await.unwrap();
     let memory = f.store.load(Some(PROJECT)).await.unwrap();
-    assert_eq!(memory.set.len(), MAX_NOTES - 1);
+    assert_eq!(memory.set.len(), MAX_NOTES);
     assert!(memory.set.iter().any(|note| note.text == "In the room left"));
     assert!(!memory.set.iter().any(|note| matches!(note.text.as_str(), "Note 0" | "Note 1" | "One too many")));
 }

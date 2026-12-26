@@ -1503,12 +1503,15 @@ pub trait MemoryStore {
         self.save(scope, project, &notes).await?;
         Ok(Some(note))
     }
-    /// Notes kept while a Set was unsaved, added now that it's saved, while there's room.
-    async fn add(&self, scope: MemoryScope, project: Option<&str>, texts: &[String], at: i64) -> Result<(), RuntimeError> {
+    /// Append as many unsaved notes as fit and return the length of the committed prefix.
+    async fn add(&self, scope: MemoryScope, project: Option<&str>, texts: &[String], at: i64) -> Result<usize, RuntimeError> {
         let memory = self.load(project).await?;
         let mut notes = if scope == MemoryScope::Set { memory.set } else { memory.producer };
-        crate::core::memory::add_in(&mut notes, scope, texts, at);
-        self.save(scope, project, &notes).await
+        let count = crate::core::memory::add_in(&mut notes, scope, texts, at).len();
+        if count > 0 {
+            self.save(scope, project, &notes).await?;
+        }
+        Ok(count)
     }
     /// Forget a note the producer no longer wants: the note, if there was one.
     async fn forget(&self, scope: MemoryScope, project: Option<&str>, id: &str) -> Result<Option<MemoryNote>, RuntimeError> {

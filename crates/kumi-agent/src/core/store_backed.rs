@@ -120,15 +120,16 @@ impl MemoryStore for SqliteMemoryStore {
             .await
             .map_err(error)
     }
-    async fn add(&self, scope: MemoryScope, project: Option<&str>, texts: &[String], at: i64) -> Result<(), RuntimeError> {
+    async fn add(&self, scope: MemoryScope, project: Option<&str>, texts: &[String], at: i64) -> Result<usize, RuntimeError> {
         let (kind, texts) = (scope_of(&self.places, scope, project)?, texts.to_vec());
         self.client
             .write(move |c| {
                 let mut list: Vec<MemoryNote> = notes::in_use(c, &kind)?.into_iter().map(note_of).collect();
-                for note in add_in(&mut list, scope, &texts, at) {
-                    notes::insert(c, &kind, &note_row(&note))?;
+                let added = add_in(&mut list, scope, &texts, at);
+                for note in &added {
+                    notes::insert(c, &kind, &note_row(note))?;
                 }
-                Ok(())
+                Ok(added.len())
             })
             .await
             .map_err(error)

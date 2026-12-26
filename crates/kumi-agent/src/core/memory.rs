@@ -422,8 +422,12 @@ impl MemoryTools {
                 .collect::<Vec<_>>()
         };
         if !texts.is_empty() {
-            self.state.options.store.add(MemoryScope::Set, Some(&project), &texts, now_ms()).await?;
-            self.state.pending.borrow_mut().clear();
+            let added = self.state.options.store.add(MemoryScope::Set, Some(&project), &texts, now_ms()).await?;
+            let mut pending = self.state.pending.borrow_mut();
+            pending.drain(..added);
+            if !pending.is_empty() {
+                return Err(RuntimeError::plain(format!("{} project note(s) still pending because the list is full. Make room in /memory, then /refresh before closing or switching projects.",pending.len())));
+            }
         }
         Ok(())
     }
