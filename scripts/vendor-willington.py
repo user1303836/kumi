@@ -108,10 +108,12 @@ def stage(bundle: bytes, licenses: dict[str, bytes], commit: str, version: str, 
         if len({name.lower() for name in names}) != len(names):
             raise ValueError("the bundle holds two files whose names differ only in case")
         for member in members:
-            name = member.filename
+            # On Windows zipfile replaces backslashes before exposing filename.
+            name = member.orig_filename
             parts = PurePosixPath(name).parts
             # Only files inside Willington's runtime folders; the release check refuses any that aren't runtime files.
-            if (name.startswith("/") or "\\" in name or ".." in parts or len(parts) < 2 or parts[0] not in release.WILLINGTON_COMPONENTS
+            if (name != member.filename or name.startswith("/") or "\\" in name or ".." in parts
+                    or len(parts) < 2 or parts[0] not in release.WILLINGTON_COMPONENTS
                     or stat.S_ISLNK(member.external_attr >> 16)):
                 raise ValueError(f"the bundle holds {name!r}, which can't go in {release.WILLINGTON}")
             path = folder / name
