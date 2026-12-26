@@ -3,6 +3,20 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.88 — 2026-12-26
+
+Ships with bridge 1.0.110, as 1.24.87 did.
+
+- Save your own project decisions, corrections and comparisons with /memory, set defaults across
+  projects, and check what Kumi selected with /memory why.
+- Use /study to save an inspection and /study keep to preserve a complete earlier discussion,
+  including your corrections. Kumi checks the open project before saving.
+- Kumi is more careful about which effect chains, feedback and techniques it learns from, and drops
+  forgotten preferences from the next request.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
 ## 1.24.87 — 2026-12-20
 
 Ships with bridge 1.0.110, as 1.24.86 did.
