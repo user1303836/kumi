@@ -263,10 +263,7 @@ impl McpHost {
         let refs: Vec<_> = items.iter().map(|i| i["ref"].clone()).collect();
         let indices: Vec<_> =
             items.iter().filter_map(|i| i["index"].as_f64()).filter(|n| *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize).collect();
-        // The focused tracks and their Arrangement clips cover ownership. The remaining light rows
-        // and the scenes also give us the full structure revision for the next mutation.
-        let parts = [LiveSnapshotPart::Tracks, LiveSnapshotPart::Scenes, LiveSnapshotPart::Arrangement];
-        self.views.view_for(context, &refs, Some(&parts), &indices).await
+        self.views.view_for(context, &refs, None, &indices).await
     }
     /// The fingerprint a track or scene this transaction just made settles at, which cleanup and undo
     /// check against. Live sets a new track up after making it (its routing, a default track's devices
