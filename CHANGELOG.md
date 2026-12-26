@@ -3,6 +3,15 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.91 — 2026-12-26
+
+Ships with bridge 1.0.112, as 1.24.90 did.
+
+- Kumi can scan large groups of tracks, clips and slots faster in Live.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
 ## 1.24.90 — 2026-12-26
 
 Ships with bridge 1.0.112, which Live loads when it restarts. After updating, Kumi offers to quit Live
