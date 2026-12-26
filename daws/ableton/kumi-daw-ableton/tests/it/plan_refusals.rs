@@ -119,6 +119,9 @@ impl McpEndpoint for Bridge {
             return Ok(reply(self.python.borrow_mut().remove(0)));
         }
         if name == "live_undo" {
+            if self.rename_identity.get().is_some() && args["transactionId"] == "tx1" {
+                return Ok(reply(json!({"state":"undone","ref":"7:track:1","name":"Lead copy"})));
+            }
             return Ok(reply(json!({"state":self.undo.borrow_mut().pop().unwrap_or("undone")})));
         }
         if name.ends_with("_preview") {
@@ -257,7 +260,7 @@ async fn a_copy_keeps_its_alias_after_rename_but_a_same_named_replacement_cannot
             let connection = &integration.connection;
             *connection.set.borrow_mut() = Some(stringify(&json!(["7:set:song", "live:song"])));
             bridge.rename_identity.set(Some("live:tx0"));
-            let (result, _) = plan(
+            let (result, reply) = plan(
                 &integration,
                 json!([
                     {"tool":"change_structure","as":"copy","input":{"action":"duplicate-track","ref":names[0]}},
@@ -273,6 +276,11 @@ async fn a_copy_keeps_its_alias_after_rename_but_a_same_named_replacement_cannot
                 connection.references.borrow_mut().short_ref("7:track:1")
             };
             assert_eq!(discover("live:tx0"), copy);
+            let rename = reply["done"][1]["change"].as_str().unwrap();
+            integration.history.undo(rename, Signal::new(), false).await.unwrap();
+            let (renamed, _) = plan(&integration, json!([{"tool":"rename","input":{"kind":"track","ref":"@copy","name":"Echo"}}])).await;
+            assert!(!renamed.is_error, "{}", renamed.text);
+            assert_eq!(bridge.previewed("live_object_rename_apply").len(), 2);
             let mixer = json!([{"tool":"set_mixer","input":{"trackRef":"@copy","volume":0.4}}]);
             let (result, _) = plan(&integration, mixer.clone()).await;
             assert!(!result.is_error, "{}", result.text);

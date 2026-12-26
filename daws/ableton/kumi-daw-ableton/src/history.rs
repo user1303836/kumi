@@ -404,6 +404,17 @@ impl LiveHistory for History {
                 true,
             )));
         }
+        if snapshot.record.family == ChangeFamily::Rename {
+            // Keep a plan's short name usable after taking a rename back. On
+            // replay the bridge can omit the restored name, which tracks keep.
+            let restored = body.get("ref").and_then(Value::as_str).zip(body.get("name").and_then(Value::as_str)).or_else(|| {
+                let old = snapshot.restore.as_ref()?;
+                Some((old.reference.as_str(), old.value.as_deref()?))
+            });
+            if let Some((reference, name)) = restored {
+                LiveRefs::renamed(&mut self.connection.references.borrow_mut(), reference, name);
+            }
+        }
         // Undone: nothing is left to check of it.
         self.host.guard.forget(&snapshot.record.id);
         Ok(None)
