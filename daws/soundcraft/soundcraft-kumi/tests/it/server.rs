@@ -241,6 +241,7 @@ async fn looked(lab: &Lab, what: &str) {
     while looks() < before + 2 && Instant::now() < deadline {
         tokio::time::sleep(ms(20)).await;
     }
+    assert!(looks() >= before + 2, "waiting for two more {what} requests");
 }
 
 #[tokio::test]
@@ -731,9 +732,10 @@ async fn next_event(events: &mut tokio::sync::broadcast::Receiver<daw_bridge::wi
 
 /// After a few looks at the app's windows and its session that change nothing, no event has come.
 async fn quiet(lab: &Lab, events: &mut tokio::sync::broadcast::Receiver<daw_bridge::wire::Event>) {
-    looked(lab, "ui.inspect").await;
-    looked(lab, "session.inspect").await;
-    looked(lab, "session.inspect").await;
+    tokio::join!(looked(lab, "ui.inspect"), async {
+        looked(lab, "session.inspect").await;
+        looked(lab, "session.inspect").await;
+    });
     let told = events.try_recv();
     assert!(matches!(told, Err(tokio::sync::broadcast::error::TryRecvError::Empty)), "nothing changed, yet {told:?}");
 }

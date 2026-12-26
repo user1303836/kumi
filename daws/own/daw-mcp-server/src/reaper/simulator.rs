@@ -124,14 +124,13 @@ impl SimMidi {
         json!({"ref": format!("r:take:{}", self.take), "name": self.name, "source": daw_bridge::contract::MIDI_SOURCE, "fxCount": 0, "noteCount": self.notes.len(), "ccCount": 0, "ticksPerQuarter": 960.0, "tickAtStart": 0.0,
             "volumeDb": 0.0, "pan": 0.0, "pitch": 0.0, "playrate": 1.0, "preservePitch": false, "startOffset": 0.0})
     }
-    fn note_rows(&self) -> Vec<Value> {
+    fn note_rows(&self) -> impl ExactSizeIterator<Item = Value> + '_ {
         self.notes
             .iter()
             .enumerate()
             .map(|(index, (pitch, start, length, velocity))| {
                 json!({"index": index, "pitch": pitch, "start": start, "length": length, "velocity": velocity, "channel": 1, "selected": false, "muted": false})
             })
-            .collect()
     }
     fn json(&self) -> Value {
         json!(self.notes.iter().map(|(pitch, start, length, velocity)| json!([pitch, start, length, velocity])).collect::<Vec<_>>())
@@ -1745,7 +1744,8 @@ impl ReaperScript {
                 .chain(state.midi.iter().filter(|item| item.track == parent).map(SimMidi::row))
                 .collect(),
             ("note", Some(parent)) => match Self::find_midi(state, parent) {
-                Some(at) => state.midi[at].note_rows(),
+                // A short page of a long take only needs JSON for the notes on that page.
+                Some(at) => return Ok(Self::page(state.midi[at].note_rows(), epoch, start, limit, state.keeps_bound)),
                 None => return Err(("failed".into(), format!("{parent} isn't a MIDI take in the project"))),
             },
             ("fx", Some(parent)) => state
@@ -1778,23 +1778,28 @@ impl ReaperScript {
             }
             _ => vec![],
         };
+        Ok(Self::page(all.into_iter(), epoch, start, limit, state.keeps_bound))
+    }
+
+    fn page(all: impl ExactSizeIterator<Item = Value>, epoch: &str, start: usize, limit: usize, keeps_bound: bool) -> Value {
+        let total = all.len();
         let mut rows = Vec::new();
         let mut bytes = 0;
         let mut next = None;
-        for (position, row) in all.iter().enumerate().skip(start) {
+        for (position, row) in all.enumerate().skip(start) {
             let size = row.to_string().len() + 1;
-            let full = rows.len() >= limit || (state.keeps_bound && !rows.is_empty() && bytes + size > PAGE_BYTES);
+            let full = rows.len() >= limit || (keeps_bound && !rows.is_empty() && bytes + size > PAGE_BYTES);
             if full {
                 next = Some(position);
                 break;
             }
             bytes += size;
-            rows.push(row.clone());
+            rows.push(row);
         }
-        let mut page = json!({"items": rows, "total": all.len(), "epoch": epoch});
+        let mut page = json!({"items": rows, "total": total, "epoch": epoch});
         if let Some(position) = next {
             page["nextCursor"] = format!("c1.{epoch}.{position}").into();
         }
-        Ok(page)
+        page
     }
 }

@@ -412,10 +412,22 @@ async fn a_fake_soundcraft() {
 #[ignore = "run as the app by a_copy_still_opening_its_session_is_kumis_busy_copy_kept_and_found_again"]
 async fn a_fake_soundcraft_opening_a_big_session() {
     let token = std::env::var(TOKEN).unwrap();
-    // (the window takes requests once the session is open, three seconds on)
-    let open = Instant::now() + Duration::from_secs(3);
+    // Keep the launch probe and the first attach busy. The next attach finds the same app ready,
+    // regardless of how long the runner took between probes.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let probes = AtomicUsize::new(0);
     let fake =
-        Fake::start(16, move |request| Answer::After(open.saturating_duration_since(Instant::now()), answer_with(&token, request))).await;
+        Fake::start(
+            16,
+            move |request| {
+                if probes.fetch_add(1, Ordering::Relaxed) < 2 {
+                    Answer::Never
+                } else {
+                    Answer::Now(answer_with(&token, request))
+                }
+            },
+        )
+        .await;
     println!("\nSOUNDCRAFT_CONTROL_PORT={}", fake.port());
     std::future::pending::<()>().await;
 }

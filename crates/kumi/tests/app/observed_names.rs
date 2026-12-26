@@ -196,6 +196,18 @@ async fn every_oracle_case_names_the_set_as_its_label_did() {
                     .iter()
                     .map(|id| fixture["values"][id.as_u64().unwrap() as usize].clone())
                     .collect::<Vec<_>>());
+                // As in live_observation, expect the identities requested since #1352. Keep the recorded
+                // replies, call order and Set labels unchanged.
+                for call in case["calls"].as_array_mut().unwrap() {
+                    if call["name"] == "live_discover" {
+                        let args = &mut call["args"];
+                        match args["kind"].as_str() {
+                            Some("track") => args["fields"].as_array_mut().unwrap().extend([json!("objectIdentity"), json!("kumiTrack")]),
+                            Some("device") => args["fields"].as_array_mut().unwrap().push(json!("objectIdentity")),
+                            _ => {}
+                        }
+                    }
+                }
                 let (endpoint, connection, remember, observer) = integration(case.clone(), None).await;
                 for (index, config) in case["turns"].as_array().unwrap().iter().enumerate() {
                     *endpoint.config.borrow_mut() = config.clone();

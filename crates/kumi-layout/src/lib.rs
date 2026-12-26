@@ -897,14 +897,12 @@ mod tests {
     }
 
     #[test]
-    fn a_squared_distance_adds_every_number() {
+    fn a_distance_cut_short_is_the_same_to_the_bit_or_more_than_its_limit() {
+        // Independent reference value spanning an eight-wide group and its tail.
         let a: Vec<f32> = (0..13).map(|at| at as f32).collect();
         let b = vec![0f32; 13];
         assert_eq!(distance(&a, &b), (0..13).map(|at| (at * at) as f32).sum::<f32>());
-    }
 
-    #[test]
-    fn a_distance_cut_short_is_the_same_to_the_bit_or_more_than_its_limit() {
         // Points of 50 numbers, a pseudo-random walk, each pair's distance against limits around it.
         let mut seed = 7u32;
         let mut next = || {

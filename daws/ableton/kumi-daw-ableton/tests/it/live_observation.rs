@@ -251,6 +251,15 @@ impl McpEndpoint for Replies {
         self.calls.borrow_mut().push((name.into(), args.clone()));
         let key = format!("{name}:{}", args.get("kind").and_then(Value::as_str).unwrap_or(""));
         let mut reply = self.replies.get(&key).cloned().ok_or_else(|| RuntimeError::plain(format!("no reply for {key}")))?;
+        // The recorded list spans every track. Returning it again for each chain would put
+        // the same rack inside itself at every level of the device tree.
+        if key == "live_discover:device" {
+            if let Some(parent) = args.get("parent").and_then(Value::as_str) {
+                let mut body = reply["structuredContent"].clone();
+                body["items"].as_array_mut().unwrap().retain(|row| row["parentRef"] == parent);
+                reply = json!({"content":[{"type":"text","text":stringify(&body)}],"structuredContent":body});
+            }
+        }
         if key == "live_discover:set" && self.sets.get() > 1 {
             let mut body = reply["structuredContent"].clone();
             let mut other = body["items"][0].clone();

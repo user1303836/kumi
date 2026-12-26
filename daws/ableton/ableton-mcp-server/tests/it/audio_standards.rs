@@ -217,15 +217,6 @@ fn returns_explicit_unavailable_states_for_short_material_and_unvalidated_true_p
 }
 
 #[test]
-fn snapshots_mutable_direct_array_like_input_once() {
-    // A slice is read once per sample by construction; the TypeScript's observable Proxy has no Rust
-    // counterpart. The analysis of that one read is what it asserted.
-    let source = vec![0.1f64; SAMPLE_RATE as usize];
-    let result = analyze_standards_audio(&standards(&source, SAMPLE_RATE, 1.0)).unwrap();
-    assert!(result.loudness.integrated_lufs.is_some_and(f64::is_finite));
-}
-
-#[test]
 fn pcm_analysis_v3_retains_the_named_compatibility_proxy_but_exposes_standards_separately() {
     let samples = faded_tone(1.0, 0.1, 1_000.0);
     let result = analyze_pcm(&PcmAnalysisInput {

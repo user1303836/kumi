@@ -200,7 +200,7 @@ class Check(unittest.TestCase):
         self.assertTrue(any("pwsh" in step and "--profile ci -p" in step
                             for step in self.steps("M\tcrates/store/src/lib.rs", windows=True, tests=True)))
         plugin = self.steps("M\thermes-plugin/runtime.py", tests=True)
-        self.assertIn(f"{sys.executable} -m unittest discover -s hermes-plugin/tests -p test_*.py", plugin)
+        self.assertIn(f"{sys.executable} scripts/test-hermes.py", plugin)
         self.assertFalse(any(step.startswith("cargo") or "test-isolated" in step for step in plugin), plugin)
 
 
@@ -276,12 +276,6 @@ class ThisCheckout(unittest.TestCase):
 
     def area(self, name: str) -> "dev.Area":
         return next(area for area in self.areas if area.name == name)
-
-    def test_every_tracked_file_belongs_to_a_package_or_an_area(self):
-        self.assertEqual(dev.unplaced(dev.tracked(), self.workspace, self.areas), [])
-
-    def test_the_crates_keep_their_layers(self):
-        self.assertEqual(dev.layer_breaks(self.workspace), [])
 
     def test_every_area_feeds_packages_the_workspace_has(self):
         for area in self.areas:

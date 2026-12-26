@@ -525,13 +525,10 @@ mod tests {
     }
 
     #[test]
-    fn an_input_that_fits_has_no_problem() {
+    fn a_valid_input_passes_and_each_problem_names_its_field() {
         let fits = json!({"track": "track:3", "beats": 8, "bars": 2, "focus": "tone", "mix": true, "steps": [{"tool": "x"}], "sample": {"random": true}, "either": 4});
         assert_eq!(problem(&schema(), &fits), None);
-    }
 
-    #[test]
-    fn each_problem_names_its_field() {
         let cases = [
             (json!({"beats": 8}), "track"),
             (json!({"track": "track:3", "beats": "8"}), "beats"),

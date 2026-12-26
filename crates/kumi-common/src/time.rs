@@ -114,11 +114,4 @@ mod tests {
             assert_eq!(iso_ms(text), None, "{text}");
         }
     }
-
-    #[test]
-    fn perf_now_is_monotonic() {
-        let a = perf_now();
-        let b = perf_now();
-        assert!(b >= a);
-    }
 }

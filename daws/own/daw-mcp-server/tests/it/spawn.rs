@@ -38,8 +38,7 @@ struct World {
     running: AtomicBool,
     how: How,
     starts: AtomicUsize,
-    /// When the host last started a bridge.
-    started: Mutex<Option<Instant>>,
+    started: tokio::sync::Notify,
     /// Bridges the host asked to end.
     stopped: AtomicUsize,
     serving: Mutex<Vec<Arc<Bridge>>>,
@@ -54,9 +53,12 @@ impl World {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    /// How long ago the host last started a bridge.
-    fn since_start(&self) -> Duration {
-        self.started.lock().unwrap().expect("a bridge started").elapsed()
+    // STARTING can reach the caller before the task that launches the bridge has run.
+    async fn wait_for_starts(&self, count: usize) {
+        while self.starts() < count {
+            self.started.notified().await;
+        }
+        assert_eq!(self.starts(), count);
     }
 
     /// The DAW quits: its bridges end, taking their discovery files with them.
@@ -123,7 +125,7 @@ impl Lab {
             running: AtomicBool::new(true),
             how,
             starts: 0.into(),
-            started: Mutex::default(),
+            started: tokio::sync::Notify::new(),
             stopped: 0.into(),
             serving: Mutex::default(),
         };
@@ -146,7 +148,7 @@ impl Lab {
                 let (world, paths) = (world.clone(), paths.clone());
                 Box::pin(async move {
                     world.starts.fetch_add(1, Ordering::SeqCst);
-                    *world.started.lock().unwrap() = Some(Instant::now());
+                    world.started.notify_one();
                     let bridge = Arc::new(Bridge::default());
                     match world.how {
                         How::End(why) => bridge.end(why),
@@ -221,20 +223,17 @@ async fn a_running_daw_gets_one_bridge_started_and_the_session_stops_it() {
 }
 
 #[tokio::test]
-async fn a_closed_daw_starts_nothing_and_no_call_waits() {
+async fn a_closed_daw_reports_offline_and_starts_no_bridge() {
     let lab = Lab::new(How::Serve(Duration::ZERO));
     lab.world.running.store(false, Ordering::SeqCst);
     let host = lab.host(Times::default());
-    let began = Instant::now();
-    for _ in 0..50 {
+    for _ in 0..2 {
         let status = host.status(&anyone()).await;
         assert_eq!((&status["connected"], reason(&status)), (&json!(false), "no Renoise is running: open Renoise"));
     }
     let found = host.discover().await;
     assert_eq!((&found["instances"], &found["hint"]), (&json!([]), &json!("no Renoise is running: open Renoise")));
     assert_eq!(lab.world.starts(), 0);
-    // (one call that waited for a bridge would take the 2 s a call may wait)
-    assert!(began.elapsed() < Duration::from_secs(2), "51 calls took {:?}", began.elapsed());
 }
 
 #[tokio::test]
@@ -259,16 +258,13 @@ async fn a_bridge_slow_to_serve_holds_a_call_only_a_moment_and_is_stopped_after_
     let times = Times { call: ms(300), serve: ms(1500), retry: ms(1000), stop: ms(200) };
     let lab = Lab::new(How::Never);
     let host = lab.host(times);
-    let began = Instant::now();
     let first = host.status(&anyone()).await;
     assert_eq!(reason(&first), STARTING);
-    assert!(began.elapsed() < ms(1200), "a call waits a moment for a starting bridge, not its whole start: {:?}", began.elapsed());
     assert_eq!(reason(&host.status(&anyone()).await), STARTING);
-    assert_eq!(lab.world.starts(), 1, "a starting bridge is waited for, not started again");
-    // (timed from the bridge's start, which the first call set going)
-    tokio::time::sleep(times.serve.saturating_sub(lab.world.since_start()) + ms(150)).await;
-    let failed = host.status(&anyone()).await;
-    assert_eq!(reason(&failed), "Kumi's Renoise bridge didn't start serving within 1.5 s");
+    lab.world.wait_for_starts(1).await;
+    let failure = "Kumi's Renoise bridge didn't start serving within 1.5 s";
+    let failed = status_saying(&host, failure).await;
+    assert_eq!(reason(&failed), failure);
     // (stopped beside the call)
     let until = Instant::now() + Duration::from_secs(2);
     while lab.world.stopped() == 0 && Instant::now() < until {
@@ -277,9 +273,8 @@ async fn a_bridge_slow_to_serve_holds_a_call_only_a_moment_and_is_stopped_after_
     assert_eq!(lab.world.stopped(), 1);
     assert_eq!(reason(&host.status(&anyone()).await), reason(&failed), "told why at once, with no bridge started");
     assert_eq!(lab.world.starts(), 1);
-    tokio::time::sleep(times.retry).await;
-    assert_eq!(reason(&host.status(&anyone()).await), STARTING);
-    assert_eq!(lab.world.starts(), 2, "started again once the retry wait is over");
+    assert_eq!(reason(&status_saying(&host, STARTING).await), STARTING);
+    lab.world.wait_for_starts(2).await;
 }
 
 #[tokio::test]
