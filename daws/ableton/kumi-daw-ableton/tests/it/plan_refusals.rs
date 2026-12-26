@@ -63,6 +63,8 @@ impl McpEndpoint for Bridge {
             "live_track_delete_apply",
             "live_session_structure_preview",
             "live_session_structure_apply",
+            "live_track_structure_preview",
+            "live_track_structure_apply",
             "live_browser_load_preview",
             "live_browser_load_apply",
             "live_run_python",
@@ -136,6 +138,9 @@ impl McpEndpoint for Bridge {
             if name == "live_track_delete_preview" {
                 preview["track"] = json!({"ref":args["trackRef"],"name":"T","kind":"regular"});
             }
+            if name == "live_track_structure_preview" {
+                preview["action"] = args["action"].clone();
+            }
             return Ok(reply(preview));
         }
         let transaction: usize = args["transactionId"].as_str().unwrap()[2..].parse().unwrap();
@@ -147,6 +152,16 @@ impl McpEndpoint for Bridge {
             }
             "live_track_delete_apply" => {
                 json!({"state":"applied","deleted":previewed["trackRef"],"kept":"Kumi can't bring this back; Live's undo can."})
+            }
+            "live_track_structure_apply" => {
+                // Live numbers a return among the returns, but puts its ref after the regular tracks.
+                let (reference, index, name) = match previewed["action"].as_str().unwrap() {
+                    "duplicate-scene" if previewed["ref"] == "7:scene:0" => ("7:scene:1", 1, "Verse"),
+                    "create-return" => ("7:track:8", 0, "A Delay"),
+                    _ => panic!("unexpected structure change {previewed:?}"),
+                };
+                json!({"state":"applied","result":{"ref":reference,"index":index,"name":name,
+                    "objectIdentity":format!("live:{transaction}"),"createdFingerprint":"a".repeat(64)}})
             }
             "live_session_structure_apply" => {
                 let made: Vec<Value> = previewed["tracks"]
@@ -370,6 +385,39 @@ async fn a_refused_browser_path_offers_exact_loadable_ids_and_never_picks_one() 
             }
             assert_eq!(bridge.previewed("live_browser_load_preview").len(), 2);
             assert!(bridge.previewed("live_browser_load_apply").is_empty());
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_copied_scene_and_a_new_return_have_names_distinct_from_the_refs_they_shifted() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let (integration, bridge, tracks) = kumi(vec![]).await;
+            let following = {
+                let mut book = integration.connection.references.borrow_mut();
+                for reference in ["7:scene:0", "7:scene:1"] {
+                    book.refs.insert(reference.into(), "scene".into());
+                }
+                book.short_ref("7:scene:1")
+            };
+            let (result, _) = plan(
+                &integration,
+                json!([
+                    {"tool":"change_structure","as":"copy","input":{"action":"duplicate-scene","ref":"7:scene:0"}},
+                    {"tool":"rename","input":{"kind":"scene","ref":"@copy","name":"Verse 2"}},
+                    {"tool":"rename","input":{"kind":"scene","ref":following,"name":"Chorus"}},
+                    {"tool":"change_structure","as":"bus","input":{"action":"create-return","name":"Delay"}},
+                    {"tool":"rename","input":{"kind":"track","ref":"@bus","name":"Dub"}}
+                ]),
+            )
+            .await;
+            assert!(!result.is_error, "{}", result.text);
+            let renamed = bridge.previewed("live_object_rename_preview");
+            let refs: Vec<_> = renamed.iter().map(|args| args["ref"].as_str().unwrap()).collect();
+            assert_eq!(refs, ["7:scene:1", "7:scene:2", "7:track:8"]);
+            let book = integration.connection.references.borrow();
+            assert_eq!(book.lengthen(&json!({"trackRef":tracks[8]}))["trackRef"], "7:track:9");
         })
         .await;
 }
