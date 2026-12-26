@@ -8,17 +8,13 @@ use super::{
     observation::Observer,
     options::AbletonOptions,
     parameters::{ChangeOutcome, Parameters},
-    references::{retired_by_shift, Shift},
+    references::{retired_by_shift, LiveRefs, Shift},
     views::ViewHost,
 };
 use indexmap::{IndexMap, IndexSet};
 use kumi_common::{
     abort::{self, Signal, SignalExt},
-    js::{
-        json::stringify,
-        number,
-        string::{head, utf16_len},
-    },
+    js::{json::stringify, number, string::utf16_len},
 };
 use kumi_types::contracts::*;
 use kumi_types::errors::RuntimeError;
@@ -381,6 +377,13 @@ impl Mutations {
             return Ok(ChangeOutcome::error("The bridge's preview was malformed; nothing was changed"));
         };
         let (transaction, confirmation) = (transaction.to_owned(), confirmation.to_owned());
+        if kind.family == ChangeFamily::Rename {
+            if let (Some(reference), Some(target)) = (args.get("ref").and_then(Value::as_str), preview.get("target")) {
+                if !LiveRefs::rename_matches(&mut connection.references.borrow_mut(), reference, target) {
+                    return Ok(ChangeOutcome::error("The rename target changed in Live. Read it again before renaming it."));
+                }
+            }
+        }
         let known = |reference: &Value| reference.as_str().and_then(|r| connection.references.borrow().known.get(r).cloned());
         // A new Arrangement clip is laid over the clips it lands on, as Live does: they're read first, to say which (an
         // audio clip's own length shows once it's made). A clip in a take lane lands on none: the bridge refuses a span
@@ -595,6 +598,11 @@ impl Mutations {
             }
         }
         if let Some(reference) = args.get("ref").and_then(Value::as_str) {
+            if applied && kind.family == ChangeFamily::Rename {
+                if let Some(name) = result.get("name").or_else(|| preview.get("proposedName")).and_then(Value::as_str) {
+                    LiveRefs::renamed(&mut connection.references.borrow_mut(), reference, name);
+                }
+            }
             if let Some(track) = connection.references.borrow_mut().known.get_mut(reference) {
                 if kind.family == ChangeFamily::Rename {
                     if let Some(renamed) = summary.track {
@@ -672,17 +680,12 @@ impl Mutations {
                     book.retire(reference);
                 }
             }
+            drop(book);
+            // Use the same identity evidence as discovery. A new occupant of this
+            // position must not inherit a short name the plan is still using.
             for row in &created {
-                if let Some(reference) = row.get("ref").and_then(Value::as_str).filter(|s| utf16_len(s) <= 256) {
-                    if let Some(kind) = row.get("kind").and_then(Value::as_str).filter(|s| matches!(*s, "track" | "scene")) {
-                        book.refs.insert(reference.into(), kind.into());
-                        book.registered(reference);
-                        if kind == "track" {
-                            if let Some(name) = row.get("name").and_then(Value::as_str) {
-                                book.known.insert(reference.into(), TrackChip { name: head(name, 256), color: None });
-                            }
-                        }
-                    }
+                if let Some(kind) = row.get("kind").and_then(Value::as_str).filter(|s| matches!(*s, "track" | "return-track" | "scene")) {
+                    connection.register_rows(kind, std::slice::from_ref(row), &JsonObject::new(), None)?;
                 }
             }
         }
@@ -1016,7 +1019,7 @@ fn structure_creation(args: &JsonObject, applied: &JsonObject, epoch: f64) -> Op
         return None;
     }
     let mut row = made.clone();
-    row.insert("kind".into(), json!(kind));
+    row.insert("kind".into(), json!(if action == "create-return" { "return-track" } else { kind }));
     Some(row)
 }
 
