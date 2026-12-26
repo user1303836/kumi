@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ableton-mcp-server"
-version = "1.0.110"
+version = "1.0.111"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "daw-mcp-server"
-version = "1.24.88"
+version = "1.24.89"
 dependencies = [
  "base64 0.22.1",
  "daw-bridge",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "kumi"
-version = "1.24.88"
+version = "1.24.89"
 dependencies = [
  "ableton-mcp-server",
  "async-trait",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "reaper-kumi"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "base64 0.22.1",
  "cc",
@@ -3162,7 +3162,7 @@ dependencies = [
 
 [[package]]
 name = "soundcraft-kumi"
-version = "1.24.88"
+version = "1.24.89"
 dependencies = [
  "daw-bridge",
  "daw-mcp-server",

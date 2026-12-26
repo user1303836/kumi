@@ -3,6 +3,27 @@
 Kumi's releases. The Ableton bridge (`crates/ableton-mcp-server`) is versioned on its own;
 each Kumi release names the bridge it ships with.
 
+## 1.24.89 — 2026-12-26
+
+Ships with bridge 1.0.111, which Live loads when it restarts. After updating, Kumi offers to quit Live
+(it asks to save first) and opens it again with the new bridge; or run `kumi bridge` with Live closed.
+Ships with REAPER extension 0.1.16, which REAPER loads when it restarts; `kumi update` puts it in.
+
+- Kumi can read many tracks together in Live and skips repeated lookups when working with MIDI clips
+  and common stock devices.
+- Simple commands such as “set the tempo to 128” and “turn off the metronome” can run immediately when
+  instant phrases are enabled.
+- On Windows, scripts can receive Kumi’s full output without waiting for Live’s background helper to
+  exit.
+
+Tested with Live 12.4 on macOS. On Windows, installing and updating are tested; using Kumi with Live
+there is still new.
+
+### Bridge 1.0.111
+
+- Adding tracks and scenes needs fewer Set scans, and Live checks new Arrangement MIDI clips on the
+  same track together.
+
 ## 1.24.88 — 2026-12-26
 
 Ships with bridge 1.0.110, as 1.24.87 did.
