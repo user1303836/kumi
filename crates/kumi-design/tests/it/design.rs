@@ -385,8 +385,9 @@ fn steered_pitch_moves_each_sound_and_a_reroll_draws_again() {
     assert!(recipe.contains("pitch +12 st"), "{recipe}");
     let bells = [bell(), bell()];
     let ranged = request(Op::Stack, None, &bells, steered(Steer { pitch: Some([-12.0, 12.0]), ..Default::default() }));
-    assert!(run(&ranged, 5, &bells).wav() == run(&ranged, 5, &bells).wav(), "the same seed draws the same pitches");
-    assert!(run(&ranged, 5, &bells).wav() != run(&ranged, 6, &bells).wav(), "another seed draws others");
+    let first = run(&ranged, 5, &bells).wav();
+    assert!(first == run(&ranged, 5, &bells).wav(), "the same seed draws the same pitches");
+    assert!(first != run(&ranged, 6, &bells).wav(), "another seed draws others");
 }
 
 #[test]

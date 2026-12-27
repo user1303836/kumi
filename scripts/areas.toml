@@ -63,7 +63,7 @@ feeds = ["kumi-agent", "kumi-daw-renoise", "kumi"]
 # Kumi's Hermes Agent plugin (Python, with its Desktop and dashboard halves): the Hermes catalog installs this folder
 # alone, so nothing in it reaches outside it. Main's CI holds it to Hermes's own checks (the Hermes plugin job).
 [hermes-plugin]
-paths = ["hermes-plugin/**"]
+paths = ["hermes-plugin/**", "scripts/test-hermes.py"]
 rust = false
 
 # What Kumi reads of REAPER's extension: its change code (Kumi's kinds and their fields are checked against it).
@@ -104,6 +104,7 @@ feeds = ["ableton-mcp-server", "kumi"]
 # The release, packaging and migration scripts and their tests.
 [release-scripts]
 paths = ["scripts/**"]
+except = ["scripts/test-hermes.py"]
 
 # CI itself.
 [workflows]

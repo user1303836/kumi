@@ -353,7 +353,7 @@ fn forgotten_while_a_song_is_heard_nothing_is_learning_or_counted_after() {
         let dir = tempfile::tempdir().unwrap();
         let songs = dir.path().join("Music");
         std::fs::create_dir_all(songs.join("A/B")).unwrap();
-        let tone: Vec<f32> = (0..8_000 * 40).map(|n| 0.3 * (n as f32 * 0.35).sin()).collect();
+        let tone: Vec<f32> = (0..8_000 * 30).map(|n| 0.3 * (n as f32 * 0.35).sin()).collect();
         std::fs::write(songs.join("A/B/01 One.wav"), kumi_media::audio::decode::float_wav(&[tone], 8_000)).unwrap();
         let kumi = dir.path().join("kumi/music");
         let hearing = Rc::new(Cell::new(false));
@@ -622,7 +622,7 @@ fn a_folder_added_while_kumi_forgets_waits_for_the_forget() {
         let dir = tempfile::tempdir().unwrap();
         let songs = dir.path().join("Music");
         std::fs::create_dir_all(songs.join("A/B")).unwrap();
-        let tone: Vec<f32> = (0..8_000 * 40).map(|n| 0.3 * (n as f32 * 0.35).sin()).collect();
+        let tone: Vec<f32> = (0..8_000 * 30).map(|n| 0.3 * (n as f32 * 0.35).sin()).collect();
         std::fs::write(songs.join("A/B/01 One.wav"), kumi_media::audio::decode::float_wav(&[tone], 8_000)).unwrap();
         let kumi = dir.path().join("kumi/music");
         let hearing = Rc::new(Cell::new(false));
@@ -637,6 +637,7 @@ fn a_folder_added_while_kumi_forgets_waits_for_the_forget() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        assert!(hearing.get(), "the scan hears the song: {:?}", taste.status());
         let (forgot, added) = tokio::join!(taste.forget(), async {
             tokio::task::yield_now().await;
             taste.learn(vec![folder.clone()])

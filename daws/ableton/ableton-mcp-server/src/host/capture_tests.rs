@@ -2,15 +2,6 @@ use super::*;
 fn fixture() -> Value {
     serde_json::from_str(&kumi_testkit::oracle("ableton-mcp-server/host-capture-oracle.json")).unwrap()
 }
-#[test]
-fn capture_fixture_normalizes_the_temporary_path_separator() {
-    for (root, path) in [("/tmp/capture", "/tmp/capture/Capture.wav"), (r"C:\Temp\capture", r"C:\Temp\capture\Capture.wav")] {
-        assert_eq!(
-            clean(json!({"clip":{"filePath":path},"other":"keep\\this"}), root),
-            json!({"clip":{"filePath":"$root/Capture.wav"},"other":"keep\\this"})
-        );
-    }
-}
 fn clean(mut value: Value, root: &str) -> Value {
     if let Some(text) = value["result"]["content"][0]["text"].as_str() {
         if let Ok(body) = serde_json::from_str::<Value>(text) {

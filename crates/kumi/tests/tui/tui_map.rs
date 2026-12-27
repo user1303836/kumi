@@ -464,6 +464,7 @@ case!(space_plays_the_point_chosen_and_again_stops_it, async {
     h.wait_for("Sounds 12").await;
     h.type_text(" ").await;
     h.wait_for("▶ playing").await;
+    given(&started, 1).await;
     // Half a second of it (or its whole length, shorter), in both channels.
     let length = started.borrow()[0];
     assert!(length > 0 && length <= 48_000, "{length}");
@@ -683,46 +684,6 @@ fn an_images_placeholders_carry_the_id_it_is_up_under_frame_after_frame() {
             .collect();
         assert!(placeholders.len() > 1_000, "{} placeholders", placeholders.len());
         assert!(placeholders.iter().all(|cell| cell.style.fg == Some([0, 0, id as u8])), "every placeholder in image {id}'s colour");
-    }
-}
-
-/// How long the map takes to answer a key at 300,000 points, in the build at hand: run by hand
-/// (`--run-ignored only --no-capture`); it says, and checks nothing. An image goes up once per picture, as the app
-/// sends it.
-#[test]
-#[ignore]
-fn how_long_a_key_takes_at_300_000_points() {
-    use std::time::{Duration, Instant};
-    let started = Instant::now();
-    let data = fixture(50_000, 1);
-    eprintln!("300,000 sounds laid out for the map in {:?}", started.elapsed());
-    for graphics in [Graphics::Kitty, Graphics::Cells] {
-        let mut view = MapView::new(graphics, true);
-        view.loaded(ready(data.clone()));
-        let mut shown = String::new();
-        // The frame, and how much of it was the image going up.
-        let mut frame = |view: &mut MapView| {
-            let (started, mut sent) = (Instant::now(), Duration::ZERO);
-            view.draw(&mut Screen::new(200, 50), &mut |key, raster, cols, rows| {
-                if key != shown {
-                    let started = Instant::now();
-                    std::hint::black_box(kumi::tui::pictures::kitty::transmit(1, raster, cols, rows));
-                    (sent, shown) = (started.elapsed(), key.to_string());
-                }
-                1
-            });
-            (started.elapsed(), sent)
-        };
-        let first = frame(&mut view);
-        let started = Instant::now();
-        view.on_key("right", false);
-        let (_, sent) = frame(&mut view);
-        let moved = (started.elapsed(), sent);
-        let started = Instant::now();
-        view.on_text("+");
-        let (_, sent) = frame(&mut view);
-        let zoomed = (started.elapsed(), sent);
-        eprintln!("{graphics:?} (frame, of it the upload): first {first:?}, an arrow {moved:?}, a zoom {zoomed:?}");
     }
 }
 

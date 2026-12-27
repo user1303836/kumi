@@ -174,10 +174,10 @@ def install(data_dir: Path, *fixture_args: str, version: str = VERSION, target: 
     extra = subprocess.list2cmdline(fixture_args) if os.name == "nt" else shlex.join(fixture_args)
     if os.name == "nt":
         kumi = folder / "kumi.bat"
-        kumi.write_text(f'@"{sys.executable}" "{FIXTURE}" %* {extra}\r\n', encoding="utf-8")
+        kumi.write_text(f'@"{sys.executable}" -S "{FIXTURE}" %* {extra}\r\n', encoding="utf-8")
     else:
         kumi = folder / "kumi"
-        kumi.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{FIXTURE}" "$@" {extra}\n', encoding="utf-8")
+        kumi.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "{FIXTURE}" "$@" {extra}\n', encoding="utf-8")
         kumi.chmod(kumi.stat().st_mode | stat.S_IXUSR)
     receipt = {"schema": 1, "version": version, "target": target or host_target,
                "kumi": kumi.relative_to(data_dir).as_posix(), "sha256": "0" * 64, "installed_at": 0}

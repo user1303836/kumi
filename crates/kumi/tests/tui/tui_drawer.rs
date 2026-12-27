@@ -345,7 +345,7 @@ case!(the_focus_tab_keeps_its_body_fresh_only_while_it_shows, async {
     h.start().await;
     h.connect();
     h.emit(json!({"type":"focus","focus":{"track":{"name":"Keys","color":"#5ec1f7","kind":"midi"},"trackRef":"3:track:1","view":"Arrangement"}}));
-    delay(5).await;
+    h.wait_for_call("arrangement").await;
     // Folded: read as the focus changed, not again.
     let read = reads(&h);
     tokio::time::advance(Duration::from_millis(4_600)).await;
@@ -353,9 +353,10 @@ case!(the_focus_tab_keeps_its_body_fresh_only_while_it_shows, async {
     assert_eq!(reads(&h), read, "{:?}", h.calls());
     click(&h, tabs(&h.screen()), "FOCUS").await;
     h.has("FOCUS · Arrangement");
-    tokio::time::advance(Duration::from_millis(1_600)).await;
-    delay(5).await;
-    assert!(reads(&h) > read, "the FOCUS tab is kept fresh: {:?}", h.calls());
+    // Let the refresh task start its interval before the paused clock advances to its first tick.
+    tokio::time::timeout(Duration::from_millis(1_600), h.wait_for_calls("arrangement", read + 1))
+        .await
+        .unwrap_or_else(|_| panic!("the FOCUS tab is kept fresh: {:?}", h.calls()));
     h.close().await;
 });
 

@@ -37,6 +37,12 @@ struct App {
 }
 
 impl App {
+    // Apply a look from SoundCraft immediately after editing the fake session. Reads then ask the peer
+    // for its current rows, with the same identity and cursor checks as after a real change.
+    fn observe_edit(&mut self) {
+        self.reads.saw(&self.session.lock().unwrap());
+    }
+
     async fn new(notes: Value) -> App {
         let mut shown = recorded();
         shown["groups"] = json!([{"id": 33, "name": "Drums", "letter": "a", "members": [3, 23], "active": true}]);
@@ -217,7 +223,7 @@ async fn a_page_ends_at_its_limit_and_its_cursor_goes_on_from_the_row_it_named()
         added["name"] = json!("Added");
         tracks.insert(1, added);
     }
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     let next = app.read(json!({"kind": "track", "limit": 4, "cursor": cursor})).await.unwrap();
     assert_eq!(refs(&next)[0], all[4], "no row skipped or read twice");
 }
@@ -229,7 +235,7 @@ async fn a_cursor_whose_row_has_gone_says_the_list_changed() {
     let cursor = first["nextCursor"].as_str().unwrap().to_string();
     let named = refs(&app.read(json!({"kind": "track"})).await.unwrap())[4].clone();
     app.session.lock().unwrap()["tracks"].as_array_mut().unwrap().retain(|track| format!("s:track:{}", track["id"]) != named);
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     let changed = app.read(json!({"kind": "track", "limit": 4, "cursor": cursor})).await.unwrap_err();
     assert_eq!(changed, ("changed", "the list changed since that cursor: read it again from the start".to_string()));
     let garbled = app.read(json!({"kind": "track", "cursor": "c1.nope"})).await.unwrap_err();
@@ -247,6 +253,7 @@ async fn refs_and_cursors_from_an_earlier_session_are_stale() {
         session["name"] = json!("Another Song");
         session["tracks"][0]["name"] = json!("Snare");
     }
+    // Let the read discover the new epoch itself. It must inspect before checking the old epoch.
     tokio::time::sleep(STALE_AFTER).await;
     let stale = app.read(json!({"kind": "track", "epoch": epoch})).await.unwrap_err();
     assert_eq!(stale.0, "stale", "{stale:?}");
@@ -372,10 +379,10 @@ async fn another_session_under_the_same_name_and_path_is_a_new_epoch() {
     *app.session.lock().unwrap() = json!({"name": "Untitled", "path": null, "sample_rate": 48000, "tracks": [audio.clone()]});
     let before = app.read(json!({"kind": "track"})).await.unwrap()["epoch"].as_str().unwrap().to_string();
     app.session.lock().unwrap()["tracks"] = json!([]);
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     assert_ne!(app.read(json!({"kind": "track"})).await.unwrap()["epoch"], before.as_str(), "none of the objects: another session");
     app.session.lock().unwrap()["tracks"] = json!([audio]);
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     let stale = app.read(json!({"ref": "s:track:1", "epoch": before})).await.unwrap_err();
     assert_eq!(stale.0, "stale", "{stale:?}");
     // The same objects, but an undo history emptied with nothing to redo: a session opened again (Revert).
@@ -384,10 +391,10 @@ async fn another_session_under_the_same_name_and_path_is_a_new_epoch() {
     let before = app.read(json!({"kind": "track"})).await.unwrap()["epoch"].as_str().unwrap().to_string();
     app.session.lock().unwrap()["redo"] = json!("Rename Track");
     app.session.lock().unwrap()["undo"] = Value::Null;
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     assert_eq!(app.read(json!({"kind": "track"})).await.unwrap()["epoch"], before.as_str(), "an undo: the same session");
     app.session.lock().unwrap()["redo"] = Value::Null;
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     assert_ne!(app.read(json!({"kind": "track"})).await.unwrap()["epoch"], before.as_str(), "nothing to redo either: another session");
 }
 
@@ -629,7 +636,7 @@ async fn a_save_or_a_save_as_is_the_same_session_with_its_refs_and_identity() {
     };
     // Its first save: SoundCraft names the session after its file, and nothing else changes.
     names(&app, "Groove", &session_file("/sessions/Groove.scraft"));
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     let saved = snapshot(&mut app).await;
     assert_eq!((&saved["epoch"], &saved["project"]["identity"]), (&epoch, &identity), "the same session");
     assert!(saved["project"]["id"].is_string(), "with a place now");
@@ -637,14 +644,14 @@ async fn a_save_or_a_save_as_is_the_same_session_with_its_refs_and_identity() {
     assert_eq!(kick["items"][0]["name"], "Kick", "its refs hold");
     // Save As: another file and place, the same session.
     names(&app, "Groove 2", &session_file("/sessions/Groove 2.scraft"));
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     let saved_as = snapshot(&mut app).await;
     assert_eq!((&saved_as["epoch"], &saved_as["project"]["identity"]), (&epoch, &identity));
     assert_ne!(saved_as["project"]["id"], saved["project"]["id"]);
     // Another file opened, whose objects aren't these: another session.
     names(&app, "Other", &session_file("/sessions/Other.scraft"));
     app.session.lock().unwrap()["tracks"][0]["name"] = json!("Snare");
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     let other = snapshot(&mut app).await;
     assert_ne!(other["epoch"], epoch);
     assert_ne!(other["project"]["identity"], identity);
@@ -667,7 +674,7 @@ async fn another_file_whose_objects_are_who_they_were_but_hold_other_things_is_a
         }
         tracks[0]["inserts"][0]["plugin"] = json!("compressor");
     }
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     assert_ne!(snapshot(&mut app).await["epoch"], epoch);
 }
 
@@ -681,7 +688,7 @@ async fn a_session_renamed_on_the_same_path_is_the_same_session() {
         let mut session = app.session.lock().unwrap();
         (session["name"], session["undo"]) = (json!("Groove (final)"), json!("Session Setup"));
     }
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     assert_eq!(snapshot(&mut app).await["epoch"], epoch);
 }
 
@@ -696,7 +703,7 @@ async fn deleting_every_object_in_one_step_is_the_same_session() {
         }
         session["undo"] = json!("Delete");
     }
-    tokio::time::sleep(STALE_AFTER).await;
+    app.observe_edit();
     assert_eq!(snapshot(&mut app).await["epoch"], epoch, "a step took them, so the history moved: the same session");
 }
 

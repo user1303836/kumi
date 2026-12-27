@@ -17,7 +17,7 @@
                                                                                 │                                      │
                             Kumi can see Night Drive.                           │                                      │
                                                                                 │                                      │
-                                       Try                                      ├─ HISTORY 1 ──────────────────────────┤
+                               Try · click to edit                              ├─ HISTORY 1 ──────────────────────────┤
                              “What's on this track?”                            │ ✓ Changed the bass              undo │
                              “Set the tempo to 124”                             │                                      │
                        “Why might my low end sound muddy?”                      │                                      │
@@ -29,7 +29,7 @@
                                                                                 │                                      │
                                                                                 │                                      │
                                                                                 │                                      │
-                                                                                │                                      │
+                  f1 help   f2 settings   / commands   @ tracks                 │                                      │
                                                                                 │                                      │
 ╭───────────────────────────────────────────────────────────── enter to send ─╮ │                                      │
 ╰─ Ask Kumi about your Set                                                   ─╯ ╰──────────────────────────────────────╯

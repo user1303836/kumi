@@ -142,13 +142,23 @@ for _, file in ipairs({ "test_json.lua", "test_sha256.lua", "test_wire.lua", "te
   "test_digest.lua",
   -- M7 (variations)
   "test_variations.lua" }) do
-  local chunk = loadfile(tests_dir .. file)
-  if chunk then chunk(T) end
+  assert(loadfile(tests_dir .. file))(T)
+end
+
+-- The same name belongs to the same worker even if two processes register generated cases in different orders.
+local part, parts = (os.getenv("KUMI_RENOISE_PART") or "1/1"):match("^(%d+)/(%d+)$")
+part, parts = tonumber(part), tonumber(parts)
+assert(part and parts and part >= 1 and part <= parts, "KUMI_RENOISE_PART must be a part/total, starting at 1")
+local function mine(name)
+  if parts == 1 then return true end
+  local hash = 0
+  for i = 1, #name do hash = (hash * 31 + name:byte(i)) % 65521 end
+  return hash % parts + 1 == part
 end
 
 local passed, failed = 0, 0
 for _, t in ipairs(T.list) do
-  if not filter or t.name:find(filter, 1, true) then
+  if mine(t.name) and (not filter or t.name:find(filter, 1, true)) then
     local ok, err = xpcall(t.fn, debug.traceback)
     if ok and T.mock.crashes and #T.mock.crashes > 0 then
       ok, err = false, "a call that ends Renoise's server or crashes Renoise: " .. table.concat(T.mock.crashes, " | ")

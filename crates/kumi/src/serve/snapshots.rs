@@ -254,6 +254,16 @@ impl Snapshots {
         }
     }
 
+    /// A test about to inspect a file needs the writer's acknowledgement. The bounded shutdown flush
+    /// can return with writes still queued on a busy machine.
+    #[cfg(test)]
+    pub(super) fn wait_for_writes(&self) {
+        let Some(writer) = &self.writer else { return };
+        let (done, flushed) = channel();
+        writer.send(Write::Flush(done)).expect("snapshot writer is running");
+        flushed.recv().expect("snapshot queue drained");
+    }
+
     /// Whether snapshot `name` on disk is this process's (its `owner.pid`): another runtime of the profile may have
     /// written it since. Flushes first.
     pub fn is_mine(&self, name: &str) -> bool {

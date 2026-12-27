@@ -114,7 +114,7 @@ async fn music_is_shown_added_paused_and_forgotten() {
             h.type_text("/mus").await;
             h.has("Your own music, which Kumi learns your taste from");
             h.type_text("\x15/music\r").await;
-            h.has("Your music");
+            h.wait_for("Your music").await;
             h.has("(1 song): /music add");
             h.has("Now: off (Kumi asks before it learns your music)");
             h.has("Song and artist names reach the model when Kumi uses your taste.");
